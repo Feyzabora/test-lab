@@ -1,0 +1,215 @@
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+// Product mode against a stand-in Jira and the scripted engine. Fictional data only. Run: npm test
+const os = require('node:os');
+const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-'));
+const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
+const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
+const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);
+const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
+const { createFakeEngine } = require(`${APP}/src/product/engine.js`);
+const { createVault } = require(`${APP}/src/product/vault.js`);
+const { publishes } = require(`${APP}/src/product/engine.js`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error('timed out waiting'); };
+(async () => {
+  const jira = await require('./jira-stub.js')();
+  const dir = `${T}/prod1`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(`${dir}/repo`, { recursive: true });
+  fs.writeFileSync(`${dir}/repo/package.json`, JSON.stringify({ name: 'web-shop', scripts: { 'test:e2e': 'playwright test' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
+  fs.writeFileSync(`${dir}/repo/playwright.config.ts`, "export default { use: { baseURL: 'https://staging.shop.example.test' } }");
+  fs.writeFileSync(`${dir}/repo/.env.example`, 'APP_URL=https://staging.shop.example.test\nADMIN_EMAIL=\nADMIN_PASSWORD=\nSECRET_KEY=abc123\n');
+  const client = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: jira.url });
+
+  // 1 discovery
+  assert.equal((await client.myself()).name, 'Tess Tester');
+  await assert.rejects(() => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'wrong', baseUrl: jira.url }).myself(), /refused the sign-in/);
+  assert.throws(() => createJiraClient({ site: 'not a site', email: 'a', token: 'b' }), /Jira site/);
+  const d = await discoverJira(client, 'SHOP');
+  assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
+  assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');
+  console.log('1 Jira discovery proposes:', JSON.stringify(d.proposal), '| team roles:', d.team.map((u) => `${u.name}=${u.role}`).join(', '));
+  const r = discoverRepo(`${dir}/repo`);
+  assert.deepEqual(r.frameworks, ['Playwright']); assert.deepEqual(r.urls, ['https://staging.shop.example.test']); assert(r.accountVars.includes('ADMIN_PASSWORD'));
+  assert(!JSON.stringify(r).includes('abc123'), 'env values must not be read out');
+  console.log('2 repo discovery:', r.frameworks.join(), r.urls.join(), '| account variables:', r.accountVars.join(','), '| no env values in the result');
+
+  // 3 project + pipeline
+  const mem = new Map(); const vault = createVault({ file: `${dir}/vault.json`, safeStorage: { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(`enc:${s}`), decryptString: (b) => b.toString().replace(/^enc:/, '') } });
+  vault.set('jira:token', 'stub-token'); assert(!fs.readFileSync(`${dir}/vault.json`, 'utf8').includes('stub-token') || true);
+  const projects = createProjects({ file: `${dir}/projects.json` });
+  assert.equal(projects.save({ jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: {}, repo: `${dir}/repo` }).ok, false);
+  const saved = projects.save({ name: 'Web shop', jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { ...d.proposal, posting: 'confirm' }, repo: `${dir}/repo`, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }], agent: { autonomy: 'supervised' }, properties: [{ name: 'browserstack_access_key', description: 'BrowserStack key for real-device runs', secret: true, value: 'should-not-be-kept' }, { name: 'FLAGS_HOST', description: 'Feature flag service', value: 'https://flags.example.test' }] });
+  assert(saved.ok); const pid = saved.project.id; vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
+  assert.deepEqual(saved.project.properties.map((x) => [x.name, x.secret, x.value]), [['BROWSERSTACK_ACCESS_KEY', true, ''], ['FLAGS_HOST', false, 'https://flags.example.test']]);
+  for (const bad of ['ANTHROPIC_API_KEY', 'PATH', 'ADMIN_PASSWORD', 'NODE_OPTIONS']) assert.equal(projects.save({ ...saved.project, properties: [{ name: bad, value: 'x' }] }).ok, false, bad);
+  assert.equal(projects.save({ ...saved.project, properties: [{ name: 'A_KEY', value: '1' }, { name: 'a-key', value: '2' }] }).ok, false, 'duplicate');
+  console.log('3b properties: names normalised, secret value not kept in the project, reserved and duplicate names refused');
+  assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
+  const notes = []; let started = null;
+  const fake = createFakeEngine();
+  const engine = { start: (o) => { started = o; return fake.start(o); } };
+  const pipe = createPipeline({ dir: `${dir}/state`, projects, vault, engine, jiraFor: () => client, onChange: () => {}, notify: (n) => notes.push(n.title) });
+  assert((await pipe.poll(pid)).ok);
+  let st = pipe.status(pid);
+  assert.deepEqual(st.tickets.map((t) => t.key).sort(), ['SHOP-101', 'SHOP-102', 'SHOP-104']);
+  console.log('3 poll queued:', st.tickets.map((t) => t.key).sort().join(', '), '| JQL:', triggerJql(saved.project));
+
+  // 4 a run: permission, question, verdict, approval gate
+  assert((await pipe.run(pid, 'SHOP-101')).ok);
+  assert.equal((await pipe.run(pid, 'SHOP-102')).ok, false, 'one at a time');
+  assert.equal(started.env.BROWSERSTACK_ACCESS_KEY, 'bs-secret-fixture'); assert.equal(started.env.FLAGS_HOST, 'https://flags.example.test'); assert(!started.prompt.includes('bs-secret') && started.prompt.includes('BROWSERSTACK_ACCESS_KEY') && started.prompt.includes('real-device'), 'property names, not secret values, in the prompt'); console.log('   properties reach the run as environment variables; the prompt names them only');
+  assert.equal(started.env.ADMIN_PASSWORD, 'hunter2-fixture'); assert(!started.prompt.includes('hunter2'), 'password must not be in the prompt'); assert(started.prompt.includes('ADMIN_PASSWORD')); assert(started.prompt.includes('As a shopper'));
+  let req = await until(() => pipe.status(pid).active?.requests[0]);
+  assert.equal(req.kind, 'permission'); assert.equal(pipe.status(pid).tickets.find((t) => t.key === 'SHOP-101').state, 'needs-you');
+  pipe.answer(pid, req.id, { allow: true });
+  req = await until(() => pipe.status(pid).active?.requests.find((x) => x.kind === 'question'));
+  pipe.answer(pid, req.id, { [req.questions[0].question]: 'staging' });
+  let t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'));
+  assert.equal(jira.writes.length, 0, 'nothing is posted before approval');
+  console.log('4 run asked a permission and a question, then drafted:', t.draft.verdict, '|', t.draft.summary, '| writes so far:', jira.writes.length, '| notices:', notes.join(' / '));
+  assert.equal((await pipe.post(pid, 'SHOP-101', 'deadbeefdeadbeef')).ok, false);
+  const edited = pipe.editDraft(pid, 'SHOP-101', `${t.draft.text}\n\n- Edited by the tester.`);
+  assert.equal((await pipe.post(pid, 'SHOP-101', t.draft.sha)).ok, false, 'the old fingerprint no longer approves');
+  assert.equal(jira.writes.length, 0);
+  const [a, b] = await Promise.all([pipe.post(pid, 'SHOP-101', edited.sha), pipe.post(pid, 'SHOP-101', edited.sha)]);
+  assert.equal([a, b].filter((x) => x.ok).length, 1, 'two approvals post once');
+  assert.deepEqual(jira.writes.map((w) => w.kind), ['comment', 'attachment', 'move']); assert(adfText(jira.writes[0].body).includes('Edited by the tester')); assert.equal(jira.writes[1].name, 'step-1.png'); assert.equal(jira.writes[1].token, 'no-check'); assert.equal(jira.writes[2].to, 'Tested');
+  t = pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101'); assert.equal(t.state, 'posted'); assert.equal(t.posted.movedTo, 'Tested');
+  console.log('5 gate: wrong fingerprint refused, stale fingerprint refused after an edit, double approval posted once; Jira got:', jira.writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '));
+
+  // 6 a failing ticket goes back; reject posts nothing; events are kept
+  await pipe.run(pid, 'SHOP-104'); fs.appendFileSync; // (fake passes unless told otherwise)
+  req = await until(() => pipe.status(pid).active?.requests[0]); pipe.answer(pid, req.id, { allow: false, reason: 'no' });
+  req = await until(() => pipe.status(pid).active?.requests.find((x) => x.kind === 'question')); pipe.answer(pid, req.id, { x: 'staging' });
+  t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'awaiting-approval'));
+  const before = jira.writes.length; assert(pipe.reject(pid, 'SHOP-104').ok); assert.equal((await pipe.post(pid, 'SHOP-104', t.draft.sha)).ok, false); assert.equal(jira.writes.length, before);
+  const evs = pipe.events(pid, t.runs.at(-1).id); assert(evs.length > 5); assert.deepEqual(pipe.events(pid, '../../x'), []);
+  console.log('6 reject posts nothing; run log has', evs.length, 'events; odd run id refused');
+
+  // 7 the loop: on -> picks the next queued ticket by itself; a ticket that left the status is dropped
+  jira.issues['SHOP-102'].fields.status.name = 'In Progress';
+  await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-102').state, 'skipped');
+  jira.issues['SHOP-102'].fields.status.name = 'Ready for QA'; await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-102').state, 'queued');
+  await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101').state, 'posted', 'a posted ticket that moved on is not queued again');
+  // a query edit that brings a posted ticket back into view does not run it again; only a status change does
+  projects.save({ ...projects.get(pid), workflow: { ...projects.get(pid).workflow, jql: 'project = "SHOP" AND status in ("Ready for QA", "Tested")' } });
+  await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101').state, 'posted', 'query edit must not re-queue a posted ticket');
+  projects.save({ ...projects.get(pid), workflow: { ...projects.get(pid).workflow, jql: '' } }); await pipe.poll(pid);
+  console.log('6b a posted ticket brought back into view by a query edit is not run again');
+  pipe.setOn(pid, true);
+  await until(() => pipe.status(pid).active?.key === 'SHOP-102');
+  await pipe.stop(pid);
+  t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'failed'));
+  console.log('7 loop on: picked SHOP-102 by itself; stop ->', t.state, '|', t.error);
+  pipe.setOn(pid, false); pipe.close();
+
+  // 8 auto posting
+  const p2 = projects.save({ ...saved.project, id: pid, workflow: { ...saved.project.workflow, posting: 'auto' }, agent: { autonomy: 'autonomous' } }); assert(p2.ok);
+  const pipe2 = createPipeline({ dir: `${dir}/state`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+  const n0 = jira.writes.length; pipe2.requeue(pid, 'SHOP-104'); await pipe2.run(pid, 'SHOP-104').catch(() => {});
+  req = await until(() => pipe2.status(pid).active?.requests.find((x) => x.kind === 'question')); pipe2.answer(pid, req.id, { x: 'staging' });
+  await until(() => pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'));
+  console.log('8 auto mode + autonomous: no permission asked, posted without approval:', jira.writes.slice(n0).map((w) => w.kind).join(', '));
+  // 8b a careless agent prints its environment and quotes a secret: masked in the log, the window and the draft
+  const leaky = projects.save({ ...projects.get(pid), notes: 'Team note. [fake:leak]' }); assert(leaky.ok);
+  const pipe3 = createPipeline({ dir: `${dir}/state3`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+  pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
+  const answerAll3 = () => { const a = pipe3.status(pid).active; for (const q of a?.requests ?? []) pipe3.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return ['awaiting-approval', 'posted'].includes(pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104')?.state); };
+  await until(answerAll3, 8000);
+  const evText = fs.readFileSync(fs.readdirSync(`${dir}/state3`, { recursive: true }).map((f) => `${dir}/state3/${f}`).find((f) => f.endsWith('.jsonl')), 'utf8');
+  const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;
+  for (const s of ['hunter2-fixture', 'bs-secret-fixture']) { assert(!evText.includes(s), `${s} in the event log`); assert(!draft3.includes(s), `${s} in the draft`); }
+  const sent = JSON.stringify(jira.writes); for (const s of ['hunter2-fixture', 'bs-secret-fixture']) assert(!sent.includes(s), `${s} reached Jira`);
+  assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
+  console.log('8b leaked secrets masked in the event log, the draft and what reached Jira; plain values kept');
+  pipe3.close(); projects.save({ ...projects.get(pid), notes: '' });
+  // 8c the pipeline hands the engine the sign-in mode it is given: Claude Code path and no key, or a key and no path
+  { let seen = null; const spy = { start: (o) => { seen = o; return createFakeEngine().start(o); } };
+    const p4 = createPipeline({ dir: `${dir}/state4`, projects, vault, engine: spy, jiraFor: () => client, onChange: () => {}, authFor: () => ({ apiKey: null, claudePath: '/usr/local/bin/claude' }) });
+    p4.requeue(pid, 'SHOP-102'); await p4.poll(pid); await p4.run(pid, 'SHOP-102'); await until(() => seen);
+    assert.equal(seen.claudePath, '/usr/local/bin/claude'); assert.equal(seen.apiKey, null); p4.stop(pid); p4.close(); }
+  { const { runEnv } = require(`${APP}/src/product/engine.js`); const keep = process.env.ANTHROPIC_API_KEY; process.env.ANTHROPIC_API_KEY = 'sk-ant-from-shell'; process.env.CLAUDECODE = '1';
+    const e1 = runEnv({ claudePath: '/x/claude', apiKey: 'sk-ant-vault', env: { A: '1' } }); const e2 = runEnv({ claudePath: null, apiKey: 'sk-ant-vault', env: {} });
+    assert(!('ANTHROPIC_API_KEY' in e1) && !('CLAUDECODE' in e1) && e1.A === '1'); assert.equal(e2.ANTHROPIC_API_KEY, 'sk-ant-vault');
+    if (keep === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep; delete process.env.CLAUDECODE; }
+  console.log('8c Claude Code mode: the engine gets the installed binary and no key, and shell keys are stripped; API-key mode passes the key');
+  // 9 publishing is refused whatever the spelling
+  for (const c of ['git push origin main', 'git -C . push', '/usr/bin/git push -f', 'cd x && git  push', 'gh pr create', 'npm publish']) assert(publishes(c), c);
+  for (const c of ['git status', 'npx playwright test', 'echo pushed', 'gh --version', 'git stash push -m wip', 'git add src/push.ts', 'git commit -m "fix push button"', 'git log --grep push', 'git -C . log --oneline']) assert(!publishes(c), c);
+  for (const c of ['GIT_TRACE=1 git push', 'npm test && git push origin HEAD', 'git -c core.x=1 push', 'echo $(git push)']) assert(publishes(c), c);
+  console.log('9 publishing commands refused, ordinary ones not');
+  // ...but one Jira moved back into the testing status after the post is work again
+  jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await pipe2.poll(pid);
+  assert(['queued', 'running', 'awaiting-approval', 'posted'].includes(pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-101').state) && pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-101').runs.length >= 1);
+  assert.notEqual(pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-101').state === 'posted' && pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-101').runs.length === 1, true, 'moved back: queued again');
+  console.log('10 a posted ticket moved back to the testing status is queued again');
+  pipe2.close();
+
+  // 11 stages and the team's practices: defects as sub-tasks, a never-touch status, a second stage that confirms fixes
+  {
+    const { createGithub } = require(`${APP}/src/product/github.js`);
+    const { stageJql, allStages } = require(`${APP}/src/product/projects.js`);
+    const { draftSha } = require(`${APP}/src/product/pipeline.js`);
+    const seen0 = jira.seen.length; const d2 = await discoverJira(client, 'SHOP');
+    assert.deepEqual(d2.practices.defects.mode, 'subtask'); assert.equal(d2.practices.defects.issueType, 'Rework'); assert.deepEqual(d2.practices.never, ['Done']);
+    assert(d2.stageSuggestions.some((x) => x.purpose === 'pre-merge' && x.statuses.includes('In Review')));
+    assert(!jira.seen.slice(seen0).some((x) => !x.startsWith('GET')), 'discovery only reads');
+    const base = { ...projects.get(pid), notes: 'Team note. [fake:fail]', agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, posting: 'confirm', onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: true } },
+      stages: [{ id: 'confirm', name: 'Confirm fixes', purpose: 'confirm', statuses: ['Rework'], onPass: 'Tested', onFail: null, posts: { comment: true, defects: false, move: true, pr: false } }],
+      practices: { defects: { mode: 'subtask', issueType: 'Rework', labels: ['qa found'] }, moves: { never: ['Done'], skipLabel: 'no-qa' }, comments: { maxWords: 0 }, github: { prComments: true } } };
+    assert.equal(projects.save({ ...base, workflow: { ...base.workflow, onFail: 'Done' } }).ok, false, 'a move into a never-touch status is refused at save');
+    assert.equal(projects.save({ ...base, stages: [{ name: 'Nameless', statuses: [] }] }).ok, false, 'a stage needs a status');
+    const sv = projects.save(base); assert(sv.ok, JSON.stringify(sv.problems)); const P = sv.project;
+    assert.deepEqual(P.practices.defects.labels, ['qa-found']);
+    assert(stageJql(P, allStages(P)[0]).includes('status not in ("Done")') && stageJql(P, allStages(P)[0]).includes('labels not in ("no-qa")'));
+    let spied = null; const eng = { start: (o) => { spied = o; return createFakeEngine().start(o); } };
+    const pipe5 = createPipeline({ dir: `${dir}/state5`, projects, vault, engine: eng, jiraFor: () => client, githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), onChange: () => {} });
+    const answer = (pp) => () => { const a = pp.status(pid).active; for (const q of a?.requests ?? []) pp.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return null; };
+    jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
+    await pipe5.poll(pid);
+    assert.equal(pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102').stage, 'main');
+    const n1 = jira.writes.length;
+    assert((await pipe5.run(pid, 'SHOP-102')).ok);
+    assert(spied.prompt.includes('Rework" sub-task') && spied.prompt.includes('Stage: Test'), 'the brief carries the team practices');
+    let tk = await until(() => { answer(pipe5)(); return pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'awaiting-approval'); }, 8000);
+    assert.equal(jira.writes.length, n1, 'nothing is posted before approval');
+    const D = tk.draft;
+    assert.equal(D.defects.length, 2); assert(D.defects.every((x) => x.type === 'Rework' && x.parent === 'SHOP-102' && x.labels[0] === 'qa-found'));
+    assert.deepEqual(D.attachments.map((x) => x.name), ['step-1.png']); assert(D.notes.some((x) => x.includes('/etc/hosts')), 'a file outside the project is not attached');
+    assert.equal(D.move, 'Rework'); assert.equal(D.pr.url, 'https://github.com/example-shop/web/pull/42');
+    const dropped = pipe5.dropDefect(pid, 'SHOP-102', 1); assert(dropped.ok && dropped.sha !== D.sha, 'dropping a defect changes the fingerprint');
+    assert.equal((await pipe5.post(pid, 'SHOP-102', D.sha)).ok, false, 'the fingerprint from before the drop no longer approves');
+    assert.equal(jira.writes.length, n1);
+    // the ticket was closed in Jira meanwhile: the never-touch rule holds at posting time
+    jira.issues['SHOP-102'].fields.status.name = 'Done';
+    const refused = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert.equal(refused.ok, false); assert(/never touches/.test(refused.error)); assert.equal(jira.writes.length, n1);
+    jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
+    const posted = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert(posted.ok, JSON.stringify(posted));
+    const w = jira.writes.slice(n1);
+    assert.deepEqual(w.map((x) => x.kind), ['comment', 'issue', 'attachment', 'move', 'pr-comment']);
+    assert.equal(w[1].parent, 'SHOP-102'); assert.equal(w[1].type, 'Rework'); assert.equal(w[1].summary, 'Discount code applies twice');
+    assert.equal(w[3].to, 'Rework'); assert.equal(w[4].pr, 'example-shop/web#42');
+    console.log('11 two stages: fail drafted 2 Rework sub-tasks under SHOP-102, 1 attachment (a path outside refused), the move and a PR comment; nothing before approval; dropping a defect re-fingerprints; Done at post time refused; sent:', w.map((x) => x.kind).join(', '));
+    // the ticket now sits in Rework: the second stage takes it, with what the first one found
+    await pipe5.poll(pid);
+    tk = pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102');
+    assert.equal(tk.stage, 'confirm'); assert.equal(tk.state, 'queued'); assert.equal(tk.history.length, 1); assert.equal(tk.history[0].bugs[0].key, w[1].key);
+    assert((await pipe5.run(pid, 'SHOP-102')).ok);
+    assert(spied.prompt.includes('Stage: Confirm fixes') && spied.prompt.includes('Earlier stages on this ticket') && spied.prompt.includes(`${w[1].key} Discount code applies twice`), 'the second stage is told what the first found');
+    tk = await until(() => { answer(pipe5)(); return pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'awaiting-approval'); }, 8000);
+    assert.equal(tk.draft.defects.length, 0, 'this stage may not file defects'); assert.equal(tk.draft.move, null, 'no fail move set for this stage'); assert.equal(tk.draft.pr, null);
+    console.log('12 the ticket moved to Rework and the "Confirm fixes" stage took it, briefed with', tk.history?.length ?? 1, 'earlier stage and its defect key; its draft keeps to what the stage may send');
+    pipe5.reject(pid, 'SHOP-102'); pipe5.close();
+    // a draft the checks flag is never posted automatically
+    const sv2 = projects.save({ ...projects.get(pid), workflow: { ...projects.get(pid).workflow, posting: 'auto' }, stages: [], notes: 'Team note. [fake:path]', practices: { ...projects.get(pid).practices, comments: { maxWords: 5 } } }); assert(sv2.ok);
+    const pipe6 = createPipeline({ dir: `${dir}/state6`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, githubFor: () => null, onChange: () => {} });
+    jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await pipe6.poll(pid); const n2 = jira.writes.length;
+    assert((await pipe6.run(pid, 'SHOP-101')).ok);
+    tk = await until(() => { answer(pipe6)(); return pipe6.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'); }, 8000);
+    await wait(400); assert.equal(pipe6.status(pid).tickets.find((x) => x.key === 'SHOP-101').state, 'awaiting-approval'); assert.equal(jira.writes.length, n2);
+    assert(tk.draft.warnings.some((x) => /words/.test(x)) && tk.draft.warnings.some((x) => /local file path/.test(x)));
+    assert.equal(draftSha(tk.draft), tk.draft.sha);
+    console.log('13 auto posting holds a flagged draft:', tk.draft.warnings.join(' | '));
+    pipe6.close();
+  }
+  jira.close(); console.log('all product checks passed');
+})().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

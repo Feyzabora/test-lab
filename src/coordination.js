@@ -1,0 +1,185 @@
+const legacy = require('./legacy');
+// Who is doing what right now: for every ticket in flight, the workflow plan its orchestrator wrote,
+// the step it is on, and the experts it has dispatched. Read from disk only; nothing here asks a model.
+//   plan and next      <root>/.achilles/runs/<run>/resume.json   (the orchestrator writes it; free text)
+//   experts            <root>/.achilles/runs/<run>/progress.json (the Achilles hook writes it)
+//   expert type, task  ~/.claude/projects/<slug>/<session>/subagents/agent-<id>.meta.json (optional)
+//   coordinator        ~/.claude/jobs/<id>/state.json            (optional)
+// One run's files can sit in different checkouts, so every root is read and merged by run id.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// The verify-change workflow, in order (achilles-orchestrator/workflows/verify-change.md).
+const VERIFY_CHANGE = [
+  ['1', 'Intake', 'orchestrator'], ['2', 'PR review state', 'orchestrator'], ['3', 'Worktree', 'orchestrator'],
+  ['4', 'Diff review', 'inspector'], ['4b', 'Premise and depth', 'orchestrator'], ['5', 'Environment', 'orchestrator'],
+  ['5b', 'Reuse first', 'orchestrator'], ['6', 'Build understanding by interacting', 'inspector'],
+  ['7a', 'Defect confirmation', 'reproducer'], ['7', 'Durable tests and sentinels', 'author'], ['8', 'Negative control', 'author'],
+  ['8b', 'Adversarial review', 'reviewer'], ['8c', 'Score', 'reviewer'], ['8d', 'Commit or discard', 'orchestrator'],
+  ['8e', 'Verify note', 'doc-writer'], ['9', 'Report', 'orchestrator'],
+].map(([id, name, by]) => ({ id, name, by }));
+const STEP = new Map(VERIFY_CHANGE.map((s) => [s.id, s]));
+
+const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+const mtime = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
+
+// A stage is tied to a workflow step only when its name starts with step ids ("7a defect confirmation",
+// "8b/8c adversarial review", "1 intake + 4 diff review"). Anything else keeps its own name: no guessing.
+function stepIds(name) {
+  const ids = [];
+  const lead = String(name ?? '').match(/^\s*(\d+[a-e]?(?:\s*\/\s*\d+[a-e]?)*)\b/);
+  if (!lead) return ids;
+  for (const id of lead[1].split('/')) if (STEP.has(id.trim())) ids.push(id.trim());
+  for (const m of String(name).matchAll(/\+\s*(\d+[a-e]?)\b/g)) if (STEP.has(m[1]) && !ids.includes(m[1])) ids.push(m[1]);
+  return ids;
+}
+
+const NEAR = [
+  [/hand-?back|verdict|report\b|comment|filing/i, '9'], [/verify note|doc-?line/i, '8e'], [/commit|discard/i, '8d'], [/\bscore|rigour/i, '8c'],
+  [/adversarial|probe|independent confirmation|review-?fix|\breview\b(?!.*diff)/i, '8b'], [/negative control|flag-?off|mutation/i, '8'],
+  [/defect confirm|repro/i, '7a'], [/durable|gap-?tests?|re-?test|tests?\b.*evidence|sentinel|author\)/i, '7'],
+  [/understand|explor|live api|interact/i, '6'], [/reuse/i, '5b'], [/environment|sandbox up|deploy/i, '5'], [/premise|depth/i, '4b'],
+  [/diff/i, '4'], [/worktree/i, '3'], [/pr review/i, '2'], [/intake|brief/i, '1'],
+];
+function nearestSteps(name) {
+  const lead = [];
+  if (/\bintake\b/i.test(name)) lead.push('1');
+  if (/\bdiff\b/i.test(name)) lead.push('4');
+  if (lead.length) return lead;
+  for (const [re, id] of NEAR) if (re.test(name)) return [id];
+  return [];
+}
+
+// Statuses are free text ("done", "dispatched", "in_progress", "done: DONE_WITH_CONCERNS, reports/…").
+function stageState(status) {
+  const s = String(status ?? '').trim().toLowerCase();
+  if (!s || /^(pending|todo|queued|not[ _-]?started|planned|open|waiting)\b/.test(s)) return 'pending';
+  if (/^(done|completed?|finished|pass(ed)?|ok|greenlit|green)\b/.test(s)) return /concern/.test(s) ? 'concerns' : 'done';
+  if (/^(skipped|n\/a|not needed|dropped|discarded)\b/.test(s)) return 'skipped';
+  if (/^(blocked|failed|needs[ _-]context|stopped)\b/.test(s)) return 'blocked';
+  if (/^(in[ _-]?progress|active|running|dispatched|started|ongoing|current|re-?dispatched)\b/.test(s)) return 'active';
+  return 'unknown';
+}
+
+const expertRole = (t) => String(t ?? '').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
+
+function sessions(home = os.homedir()) {
+  const dir = path.join(home, '.claude', 'jobs');
+  const out = [];
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return out; }
+  for (const n of names) {
+    const s = json(path.join(dir, n, 'state.json'));
+    if (!s?.sessionId || !s.cwd) continue;
+    out.push({
+      job: n, name: s.name ?? null, sessionId: s.sessionId, cwd: s.cwd, state: s.state ?? null, detail: s.detail ?? null,
+      updatedAt: s.updatedAt ?? null, needs: typeof s.needs === 'string' ? s.needs : null,
+      watching: (s.fan ?? []).some((f) => legacy.scriptPattern.test(f.label ?? '')),
+      subagents: path.join(home, '.claude', 'projects', s.cwd.replace(/[^A-Za-z0-9]/g, '-'), s.sessionId, 'subagents'),
+    });
+  }
+  return out;
+}
+
+// The coordinator is the session that runs the pipeline watcher over this workspace, or, failing that, the one
+// whose subagents include the orchestrator of a run in flight.
+function findCoordinator(workspace, runIds, home) {
+  if (!workspace) return null;
+  const near = sessions(home).filter((s) => workspace === s.cwd || workspace.startsWith(s.cwd + path.sep));
+  const alive = (s) => !/^(done|stopped|failed)$/.test(s.state ?? '');
+  const ownsRun = (s) => {
+    let files = [];
+    try { files = fs.readdirSync(s.subagents).filter((f) => f.endsWith('.meta.json')); } catch { return false; }
+    const recent = files.map((f) => [f, mtime(path.join(s.subagents, f))]).sort((a, b) => b[1] - a[1]).slice(0, 60);
+    return recent.some(([f]) => runIds.some((id) => (json(path.join(s.subagents, f))?.description ?? '').includes(id)));
+  };
+  return near.find((s) => s.watching && alive(s)) ?? near.filter(alive).find(ownsRun) ?? near.find((s) => s.watching) ?? null;
+}
+
+function readRun(roots, id) {
+  const dirs = roots.map((r) => path.join(r, '.achilles', 'runs', id)).filter((d) => fs.existsSync(d));
+  const newest = (name) => dirs.map((d) => path.join(d, name)).filter((p) => fs.existsSync(p)).sort((a, b) => mtime(b) - mtime(a))[0] ?? null;
+  const progressPath = newest('progress.json');
+  const resumePath = newest('resume.json');
+  return { dirs, progress: progressPath ? json(progressPath) : null, resume: resumePath ? json(resumePath) : null, resumePath, at: Math.max(mtime(progressPath ?? ''), mtime(resumePath ?? '')) };
+}
+
+function describeRun(roots, id, coordinator) {
+  const { dirs, progress, resume, at } = readRun(roots, id);
+  if (!dirs.length) return null;
+  const rawPlan = Array.isArray(resume?.plan) ? resume.plan : Array.isArray(progress?.stages) ? progress.stages : [];
+  const plan = rawPlan.map((p) => {
+    const name = String(p.stage ?? p.name ?? p.step ?? '').trim();
+    const ids = stepIds(name);
+    const steps = ids.map((i) => ({ id: i, name: STEP.get(i).name }));
+    // No step id in the name: offer the closest step by its wording, marked as a reading, not a record.
+    if (!steps.length) for (const near of nearestSteps(name)) steps.push({ id: near, name: STEP.get(near).name, inferred: true });
+    return { name, status: p.status == null ? null : String(p.status).slice(0, 300), state: stageState(p.status), steps };
+  });
+  const meta = (agentId) => (coordinator && agentId ? json(path.join(coordinator.subagents, `agent-${agentId}.meta.json`)) : null);
+  const briefOf = (rel) => {
+    if (!rel) return null;
+    for (const root of roots) { const p = path.isAbsolute(rel) ? rel : path.join(root, rel); if (fs.existsSync(p)) return p; }
+    return null;
+  };
+  const experts = (progress?.experts ?? []).map((e) => {
+    const m = meta(e.agentId);
+    return { agentId: /^[a-f0-9]{6,40}$/.test(e.agentId ?? '') ? e.agentId : null, role: e.role ?? expertRole(m?.agentType), type: m?.agentType ?? (e.role ? `achilles:achilles-${e.role}` : null), task: m?.description ?? e.slug ?? null, since: e.since ?? null, brief: briefOf(e.brief), slug: e.slug ?? null };
+  });
+  // The stage in hand: one marked active, else the first not finished. Its workflow step is named only when the stage says so.
+  const open = plan.filter((p) => p.state === 'active');
+  const current = open.at(-1) ?? plan.find((p) => p.state === 'pending' || p.state === 'unknown') ?? null;
+  const workflow = resume?.workflow ?? (plan.some((p) => p.steps.length) ? 'verify-change' : null);
+  return {
+    run: id, task: progress?.task ?? resume?.task ?? null, workflow, ended: progress?.ended ?? null,
+    startedAt: progress?.startedAt ?? null, updatedAt: at ? new Date(at).toISOString() : progress?.updatedAt ?? null,
+    plan, current, next: resume?.next == null ? null : String(typeof resume.next === 'string' ? resume.next : JSON.stringify(resume.next)).slice(0, 400),
+    experts, finished: (progress?.finished ?? []).slice(-8).map((f) => ({ role: f.role, slug: f.slug ?? null, status: f.status ?? null, at: f.at ?? null })),
+    dispatched: progress?.dispatched ?? {},
+    counts: { done: plan.filter((p) => ['done', 'concerns', 'skipped'].includes(p.state)).length, total: plan.length },
+  };
+}
+
+let forcedJob = null; // tests point the app at a throwaway session instead of the real loop
+function forceCoordinator(job) { forcedJob = job || null; }
+
+// Which session was the loop last time. A stopped session no longer runs the watcher, so without this note a
+// stopped loop would look like no loop at all, and a new one would be started beside it.
+let memoryFile = null;
+let remembered;
+function rememberIn(file) { memoryFile = file; remembered = undefined; }
+function lastCoordinator(workspace, home) {
+  if (!workspace) return null;
+  const near = sessions(home).filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
+  if (memoryFile && remembered === undefined) remembered = json(memoryFile)?.job ?? null;
+  const noted = remembered && near.find((x) => x.job === remembered);
+  if (noted) return noted;
+  // no note yet (first launch): a session named like the loop, most recently active first
+  return near.filter((x) => /\bqa\b.*\b(loop|pipeline)\b/i.test(x.name ?? '')).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null;
+}
+function remember(c) {
+  if (!memoryFile || !c || remembered === c.job) return;
+  remembered = c.job;
+  try { fs.writeFileSync(memoryFile, JSON.stringify({ job: c.job, name: c.name, at: new Date().toISOString() })); } catch { /* next time */ }
+}
+
+function coordination(model, { home = os.homedir() } = {}) {
+  const active = (model.items ?? []).filter((i) => i.status === 'active');
+  const runIds = active.map((i) => i.runId).filter(Boolean);
+  let c = null;
+  try {
+    c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : findCoordinator(model.workspace, runIds, home);
+    if (c && !forcedJob) remember(c); else if (!c && !forcedJob) c = lastCoordinator(model.workspace, home);
+  } catch { c = null; }
+  const tickets = active.map((i) => ({
+    item: i.id, ticket: i.ticket, subtask: i.subtask ?? null, lane: i.lane, title: i.title ?? null, claimedAt: i.at ?? null, activityAt: i.activityAt ?? null,
+    run: i.runId ? describeRun(model.roots, i.runId, c) : null,
+  }));
+  return {
+    coordinator: c ? { name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
+    tickets, workflowSteps: VERIFY_CHANGE,
+  };
+}
+
+module.exports = { forceCoordinator, rememberIn, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };

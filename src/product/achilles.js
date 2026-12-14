@@ -1,0 +1,100 @@
+// Keeps the Achilles method current. The app ships with a copy; at launch it asks the npm registry for the latest
+// release and, when that is newer, downloads it, checks it against the registry's checksum and uses it for new runs.
+// A release that needs different libraries than the app carries is not adopted: that needs a new Test Lab.
+// If anything fails, the copy that shipped with the app is used.
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
+
+const PACKAGE = '@civitas-cerebrum/achilles';
+const REGISTRY = 'https://registry.npmjs.org';
+const cmp = (a, b) => { const x = String(a).split('.').map((n) => parseInt(n, 10) || 0); const y = String(b).split('.').map((n) => parseInt(n, 10) || 0); for (let i = 0; i < 3; i += 1) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0); return 0; };
+const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+
+// A .tgz from npm, unpacked without leaving the target folder. Files and folders only; links are ignored.
+function untar(buffer, dest) {
+  const tar = zlib.gunzipSync(buffer, { maxOutputLength: 200 * 1024 * 1024 });
+  let off = 0; let longName = null; let count = 0;
+  const str = (b) => { const i = b.indexOf(0); return b.subarray(0, i < 0 ? b.length : i).toString('utf8'); };
+  while (off + 512 <= tar.length) {
+    const h = tar.subarray(off, off + 512); off += 512;
+    if (h.every((x) => x === 0)) break;
+    const size = parseInt(str(h.subarray(124, 136)).trim() || '0', 8) || 0;
+    const type = String.fromCharCode(h[156] || 48);
+    const body = tar.subarray(off, off + size); off += Math.ceil(size / 512) * 512;
+    if (type === 'L') { longName = str(body); continue; }
+    if (type === 'x') { const m = body.toString('utf8').match(/\d+ path=([^\n]+)\n/); if (m) longName = m[1]; continue; }
+    if (type === 'g') continue;
+    const prefix = str(h.subarray(345, 500));
+    let name = longName ?? (prefix ? `${prefix}/${str(h.subarray(0, 100))}` : str(h.subarray(0, 100))); longName = null;
+    name = name.replace(/^package\//, '');
+    if (!name || name.startsWith('/') || name.split(/[\\/]/).includes('..') || /^[a-zA-Z]:/.test(name)) throw new Error('The download holds a path outside its folder');
+    const target = path.join(dest, name);
+    if (!target.startsWith(dest + path.sep)) throw new Error('The download holds a path outside its folder');
+    if (type === '5') fs.mkdirSync(target, { recursive: true });
+    else if (type === '0' || type === '\0') { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, body, { mode: (parseInt(str(h.subarray(100, 108)).trim() || '644', 8) & 0o111) ? 0o755 : 0o644 }); count += 1; }
+    if (count > 20000) throw new Error('The download holds too many files');
+  }
+  return count;
+}
+
+function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = fetch }) {
+  const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
+  const stateFile = path.join(dataDir, 'current.json');
+  let last = { checkedAt: null, note: null };
+
+  function current() {
+    const st = json(stateFile);
+    if (st?.version && st.dir && cmp(st.version, bundled.version) > 0) {
+      const pkg = json(path.join(st.dir, 'package.json'));
+      if (pkg?.name === PACKAGE && pkg.version === st.version && fs.existsSync(path.join(st.dir, '.claude-plugin', 'plugin.json'))) return { version: st.version, dir: st.dir, source: 'updated' };
+    }
+    return { version: bundled.version, dir: bundledDir, source: 'bundled' };
+  }
+
+  async function update() {
+    const now = current();
+    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note }; return { ...current(), ...last, ...extra }; };
+    let meta;
+    try {
+      const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/latest`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+      if (!res.ok) return done(`The registry answered ${res.status}; using Achilles ${now.version}.`);
+      meta = await res.json();
+    } catch { return done(`The registry could not be reached; using Achilles ${now.version}.`); }
+    if (meta?.name !== PACKAGE || !/^\d+\.\d+\.\d+$/.test(meta.version ?? '')) return done(`The registry's answer was not understood; using Achilles ${now.version}.`);
+    if (cmp(meta.version, now.version) <= 0) return done(null, { latest: meta.version });
+    // the app carries the libraries Achilles runs on; a release that changes them needs a new app
+    const want = JSON.stringify(Object.entries(meta.dependencies ?? {}).sort()); const have = JSON.stringify(Object.entries(bundled.dependencies ?? {}).sort());
+    if (want !== have) return done(`Achilles ${meta.version} is out, but it needs a newer Test Lab. Using ${now.version}.`, { latest: meta.version, needsApp: true });
+    const url = String(meta.dist?.tarball ?? ''); const integrity = String(meta.dist?.integrity ?? '');
+    if (!url.startsWith(`${registry}/`) || !/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) return done(`Achilles ${meta.version} could not be verified; using ${now.version}.`, { latest: meta.version });
+    const dir = path.join(dataDir, meta.version); const tmp = `${dir}.${process.pid}.tmp`;
+    try {
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(60000) });
+      if (!res.ok) throw new Error(`download answered ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 60 * 1024 * 1024) throw new Error('the download is too large');
+      if (`sha512-${crypto.createHash('sha512').update(buf).digest('base64')}` !== integrity) throw new Error('the checksum does not match');
+      fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
+      untar(buf, tmp);
+      const pkg = json(path.join(tmp, 'package.json'));
+      if (pkg?.name !== PACKAGE || pkg.version !== meta.version || !fs.existsSync(path.join(tmp, '.claude-plugin', 'plugin.json'))) throw new Error('the download is not an Achilles release');
+      // the new copy uses the libraries that came with the app
+      const libs = path.resolve(bundledDir, '..', '..');
+      try { fs.symlinkSync(libs, path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* it still loads; scripts needing a library fall back to the project's own */ }
+      fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir);
+      fs.writeFileSync(stateFile, JSON.stringify({ version: meta.version, dir, at: new Date().toISOString(), integrity }));
+      for (const n of fs.readdirSync(dataDir)) if (/^\d+\.\d+\.\d+$/.test(n) && n !== meta.version) fs.rmSync(path.join(dataDir, n), { recursive: true, force: true });
+      return done(`Updated Achilles ${now.version} → ${meta.version}.`, { latest: meta.version, updated: true });
+    } catch (err) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      return done(`Achilles ${meta.version} could not be installed (${err.message}); using ${now.version}.`, { latest: meta.version });
+    }
+  }
+
+  fs.mkdirSync(dataDir, { recursive: true });
+  return { current, update, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
+}
+
+module.exports = { createAchilles, untar, PACKAGE };

@@ -1,0 +1,372 @@
+// The loop the product owns. It polls Jira for every stage the team set up (the main test stage and any others: test
+// planning, pre-merge, confirming fixes, sign-off), runs one ticket at a time through the engine, and holds what the
+// run wants to send behind one approval: the comment, the defects filed the team's way, the attachments, the status
+// move and a pull-request comment are fingerprinted together, so what is posted is exactly what the person saw. Only
+// this file writes to Jira or GitHub, and it checks every write against what the team said it may do.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { tokenName, allStages, stageJql } = require('./projects');
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
+const now = () => new Date().toISOString();
+const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+const VERDICTS = ['pass', 'fail', 'blocked'];
+const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
+
+// What each kind of stage asks of the run.
+const PURPOSE_BRIEF = {
+  prepare: 'This stage prepares testing before the work is ready: read the ticket and write the test plan (what to check, the test data it needs, the risks) and the open questions a tester would ask the product owner. Do not test the application yet. Verdict: "pass" when the ticket can be tested as written, "blocked" when it is missing what a tester needs (put the questions in the comment).',
+  'pre-merge': 'This stage tests the change before it is merged, on its own branch or preview, so problems are found while the pull request is open. Test what the ticket asks against that change, not against the shared environment.',
+  test: 'Verify the ticket against its description and acceptance criteria on the test environment.',
+  confirm: 'This stage confirms fixes: re-test each defect reported earlier on this ticket (listed under "Earlier stages") on the environment named here, and check the area around each fix for regressions. Verdict "pass" only when every one is fixed.',
+  signoff: 'This stage signs the ticket off: confirm the acceptance criteria hold end to end on the environment named here, that every defect reported earlier (listed under "Earlier stages") is fixed, and that no question to the product owner is still open. Verdict "pass" only when all of that holds.',
+  custom: 'Do what the team describes for this stage below.',
+};
+
+function practicesBrief(project) {
+  const pr = project.practices; const out = [];
+  const td = pr.testData;
+  out.push({ existing: 'Test data: use the data and accounts that already exist on the environment. Do not create records others depend on, and do not delete anything.',
+    'create-cleanup': `Test data: create the records each test needs${td.prefix ? `, with names starting "${td.prefix}"` : ''}, and remove them when the test ends.`,
+    'create-keep': `Test data: create the records each test needs${td.prefix ? `, with names starting "${td.prefix}"` : ''} so they can be told apart, and leave them in place.`,
+    seed: `Test data: set it up with the team's seed command${td.seed ? ` (${td.seed})` : ''} before testing, rather than creating it by hand.` }[td.mode]);
+  if (td.notes) out.push(`About test data, the team says: ${td.notes}`);
+  const cr = pr.credentials;
+  if (cr.source === 'repo-env') out.push(`Credentials: the test accounts and settings for each environment are in the repository's env files (named per environment below). Load them from there; never print, log or copy their values.`);
+  if (cr.source === 'other') out.push(`Credentials: ${cr.note || 'ask the person where the test accounts are kept'}. Never print, log or copy their values.`);
+  const d = pr.defects;
+  out.push(d.mode === 'comment' ? 'Defects: the team reports them in the ticket comment. Describe each one in the comment and also list it under "bugs".'
+    : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. Test Lab files them after the person approves; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
+  if (d.template) out.push(`A defect body follows this format:\n${d.template}`);
+  const c = pr.comments;
+  if (c.maxWords) out.push(`The comment is at most ${c.maxWords} words: the verdict, what failed, and what is asked. Detail belongs in defects and attachments.`);
+  if (c.style) out.push(`How the team writes comments: ${c.style}`);
+  out.push('Do not sign the comment or mention tools or AI; do not put local file paths in it (nobody else can open them). Attach evidence instead.');
+  return out.map((l) => `- ${l}`).join('\n');
+}
+
+function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [] }) {
+  const pr = project.practices;
+  const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
+  const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
+  const accts = project.accounts.map((a) => `- ${a.label}: username ${a.username}, password in the environment variable ${a.env}_PASSWORD`).join('\n') || (pr.credentials.source === 'keychain' ? '- none given' : '- see Credentials below');
+  const props = (project.properties ?? []).map((x) => `- ${x.name}${x.description ? `: ${x.description}` : ''}${x.secret ? ' (secret: read it from the environment, never print, log or write its value)' : ''}`).join('\n');
+  const earlier = history.map((h) => `- ${h.name}: ${h.verdict ?? 'no verdict'}${h.summary ? `: ${h.summary}` : ''}${h.bugs?.length ? `\n  defects reported: ${h.bugs.map((b) => `${b.key ? `${b.key} ` : ''}${b.title}`).join('; ')}` : ''}`).join('\n');
+  const pm = pr.preMerge;
+  const preMerge = stage.purpose !== 'pre-merge' ? '' : `\nThe change:\n${prs.length ? prs.map((x) => `- ${x.url}${x.branch ? ` (branch ${x.branch})` : ''}${x.status ? `, ${x.status}` : ''}`).join('\n') : '- Jira shows no pull request for this ticket; find the branch from the ticket or ask.'}\n${
+    pm.where === 'preview' ? `Test it on its preview environment: ${pm.previewUrl} (put the pull request's number in place of {number} and its branch in place of {branch}).`
+      : pm.where === 'local' ? `Run it on this computer from the code repositories ${pm.codeRepos.join(', ') || '(none given: ask)'}${pm.start ? ` with: ${pm.start}` : ''}. Check the branch out in a new git worktree under ${path.dirname(outFile)}; never switch, reset or change the person's own checkouts.`
+        : 'Ask the person where this change can be tested before it merges.'}\n`;
+  return `Verify Jira ticket ${issue.key} for the project "${project.name}". Stage: ${stage.name}.
+
+${PURPOSE_BRIEF[stage.purpose] ?? PURPOSE_BRIEF.custom}${stage.instructions ? `\nThe team's instructions for this stage: ${stage.instructions}` : ''}
+
+Ticket ${issue.key} (${issue.type ?? 'issue'}, status ${issue.status ?? 'unknown'}): ${issue.summary}
+
+Description:
+${issue.description || '(the ticket has no description)'}
+${earlier ? `\nEarlier stages on this ticket:\n${earlier}\n` : ''}${preMerge}
+Test environments:
+${envs}
+
+Test accounts:
+${accts}
+${props ? `\nIntegration settings, set as environment variables for this run and for anything it starts (tests, scripts, tools). Use them for the platforms they name; pass them on to the orchestrator in the context of delegate_qa by name only:\n${props}\n` : ''}
+How this team works:
+${practicesBrief(project)}
+${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}
+Do this:
+1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
+2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
+3. When the hand-back is final, write the verdict file at: ${outFile}
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner: what was checked, on which environment, and what was found), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
+
+Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
+}
+
+const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop QA tool. You verify exactly one ticket, at one stage of the team's workflow, by delegating to the Achilles orchestrator through the delegate_qa tool, and you report through a verdict file. You never post to Jira, GitHub or any other outside service, and you never push. Passwords are in environment variables: use them through the variable, and never print them or write them into a file.
+
+Secrets: test-account passwords and secret integration properties are in environment variables or the repository's env files. Use them by reference ($NAME, process.env.NAME). Never print, echo, log, screenshot or write their values anywhere, and never put them in the verdict or a comment.`;
+
+// The checks a comment must pass before it goes out: the team's length, no tool or AI signature, no local paths.
+function commentWarnings(text, practices) {
+  const w = []; const c = practices.comments;
+  const words = String(text ?? '').split(/\s+/).filter(Boolean).length;
+  if (c.maxWords && words > c.maxWords) w.push(`The comment has ${words} words; the team's limit is ${c.maxWords}.`);
+  if (/(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/.test(text)) w.push('The comment has a local file path, which nobody else can open.');
+  if (!c.disclose && /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\b|🤖)/i.test(text)) w.push('The comment mentions a tool or AI; the team did not ask for that.');
+  return w;
+}
+// Everything one approval sends, in a fixed order: the fingerprint covers all of it.
+const outbound = (d) => JSON.stringify({ text: d.text ?? null, defects: (d.defects ?? []).map((x) => [x.type, x.summary, x.body, x.parent, x.labels]), attachments: (d.attachments ?? []).map((a) => a.path), move: d.move ?? null, pr: d.pr ? [d.pr.url, d.pr.text] : null });
+const draftSha = (d) => sha(outbound(d));
+
+const ATTACH_EXT = /\.(png|jpe?g|gif|webp|mp4|webm|mov|zip|html?|pdf|txt|json|log)$/i;
+const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+
+function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }) }) {
+  // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
+  // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
+  const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
+    ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)),
+    ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  const masker = (secrets) => (text) => (typeof text !== 'string' || !secrets.length ? text : secrets.reduce((t, s) => t.split(s).join('••••••'), text));
+  const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
+  const live = new Map(); // project id -> { key, runId, handle, requests: Map }
+  const file = (pid) => path.join(dir, pid, 'state.json');
+  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
+  const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
+  const update = (pid, fn) => { const st = load(pid); fn(st); save(pid, st); return st; };
+  const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
+  const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
+
+  // a run that was in flight when the app closed did not finish
+  for (const p of projects.all().projects) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } });
+
+  async function poll(pid) {
+    const project = projects.get(pid);
+    if (!project) return { ok: false, error: 'No such project' };
+    const jira = jiraFor(project);
+    // each stage this computer runs, in order; the first stage whose query finds a ticket takes it
+    const found = new Map();
+    try {
+      for (const stage of allStages(project).filter((x) => x.here)) {
+        for (const i of await jira.search(stageJql(project, stage), 50)) if (!found.has(i.key)) found.set(i.key, { i, stage });
+      }
+    } catch (err) { update(pid, (st) => { st.lastError = err.message; }); return { ok: false, error: err.message }; }
+    update(pid, (st) => {
+      st.lastPoll = now(); st.lastError = null;
+      for (const { i, stage } of found.values()) {
+        const t = st.tickets[i.key];
+        if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [] }; continue; }
+        Object.assign(t, { summary: i.summary, status: i.status, type: i.type, assignee: i.assignee });
+        t.history ??= [];
+        if ((t.stage ?? 'main') !== stage.id) {
+          // the ticket moved on to another stage: what the last stage found travels with it
+          if (IN_HAND.includes(t.state)) continue;
+          if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.filter((w) => w.kind === 'defect')[k]?.key ?? null })), at: t.posted?.at ?? t.draft?.at ?? now() });
+          t.history = t.history.slice(-10);
+          Object.assign(t, { stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), draft: null, error: null, away: false, posted: null });
+          continue;
+        }
+        t.stageName = stage.name;
+        // it left the stage's status and came back: it is work again
+        // a posted ticket counts as back only when Jira moved it since the post, not when a query edit brings it into view
+        const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
+        if (t.away && moved && ['posted', 'rejected', 'failed', 'skipped', 'interrupted'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.draft = null; t.error = null; }
+        t.away = false;
+      }
+      for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; if (t.state === 'queued' && !t.manual) t.state = 'skipped'; }
+    });
+    return { ok: true, found: found.size };
+  }
+
+  // The evidence a run named, kept only when it is a real file of a sane size and kind inside the repository or the run's folder.
+  function vetAttachments(list, project, outDir) {
+    const roots = [real(project.repo), real(outDir)].filter(Boolean);
+    const out = []; const refused = [];
+    for (const raw of (Array.isArray(list) ? list : []).slice(0, 20)) {
+      const p = typeof raw === 'string' ? raw : null;
+      const r = p && path.isAbsolute(p) ? real(p) : null;
+      let st = null; try { st = r ? fs.statSync(r) : null; } catch { st = null; }
+      if (!r || !st?.isFile() || st.size > 25 * 1024 * 1024 || !ATTACH_EXT.test(r) || !roots.some((root) => inside(r, root))) { if (p) refused.push(clip(p, 200)); continue; }
+      if (out.length < 10 && !out.some((a) => a.path === r)) out.push({ path: r, name: path.basename(r), size: st.size });
+    }
+    return { out, refused };
+  }
+
+  function finishRun(pid, key, runId, outFile, cost, failure) {
+    let v = null;
+    try { v = JSON.parse(fs.readFileSync(outFile, 'utf8')); } catch { v = null; }
+    const valid = v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim();
+    const project = projects.get(pid);
+    update(pid, (st) => {
+      const t = st.tickets[key]; if (!t) return;
+      const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; }
+      if (!valid || !project) { t.state = 'failed'; t.error = failure || 'The run ended without a verdict.'; return; }
+      const mask = masker(secretsOf(project));
+      v = maskDeep(mask, v);
+      const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
+      const bugs = (Array.isArray(v.bugs) ? v.bugs : []).slice(0, 20).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000) })).filter((b) => b.title);
+      const text = stage.posts.comment ? clip(`${v.comment.trim()}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
+      const defects = stage.posts.defects && pr.defects.mode !== 'comment' && v.verdict === 'fail' && pr.defects.issueType
+        ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null })) : [];
+      const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile)) : { out: [], refused: [] };
+      let move = stage.posts.move ? (v.verdict === 'pass' ? stage.onPass : v.verdict === 'fail' ? stage.onFail : null) : null;
+      if (move && pr.moves.never.includes(move)) move = null;
+      const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
+      const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
+      const warnings = text ? commentWarnings(text, pr) : [];
+      const notes = refused.length ? [`Not attached (outside the project, too large or not evidence): ${refused.join(', ')}`] : [];
+      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      t.draft.sha = draftSha(t.draft);
+      t.state = 'awaiting-approval'; t.error = null;
+    });
+    live.delete(pid);
+    const t = load(pid).tickets[key];
+    if (t?.state === 'awaiting-approval') {
+      const nothing = !t.draft.text && !t.draft.defects.length && !t.draft.move && !t.draft.pr;
+      if (project?.workflow.posting === 'auto' && !t.draft.warnings.length && !nothing) post(pid, key, t.draft.sha, { auto: true }).catch(() => {});
+      else notify({ title: `${key}: ${t.draft.verdict}, ${t.draft.warnings.length ? 'the draft needs a look' : 'ready for your approval'}`, body: t.draft.warnings[0] ?? t.draft.summary });
+    } else notify({ title: `${key}: the run did not finish`, body: t?.error ?? '' });
+    setTimeout(() => tick(), 500);
+  }
+
+  async function run(pid, key) {
+    const project = projects.get(pid);
+    if (!project) return { ok: false, error: 'No such project' };
+    if (live.has(pid)) return { ok: false, error: `${live.get(pid).key} is running; one ticket runs at a time` };
+    const jira = jiraFor(project);
+    let issue;
+    try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
+    const known = load(pid).tickets[key];
+    const stage = stageOf(project, known?.stage ?? 'main');
+    let prs = [];
+    if (stage.purpose === 'pre-merge' || stage.posts.pr) prs = await jira.pullRequests?.(issue.id).catch(() => []) ?? [];
+    const runId = `${key}-${Date.now().toString(36)}`;
+    const outDir = path.join(dir, pid, 'out', runId);
+    fs.mkdirSync(outDir, { recursive: true }); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
+    const outFile = path.join(outDir, 'verdict.json');
+    const env = {};
+    for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
+    for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
+    const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0 };
+    live.set(pid, slot);
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id }); });
+    const history = load(pid).tickets[key]?.history ?? [];
+    const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
+    const mask = masker(secretsOf(project));
+    const onEvent = (raw) => {
+      const ev = maskDeep(mask, raw);
+      log.write(`${JSON.stringify(ev)}\n`);
+      if (ev.kind === 'question' || ev.kind === 'permission') { slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
+      if (ev.kind === 'request-closed') { slot.requests.delete(ev.id); if (!slot.requests.size) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
+      onChange(pid, { runId, event: ev });
+    };
+    const onTurnEnd = async (turn) => {
+      slot.cost = turn.cost ?? slot.cost;
+      if (fs.existsSync(outFile)) return { finish: true };
+      if (!turn.ok) return { finish: true };
+      if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
+      if (!slot.nudged) { slot.nudged = true; return { say: `Write the verdict file now at ${outFile}, then end with the VERDICT line. If you cannot reach a verdict, write "blocked" and say why in the comment.` }; }
+      return { finish: true };
+    };
+    const pm = project.practices.preMerge;
+    const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
+    try {
+      slot.handle = engine.start({ cwd: project.repo, prompt: runPrompt({ project, issue, outFile, stage, history, prs }), systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
+    } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
+    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false ? r.error : slot.stopped ? 'Stopped by you.' : null); });
+    return { ok: true, runId };
+  }
+
+  async function post(pid, key, approvedSha, { auto = false } = {}) {
+    const project = projects.get(pid);
+    const t = load(pid).tickets[key];
+    if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
+    if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
+    const d = t.draft;
+    if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then approve.' };
+    const jira = jiraFor(project); const pr = project.practices;
+    const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+    // claim the draft first, in one step: a second approval finds it taken and posts nothing
+    let claimed = false;
+    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; claimed = true; } });
+    if (!claimed) return { ok: false, error: 'This draft is already being posted' };
+    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); return { ok: false, error }; };
+    // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
+    let now_;
+    try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
+    if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
+    if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
+    const writes = []; let url = null;
+    if (d.text) {
+      try { const c = await jira.comment(key, d.text); url = c.url; writes.push({ kind: 'comment', ok: true, url: c.url }); }
+      catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
+    }
+    for (const x of d.defects ?? []) {
+      try {
+        const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
+        if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
+        writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary });
+      } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message }); }
+    }
+    for (const a of d.attachments ?? []) {
+      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, error: err.message }); }
+    }
+    let moved = null;
+    if (d.move) {
+      if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, error: 'not a move this stage may make' });
+      else {
+        try {
+          const tr = (await jira.transitions(key)).find((x) => x.to === d.move);
+          if (tr) { await jira.transition(key, tr.id); moved = d.move; writes.push({ kind: 'move', ok: true, to: d.move }); } else writes.push({ kind: 'move', ok: false, to: d.move, error: `Jira offers no move to "${d.move}" from where the ticket is` });
+        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, error: err.message }); }
+      }
+    }
+    if (d.pr) {
+      const gh = githubFor();
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: 'No GitHub token is saved' });
+      else { try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: err.message }); } }
+    }
+    const failed = writes.filter((w) => !w.ok);
+    const note = failed.length ? failed.map((w) => `${w.kind}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null;
+    update(pid, (st) => { const x = st.tickets[key]; x.state = 'posted'; x.error = note; x.posted = { url, at: now(), sha: approvedSha, movedTo: moved, auto, status: moved || now_.status || x.status, writes }; });
+    return { ok: true, url, movedTo: moved, note, writes };
+  }
+
+  function tick() {
+    for (const p of projects.all().projects) {
+      const st = load(p.id);
+      if (!st.on) continue;
+      if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { poll(p.id).then(() => tick()).catch(() => {}); continue; }
+      if (live.has(p.id)) continue;
+      const next = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)))[0];
+      if (next) run(p.id, next.key).catch(() => {});
+    }
+  }
+  const timer = setInterval(tick, 30_000);
+
+  // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
+  function changeDraft(pid, key, fn) {
+    let out = null; const project = projects.get(pid);
+    update(pid, (st) => {
+      const t = st.tickets[key];
+      if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
+      if (fn(t.draft) === false) return;
+      t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices) : [];
+      t.draft.sha = draftSha(t.draft); out = t.draft.sha;
+    });
+    return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
+  }
+
+  return {
+    poll, run, post, tick,
+    status(pid) {
+      const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
+      const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
+      return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
+        stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
+        tickets: Object.values(st.tickets).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+    },
+    setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
+    events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
+    send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },
+    answer(pid, id, payload) { const slot = live.get(pid); return slot?.handle?.answer(id, payload) ? { ok: true } : { ok: false, error: 'That request is no longer open' }; },
+    async stop(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = true; await slot.handle.stop(); return { ok: true }; },
+    editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
+    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; d.defects.splice(i, 1); return true; }); },
+    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
+    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'awaiting-approval') { t.state = 'rejected'; ok = true; } }); return { ok }; },
+    // a ticket from a saved filter, put in the queue by hand, for the main stage
+    async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
+    requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
+    close() { clearInterval(timer); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+  };
+}
+
+module.exports = { createPipeline, runPrompt, sha, draftSha, commentWarnings };

@@ -1,0 +1,711 @@
+/* Test Lab window. Everything shown comes from files on disk and is treated as untrusted text:
+   every value goes through esc(), markdown through DOMPurify. */
+'use strict';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fileUrl = (p) => `lab://file/?p=${encodeURIComponent(p)}`;
+
+const state = {
+  model: null, view: 'list', status: 'all', lane: null, query: '', sel: null, showUnrouted: false, expanded: new Set(),
+  ticket: null, hit: null, tab: 'overview', detail: null, detailSig: '', kind: 'all',
+  open: new Set(), lazy: {}, lists: {}, viewer: null, showWorking: false, stepInfo: {}, stepsCache: new Map(), onboarded: false,
+};
+const TABS = ['overview', 'scenarios', 'evidence', 'bugs', 'docs', 'posts'];
+
+// ---------- formatting ----------
+function ago(iso) {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 90) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m ago`;
+  const d = Math.floor(h / 24);
+  return d < 14 ? `${d}d ago` : new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity);
+const when = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+const bytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
+const lane = (id) => state.model.lanes.find((l) => l.id === id) ?? { id, name: id };
+const laneChip = (id, predicted) => `<span class="chip lane" data-lane="${esc(id)}" title="${esc(lane(id).hint ?? '')}">${esc(id.length <= 7 && id !== 'adhoc' && id !== 'unrouted' ? `${id} · ` : '')}${esc(lane(id).name)}${predicted ? ' ?' : ''}</span>`;
+
+function glyph(it) {
+  if (it.status === 'active') return { cls: 'active', ch: '●', label: 'in progress' };
+  if (it.status === 'upcoming') return it.likely ? { cls: 'upcoming', ch: '◇', label: 'queued' } : { cls: 'idle', ch: '·', label: 'no stage predicted' };
+  const o = it.outcome;
+  if (o === 'pass' || o === 'done') return { cls: 'pass', ch: '✓', label: o === 'pass' ? 'pass' : 'done' };
+  if (o === 'fail') return { cls: 'fail', ch: '✗', label: 'fail' };
+  if (o === 'done_with_concerns') return { cls: 'warn', ch: '✓', label: 'done, concerns' };
+  if (o === 'blocked') return { cls: 'warn', ch: '⊘', label: 'blocked' };
+  if (o === 'needs_context') return { cls: 'warn', ch: '?', label: 'needs context' };
+  if (o === 'unfinished') return { cls: 'idle', ch: '◌', label: 'no hand-back' };
+  return { cls: 'idle', ch: '•', label: o ?? '' };
+}
+const stepGlyph = { done: ['pass', '✓'], active: ['active', '●'], pending: ['idle', '○'], skipped: ['idle', '⊘'], blocked: ['warn', '⊘'], other: ['warn', '◐'] };
+const bar = (done, total) => `<span class="bar" title="${done} of ${total} steps done">${Array.from({ length: Math.min(total, 14) }, (_, i) => `<i class="${i < done ? 'on' : ''}"></i>`).join('')}</span>`;
+
+// ---------- filtering ----------
+function matchesQuery(it) {
+  const q = state.query.trim().toLowerCase();
+  if (!q) return true;
+  return [it.ticket, it.subtask, it.title, it.ticketTitle, it.runId, it.outcome, lane(it.lane).name].some((v) => v && String(v).toLowerCase().includes(q));
+}
+function visible({ ignoreStatus = false, ignoreLane = false } = {}) {
+  return state.model.items.filter((it) => (ignoreStatus || state.status === 'all' || it.status === state.status)
+    && (ignoreLane || !state.lane || it.lane === state.lane) && matchesQuery(it));
+}
+
+// ---------- top and side ----------
+function renderLoop() {
+  const { loop, error } = state.model;
+  if (error) { $('#loop').innerHTML = `<span class="warn">${esc(error)}</span>`; return; }
+  const parts = [];
+  if (loop.current) {
+    const quiet = minutesSince(loop.current.activityAt) > 30;
+    parts.push(`<span><span class="g active">●</span><b>${esc(loop.current.subtask ?? loop.current.ticket)}</b> in ${esc(lane(loop.current.lane).name)} · <span class="${quiet ? 'warn' : ''}">${quiet ? 'quiet since' : 'active'} ${esc(ago(loop.current.activityAt))}</span></span>`);
+  } else parts.push('<span><span class="g idle">○</span>nothing in flight</span>');
+  parts.push(`<span><b>${loop.queued ?? 0}</b> events queued</span>`);
+  const stale = minutesSince(loop.lastPoll) > 45;
+  parts.push(`<span class="${stale ? 'warn' : ''}">${loop.lastPoll ? `${stale ? 'no poll since' : 'polled'} ${esc(ago(loop.lastPoll))}` : 'never polled'}</span>`);
+  $('#loop').innerHTML = parts.join('<span class="faint">│</span>');
+}
+
+function renderSide() {
+  const all = visible({ ignoreStatus: true, ignoreLane: true });
+  const count = (f) => all.filter(f).length;
+  const row = (attr, val, label, n, on, g = '') => `<button class="side-row ${on ? 'on' : ''}" ${attr}="${esc(val)}">${g}<span>${esc(label)}</span><span class="n">${n}</span></button>`;
+  const inStatus = (it) => state.status === 'all' || it.status === state.status;
+  const inLane = (it) => !state.lane || it.lane === state.lane;
+  let html = '<div class="side-h">STATUS</div>';
+  html += row('data-status', 'all', 'All work', count(inLane), state.status === 'all', '<span class="g idle">∗</span>');
+  html += row('data-status', 'active', 'In progress', count((i) => i.status === 'active' && inLane(i)), state.status === 'active', '<span class="g active">●</span>');
+  html += row('data-status', 'upcoming', 'Upcoming', count((i) => i.status === 'upcoming' && inLane(i)), state.status === 'upcoming', '<span class="g upcoming">◇</span>');
+  html += row('data-status', 'done', 'Done', count((i) => i.status === 'done' && inLane(i)), state.status === 'done', '<span class="g pass">✓</span>');
+  html += '<div class="side-h">LANES</div>';
+  html += row('data-lane', '', 'Every lane', count(inStatus), !state.lane, '<span class="g idle">∗</span>');
+  for (const l of state.model.lanes) {
+    const n = count((i) => i.lane === l.id && inStatus(i));
+    html += `<button class="side-row ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}" title="${esc(l.hint)}"><span class="chip lane" data-lane="${esc(l.id)}">${esc(l.id.length <= 7 && !['adhoc', 'unrouted'].includes(l.id) ? l.id : '~')}</span><span>${esc(l.name)}</span><span class="n">${n}</span></button>`;
+  }
+  const t = Object.values(state.model.tickets);
+  html += '<div class="side-h">TOTALS</div>';
+  html += `<div class="side-note">${t.filter((x) => x.hasState).length} tickets touched<br>${t.reduce((a, x) => a + x.defects.bug, 0)} bugs confirmed<br>${t.reduce((a, x) => a + x.filed.total, 0)} issues filed, ${t.reduce((a, x) => a + x.filed.fixed, 0)} re-tested as fixed<br>${t.filter((x) => x.signedOff).length} signed off</div>`;
+  html += '<div class="side-note">Upcoming lanes marked ? are predicted from local files; the loop decides with live Jira and GitHub.</div>';
+  $('#side').innerHTML = html;
+}
+
+// ---------- list and board ----------
+// A ticket key that opens the ticket in Jira. Clicking anywhere else on a row still opens it in Test Lab.
+function jiraUrl(key) { return state.model?.jiraSite && /^[A-Z][A-Z0-9]+-\d+$/.test(key ?? '') ? `https://${state.model.jiraSite}/browse/${key}` : null; }
+function keyLink(key, tag = 'b') {
+  const url = jiraUrl(key);
+  return url ? `<${tag} class="jira" data-ext="${esc(url)}" title="Open ${esc(key)} in Jira">${esc(key)}</${tag}>` : `<${tag}>${esc(key)}</${tag}>`;
+}
+// Escaped text in which every ticket key opens that ticket in Jira. A defect id such as ABC-1-D2 is not a ticket.
+function lk(text) {
+  const out = esc(text);
+  if (!state.model?.jiraSite) return out;
+  return out.replace(/\b[A-Z][A-Z0-9]+-\d+\b(?!-D\d)/g, (key) => `<span class="jira" data-ext="${esc(jiraUrl(key))}" title="Open ${key} in Jira">${key}</span>`);
+}
+function itemKeys(it) {
+  return it.subtask ? `${keyLink(it.subtask)} <span class="faint">‹ ${keyLink(it.ticket, 'span')}</span>` : keyLink(it.ticket);
+}
+function itemMeta(it) {
+  const g = glyph(it);
+  if (it.status === 'active') {
+    const quiet = minutesSince(it.activityAt) > 30;
+    return `${it.run ? `${bar(it.run.done, it.run.total)} <span>${it.run.done}/${it.run.total}</span>` : ''}<span class="${quiet ? 'g warn' : ''}" style="width:auto">${quiet ? 'quiet since' : 'active'} ${esc(ago(it.activityAt))}</span>`;
+  }
+  if (it.status === 'upcoming') return `${it.elsewhere ? `<span class="chip">${esc(it.elsewhere)} machine</span>` : ''}<span>${esc(it.event?.status ?? it.event?.kind ?? '')}</span><span class="faint">queued ${esc(ago(it.at))}</span>`;
+  return `<span class="g ${g.cls}" style="width:auto">${esc(g.label)}</span><span class="faint">${esc(ago(it.at))}</span>`;
+}
+function rowHtml(it) {
+  const g = glyph(it);
+  const need = it.status === 'active' && (state.waiting ?? []).includes(it.id);
+  const title = it.title ?? (it.status === 'upcoming' && it.why ? it.why : null);
+  return `<div class="row ${need ? 'needs-action' : ''} ${state.sel === it.id ? 'sel' : ''} ${state.hit === it.id ? 'open' : ''} ${it.status === 'upcoming' && !it.likely ? 'unlikely' : ''}" data-item="${esc(it.id)}">
+    ${need ? '<span class="g need-sign" title="The loop is waiting for your decision">⚠</span>' : `<span class="g ${g.cls}" title="${esc(g.label)}">${g.ch}</span>`}
+    <span>${laneChip(it.lane, it.predicted && it.likely)}</span>
+    <span class="keys">${itemKeys(it)}</span>
+    <span class="title ${title ? '' : 'none'}" title="${esc(title ?? '')}">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(title ?? 'no title yet')}</span>
+    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open the loop to answer">ACTION NEEDED</button>' : ''}${itemMeta(it)}</span>
+  </div>`;
+}
+
+function renderList() {
+  const items = visible();
+  const groups = [['active', 'IN PROGRESS'], ['upcoming', 'UPCOMING'], ['done', 'DONE']];
+  let html = '';
+  for (const [status, label] of groups) {
+    let rows = items.filter((i) => i.status === status);
+    if (!rows.length) continue;
+    let tail = '';
+    if (status === 'upcoming' && !state.showUnrouted && state.lane !== 'unrouted' && !state.query) {
+      const hidden = rows.filter((i) => !i.likely).length;
+      rows = rows.filter((i) => i.likely);
+      if (hidden) tail = `<button class="more" data-act="unrouted">▸ ${hidden} more queued events the loop will most likely skip (no stage for their status)</button>`;
+    } else if (status === 'upcoming' && state.showUnrouted) tail = '<button class="more" data-act="unrouted">▾ hide the events with no stage predicted</button>';
+    html += `<div class="group-h"><b>${label}</b><span>${rows.length}</span></div>${rows.map(rowHtml).join('')}${tail}`;
+  }
+  return html || '<div class="empty">Nothing matches these filters.</div>';
+}
+
+function cardHtml(it) {
+  const g = glyph(it);
+  return `<div class="card ${it.status === 'done' ? g.cls : it.status} ${state.sel === it.id ? 'sel' : ''}" data-item="${esc(it.id)}">
+    <div><span class="g ${g.cls}">${g.ch}</span>${itemKeys(it)}</div>
+    <div class="t">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(it.title ?? it.why ?? '')}</div>
+    <div class="m">${it.status === 'active' && it.run ? bar(it.run.done, it.run.total) : ''}<span>${esc(it.status === 'done' ? g.label : it.status === 'active' ? 'active' : `${it.event?.status ?? 'queued'}${it.elsewhere ? ` · ${it.elsewhere} machine` : ''}`)}</span><span class="grow"></span><span>${esc(ago(it.status === 'active' ? it.activityAt : it.at))}</span></div>
+  </div>`;
+}
+function renderBoard() {
+  const items = visible({ ignoreLane: true });
+  const lanes = state.model.lanes.filter((l) => l.id !== 'unrouted' || state.showUnrouted || state.lane === 'unrouted');
+  const cols = lanes.map((l) => {
+    const mine = items.filter((i) => i.lane === l.id);
+    const part = (status, label) => {
+      const rows = mine.filter((i) => i.status === status);
+      if (!rows.length) return '';
+      const key = `${l.id}:${status}`;
+      const cap = state.expanded.has(key) ? rows.length : 10;
+      return `<div class="col-sub">${label} · ${rows.length}</div>${rows.slice(0, cap).map(cardHtml).join('')}${rows.length > cap ? `<button class="more" style="margin:2px" data-act="expand" data-key="${esc(key)}">▸ ${rows.length - cap} more</button>` : ''}`;
+    };
+    return `<section class="col"><div class="col-h">${laneChip(l.id)}<span class="grow"></span><span class="faint">${mine.length}</span></div>
+      <div class="col-body">${part('active', 'IN PROGRESS') + part('upcoming', 'UPCOMING') + part('done', 'DONE') || '<span class="faint">empty</span>'}</div></section>`;
+  });
+  return `<div class="board">${cols.join('')}</div>`;
+}
+
+function renderMain() {
+  const main = $('#main');
+  if (state.model.error) {
+    main.innerHTML = `<div class="empty"><p>${esc(state.model.error)}</p><p>Point Test Lab at the checkout your QA loop works in:</p><pre>${esc(state.model.settings.configPath)}\n{ "workspace": "/path/to/test-automation", "roots": [] }</pre></div>`;
+    return;
+  }
+  const top = main.scrollTop;
+  const left = main.scrollLeft;
+  main.innerHTML = state.view === 'board' ? renderBoard() : renderList();
+  main.scrollTop = top; main.scrollLeft = left;
+}
+
+// ---------- detail ----------
+function det(key, cls, summary, inner, openByDefault = false) {
+  state.lazy[key] = inner;
+  if (openByDefault && !state.open.has(`!${key}`)) state.open.add(key);
+  const open = state.open.has(key);
+  return `<details class="${cls}" data-k="${esc(key)}" ${open ? 'open' : ''}><summary>${summary}</summary><div class="inner">${open ? inner() : ''}</div></details>`;
+}
+function mediaList(key, files) { state.lists[key] = files; return key; }
+function tile(listKey, i, f) {
+  if (f.kind === 'image') return `<div class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></div>`;
+  return `<div class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></div>`;
+}
+const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
+function fileRow(listKey, i, f) {
+  if (!f.path) return `<div class="frow faint"><span class="g">∅</span><span class="nm" style="cursor:default" title="${esc(f.ref)}">${esc(f.name)} (not on disk)</span><span></span><span></span></div>`;
+  return `<div class="frow"><span class="g idle">${KIND_ICON[f.kind] ?? '◫'}</span><span class="nm" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.path)}">${esc(f.rel ?? f.name)}</span><span class="faint">${f.size != null ? bytes(f.size) : ''}</span><button class="btn" data-reveal="${esc(f.path)}">reveal</button></div>`;
+}
+function filesBlock(listKey, files, cap = 400) {
+  mediaList(listKey, files);
+  const shown = files.slice(0, state.expanded.has(listKey) ? files.length : cap);
+  const media = shown.map((f, i) => [f, i]).filter(([f]) => f.kind === 'image' || f.kind === 'video');
+  const rest = shown.map((f, i) => [f, i]).filter(([f]) => f.kind !== 'image' && f.kind !== 'video');
+  return `${media.length ? `<div class="grid">${media.map(([f, i]) => tile(listKey, i, f)).join('')}</div>` : ''}
+    ${rest.length ? `<div class="flist">${rest.map(([f, i]) => fileRow(listKey, i, f)).join('')}</div>` : ''}
+    ${files.length > shown.length ? `<button class="more" style="margin-left:0" data-act="expand" data-key="${esc(listKey)}">▸ show all ${files.length} files</button>` : ''}`;
+}
+
+function runBox(r, live) {
+  const steps = r.stages.map((s) => {
+    const [cls, ch] = stepGlyph[s.state] ?? stepGlyph.other;
+    return `<li><span class="g ${cls}">${ch}</span><div>${esc(s.name)}${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}</div></li>`;
+  }).join('');
+  const done = r.stages.filter((s) => s.state === 'done').length;
+  const head = `<span class="g ${live ? 'active' : r.ended ? 'pass' : 'idle'}">${live ? '●' : r.ended ? '✓' : '◌'}</span><b>${esc(r.id)}</b> <span class="dim">${esc(when(r.startedAt))}</span> ${r.stages.length ? bar(done, r.stages.length) : ''} <span class="chip ${r.ended === 'BLOCKED' || r.ended === 'NEEDS_CONTEXT' ? 'warn' : r.ended ? 'ok' : ''}">${esc(live ? 'running' : r.ended ?? 'no hand-back')}</span>`;
+  const inner = () => `<dl class="kv" style="margin:8px 0 0">
+      <dt>task</dt><dd>${esc(r.task)}</dd>
+      ${r.workflow ? `<dt>workflow</dt><dd>${esc(r.workflow)}</dd>` : ''}
+      ${r.prs.length ? `<dt>pull requests</dt><dd>${r.prs.map((p) => { const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(p); return m ? `<a data-ext="https://github.com/${esc(m[1])}/pull/${esc(m[2])}">${esc(p)}</a>` : esc(p); }).join(', ')}</dd>` : ''}
+      <dt>last activity</dt><dd>${esc(when(r.activityAt))} (${esc(ago(r.activityAt))})</dd>
+      <dt>folder</dt><dd><a data-reveal="${esc(r.dir)}" class="path">${esc(r.dir)}</a></dd>
+    </dl>
+    ${steps ? `<ul class="steps">${steps}</ul>` : ''}
+    ${r.rulings.length ? `<div class="sec" style="margin-top:12px">RULINGS</div>${r.rulings.map((x) => `<p class="dim" style="margin:0 0 6px">${esc(x)}</p>`).join('')}` : ''}`;
+  return det(`run:${r.id}`, `box ${live ? 'live' : ''}`, head, inner, live);
+}
+
+function tabOverview(d) {
+  const tk = d.ticket;
+  const liveItems = state.model.items.filter((i) => i.ticket === d.key && i.status === 'active');
+  const liveRuns = new Set(liveItems.map((i) => i.runId));
+  let html = '';
+  if (liveItems.length) {
+    html += '<div class="sec">IN PROGRESS NOW</div>';
+    for (const it of liveItems) {
+      const r = d.runs.find((x) => x.id === it.runId);
+      html += `<div style="margin-bottom:6px">${laneChip(it.lane)} ${itemKeys(it)} <span class="dim">claimed ${lk(ago(it.at))}</span></div>`;
+      html += r ? runBox(r, true) : '<div class="box dim">The stage is claimed; no run folder has appeared for it yet.</div>';
+    }
+  }
+  const queued = state.model.items.filter((i) => i.ticket === d.key && i.status === 'upcoming');
+  if (queued.length) {
+    html += `<div class="sec">UPCOMING</div><div class="box">${queued.map((it) => `<div class="tl"><span class="g ${glyph(it).cls}">${glyph(it).ch}</span>${laneChip(it.lane, it.likely)}<span>${lk(it.subtask ?? it.ticket)}</span><span class="dim">${lk(it.likely ? `${it.event?.status ?? it.event?.kind ?? 'event'}, predicted lane` : it.why ?? '')}</span><span class="faint">${lk(ago(it.at))}</span></div>`).join('')}</div>`;
+  }
+  html += '<div class="sec">STAGE HISTORY</div>';
+  if (d.stages.length || d.blocked.count) {
+    html += `<div class="box">${[...d.stages].reverse().map((s) => {
+      const g = glyph({ status: 'done', outcome: s.outcome });
+      const hit = state.hit && state.model.items.find((i) => i.id === state.hit && i.runId && i.runId === s.runId && i.lane === String(s.stage));
+      return `<div class="tl ${hit ? 'hit' : ''}"><span class="g ${g.cls}">${g.ch}</span>${laneChip(String(s.stage))}<span>${lk(s.subtask ?? d.key)}</span><span class="dim">${lk(g.label)}${s.env ? ` on ${lk(s.env)}` : ''}${s.runId ? ` · ${lk(s.runId)}` : ''}</span><span class="faint">${lk(when(s.at))}</span></div>`;
+    }).join('')}
+    ${d.blocked.count ? `<div class="faint" style="margin-top:4px">⊘ ${d.blocked.count} attempts ended blocked before a run started (last ${lk(when(d.blocked.last))}); the loop counts those as not run.</div>` : ''}</div>`;
+  } else html += '<div class="box dim">No pipeline stage is recorded for this ticket.</div>';
+  for (const m of d.moves) html += `<div class="box"><span class="g pass">✓</span>Signed off: <b>${lk(m.from)} → ${lk(m.to)}</b> <span class="dim">by run ${lk(m.run)} · receipt ${lk(m.receipt)} · ${lk(when(m.at))}</span></div>`;
+  if (tk.subtasks.length) {
+    html += `<div class="sec">SUBTASKS</div><div class="box"><table class="t">${tk.subtasks.map((s) => `<tr><td style="white-space:nowrap">${tk.url ? `<a data-ext="${esc(tk.url.replace(d.key, s))}">${lk(s)}</a>` : esc(s)}</td><td>${lk(tk.subtaskTitles[s] ?? '')}</td><td class="dim" style="white-space:nowrap">${lk(tk.subtaskStatus[s] ?? '')}</td><td>${d.reworks.find((r) => r.key === s)?.state === 'fixed' ? '<span class="chip ok">fixed</span>' : ''}</td></tr>`).join('')}</table></div>`;
+  }
+  const rest = d.runs.filter((r) => !liveRuns.has(r.id));
+  if (rest.length) html += `<div class="sec">RUNS · ${rest.length}</div>${rest.map((r) => runBox(r, false)).join('')}`;
+  return html;
+}
+
+function resultGlyph(r) {
+  if (r.status === 'skipped') return ['idle', '⊘', 'skipped'];
+  if (r.expected && r.status !== r.expected) return ['fail', '✗', `${r.status}, expected ${r.expected}`];
+  if (r.status === 'failed') return ['warn', '✗', 'failed as expected (known defect)'];
+  if (r.status === 'passed') return ['pass', '✓', 'passed'];
+  return ['idle', '•', r.status];
+}
+function tabScenarios(d) {
+  const sep = state.model.platform === 'win32' ? '\\' : '/';
+  let html = '';
+  if (d.criteria.length) {
+    html += `<div class="sec">ACCEPTANCE CRITERIA · ${esc(d.verification.key)}</div><div class="box"><table class="t">${d.criteria.map((c) => {
+      const cls = c.verdict === 'pass' ? 'pass' : c.verdict === 'fail' ? 'fail' : c.verdict === 'note' ? '' : 'warn';
+      return `<tr><td style="white-space:nowrap"><b>${esc(c.id)}</b></td><td><span class="chip ${cls}">${esc(c.verdict)}</span></td><td>${esc(c.text)}</td></tr>`;
+    }).join('')}</table></div>`;
+    if (d.verification.coverageGaps.length) html += `<div class="sec">COVERAGE GAPS</div><div class="box">${d.verification.coverageGaps.map((g) => `<div><span class="g warn">△</span>${esc(g)}</div>`).join('')}</div>`;
+  }
+  html += `<div class="sec">TEST SCENARIOS · ${d.scenarios.length}</div>`;
+  if (!d.scenarios.length) return `${html}<div class="box dim">No spec file or recorded test result names this ticket.</div>`;
+  html += d.scenarios.map((s) => {
+    const last = s.results?.[0];
+    const [cls, ch, label] = last ? resultGlyph(last) : ['idle', '○', 'no recorded result'];
+    const summary = `<span class="g ${cls}" title="${esc(label)}">${ch}</span><b>${esc(s.id)}</b><span>${esc(s.title ?? s.oracle ?? '')}</span><span class="dim">${s.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')} ${s.results ? `${s.results.length} run${s.results.length > 1 ? 's' : ''}` : ''}</span>`;
+    const inner = () => `<dl class="kv">
+        ${s.oracle ? `<dt>checks</dt><dd>${esc(s.oracle)}</dd>` : ''}
+        ${s.note ? `<dt>source</dt><dd>${esc(s.note)}</dd>` : ''}
+        ${s.spec ? `<dt>spec</dt><dd><a class="path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</a></dd>` : ''}
+      </dl>
+      ${(s.results ?? []).map((r, i) => {
+        const [c2, g2, l2] = resultGlyph(r);
+        const files = d.files.filter((f) => f.path.startsWith(r.dir + sep)).map((f) => ({ ...f, rel: f.path.slice(r.dir.length + 1) }));
+        state.stepInfo[r.dir] = r;
+        const steps = `<div class="stepsbox" data-steps="${esc(r.dir)}" ${i === 0 ? 'data-auto' : ''}>${i === 0 ? '<span class="dim">reading the steps…</span>' : '<button class="btn" data-act="steps">show the steps of this run</button>'}</div>`;
+        return `<div class="res"><span class="g ${c2}">${g2}</span><b>${i === 0 ? 'Latest run' : 'Earlier run'}</b><span>${esc(l2)}</span><span class="dim">${r.durationMs != null ? `${(r.durationMs / 1000).toFixed(1)}s` : ''}</span><span class="dim">${esc(when(r.at))}</span><span class="faint">${esc(r.bundle)}</span></div>${steps}${det(`scnfiles:${s.id}:${i}`, 'plain', `<span class="dim">Evidence of this run · ${files.length} files</span>`, () => filesBlock(`scn:${s.id}:${i}`, files, 60), i === 0 && files.length <= 40)}`;
+      }).join('') || '<div class="dim">Written in the spec; no result bundle found for it.</div>'}`;
+    return det(`scn:${s.id}`, 'scn', summary, inner);
+  }).join('');
+  return html;
+}
+
+// The steps a test really executed, from its trace: green checks, or the step it failed at.
+function stepsHtml(steps, r) {
+  const failed = r && r.status !== 'passed' && r.status !== 'skipped';
+  const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known defect
+  const surprise = r && r.status === 'passed' && r.expected === 'failed';
+  const firstLine = (t) => String(t ?? '').split('\n')[0].replace(/^Error:\s*/, '').trim();
+  const errorBlock = (text) => `<pre class="err">${esc(text)}</pre>`;
+  if (!steps) {
+    if (failed && r.errors?.length) return `<div class="steps-h fail">✗ Failed. No step trace was kept for this run; this is the error it reported:</div>${errorBlock(r.errors[0])}`;
+    return `<div class="dim">No step trace was kept for this run${r?.status === 'passed' ? '; it passed.' : '.'}</div>`;
+  }
+  const kids = new Map();
+  for (const st of steps) (kids.get(st.parent) ?? kids.set(st.parent, []).get(st.parent)).push(st);
+  const byId = new Map(steps.map((st) => [st.id, st]));
+  // the failure point: the last step whose error is the one the test reported
+  let point = null;
+  if (failed) {
+    const want = firstLine(r.errors?.[0]);
+    const errored = steps.filter((st) => st.error && !(kids.get(st.id) ?? []).some((k) => k.error));
+    point = [...errored].reverse().find((st) => want && firstLine(st.error) === want) ?? errored.at(-1) ?? null;
+  }
+  const onPath = new Set();
+  for (let st = point; st; st = byId.get(st.parent)) onPath.add(st.id);
+  const hidden = (st) => (st.kind === 'fixture' || st.kind === 'test.attach' || st.kind === 'hook') && !onPath.has(st.id) && !(kids.get(st.id) ?? []).length;
+  let rows = 0;
+  const render = (list, depth) => {
+    const out = [];
+    const shown = list.filter((st) => !hidden(st));
+    for (let i = 0; i < shown.length; i += 1) {
+      let st = shown[i];
+      let times = 1;
+      while (i + 1 < shown.length && shown[i + 1].title === st.title && !onPath.has(st.id)) { i += 1; st = shown[i]; times += 1; } // retries of one check
+      if (rows > 500) break;
+      rows += 1;
+      const isPoint = point && st.id === point.id;
+      const [cls, ch] = isPoint || onPath.has(st.id) ? ['fail', '✗'] : st.error ? ['warn', '↻'] : ['pass', '✓'];
+      const children = kids.get(st.id) ?? [];
+      const open = onPath.has(st.id) || st.kind === 'test.step';
+      const kind = st.kind === 'expect' ? 'check' : st.kind === 'pw:api' ? 'action' : st.kind === 'test.step' ? 'step' : st.kind;
+      out.push(`<div class="st ${isPoint ? 'point' : ''} k-${esc(kind)}" style="padding-left:${depth * 18}px"><span class="g ${cls}">${ch}</span><span class="stt">${esc(st.title)}${times > 1 ? ` <span class="faint">×${times}</span>` : ''}${st.error && !onPath.has(st.id) ? ' <span class="faint">failed here, then the test carried on</span>' : ''}</span><span class="faint">${esc(kind)}${st.ms != null ? ` · ${st.ms < 1000 ? `${st.ms}ms` : `${(st.ms / 1000).toFixed(1)}s`}` : ''}</span></div>`);
+      if (isPoint) out.push(`<div class="faint" style="padding-left:${depth * 18 + 28}px">↑ the test failed here; the steps below ran afterwards (soft checks and clean-up)</div>`);
+      if (children.length && (open || depth < 1)) out.push(render(children, depth + 1));
+    }
+    return out.join('');
+  };
+  const roots = kids.get(null) ?? [];
+  const isHook = (st) => /^(Before Hooks|After Hooks|Worker Cleanup)$/.test(st.title);
+  const body = roots.filter((st) => !isHook(st));
+  const section = (label, list) => {
+    if (!list.length) return '';
+    const bad = list.some((st) => onPath.has(st.id));
+    const n = list.reduce((a, st) => a + (kids.get(st.id) ?? []).length, 0);
+    return `<details class="plain" ${bad ? 'open' : ''}><summary><span class="g ${bad ? 'fail' : 'pass'}">${bad ? '✗' : '✓'}</span><span class="dim">${label} · ${n} steps</span></summary>${render(list.flatMap((st) => kids.get(st.id) ?? []), 1)}</details>`;
+  };
+  const count = body.length;
+  const before = point ? steps.indexOf(point) : 0;
+  const ended = point && /Test ended|Target .*closed/i.test(point.error ?? '');
+  const reported = ended && r.errors?.[0] && firstLine(r.errors[0]) !== firstLine(point.error) ? errorBlock(r.errors[0]) : '';
+  const tone = known ? 'known' : 'fail';
+  const lead = known ? '✗ Fails as expected (known defect) at' : ended ? '✗ Failed: this step was still running when the test ended' : '✗ Failed at';
+  const head = point ? `<div class="steps-h ${tone}">${lead}${ended ? '' : ':'} ${ended ? '' : esc(point.title)}</div>${ended ? `<div><b>${esc(point.title)}</b></div>` : ''}<div class="dim">${point.at ? `${esc(point.at)} · ` : ''}${steps.slice(0, before).filter((st) => !st.error).length} steps passed before it${r.errors?.length > 1 ? ` · ${r.errors.length} errors reported in all` : ''}</div>${reported}${errorBlock(point.error)}`
+    : failed ? `<div class="steps-h ${tone}">✗ Failed${known ? ' as expected (known defect)' : ''}; the trace does not single out the step.</div>${r.errors?.[0] ? errorBlock(r.errors[0]) : ''}`
+      : surprise ? `<div class="steps-h fail">✗ All ${count} steps green, but this test is marked to fail: the known defect no longer shows</div>`
+        : `<div class="steps-h ok">✓ All ${count} steps green</div>`;
+  return `${head}${section('Setup', roots.filter((st) => st.title === 'Before Hooks'))}${render(body, 0)}${section('Teardown', roots.filter((st) => isHook(st) && st.title !== 'Before Hooks'))}`;
+}
+async function loadSteps(el) {
+  if (el.dataset.loaded) return;
+  el.dataset.loaded = '1';
+  const dir = el.dataset.steps;
+  if (!state.stepsCache.has(dir)) { el.innerHTML = '<span class="dim">reading the steps…</span>'; state.stepsCache.set(dir, await window.lab.steps(dir)); }
+  if (!el.isConnected) return;
+  el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir]);
+}
+function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto]')) loadSteps(el); }
+
+// Evidence is shown for one ticket at a time: the ticket itself, or one of its subtasks.
+function evidenceScopes(d) {
+  const media = (f) => !f.working && !f.foreign;
+  const n = new Map();
+  // counted like the tab: screenshots and videos
+  for (const f of d.files) if (media(f)) n.set(f.owner, (n.get(f.owner) ?? 0) + (f.kind === 'image' || f.kind === 'video' ? 1 : 0));
+  return [...n].sort((a, b) => (a[0] === d.key ? -1 : b[0] === d.key ? 1 : b[1] - a[1]));
+}
+function evidenceScope(d) {
+  const scopes = evidenceScopes(d);
+  if (state.scope === 'all' || scopes.some(([k]) => k === state.scope)) return state.scope;
+  const hit = state.model.items.find((i) => i.id === state.hit);
+  const want = hit?.subtask ?? d.key;
+  return scopes.some(([k]) => k === want) ? want : d.key;
+}
+function scopedFiles(d) {
+  const scope = evidenceScope(d);
+  return d.files.filter((f) => !f.foreign && (scope === 'all' || f.owner === scope));
+}
+function tabEvidence(d00) {
+  const scope = evidenceScope(d00);
+  const scopes = evidenceScopes(d00);
+  const d0 = { ...d00, files: scopedFiles(d00) };
+  const workingCount = d0.files.filter((f) => f.working || f.runNote).length;
+  const d = state.showWorking ? d0 : { ...d0, files: d0.files.filter((f) => !f.working && !f.runNote) };
+  const scopeBar = scopes.length > 1 || (scopes[0] && scopes[0][0] !== d00.key)
+    ? `<div class="filters scopes"><span class="faint">evidence of</span>${scopes.map(([k, n]) => `<button class="${scope === k ? 'on' : ''}" data-scope="${esc(k)}">${esc(k)}${k === d00.key ? ' itself' : ''} <span class="faint">${n}</span></button>`).join('')}<button class="${scope === 'all' ? 'on' : ''}" data-scope="all">all together <span class="faint">${scopes.reduce((a, [, n]) => a + n, 0)}</span></button></div>` : '';
+  const counts = d.files.reduce((a, f) => { a[f.kind] = (a[f.kind] ?? 0) + 1; return a; }, {});
+  const kinds = [['all', 'Everything', d.files.length], ['video', '▶ Videos', counts.video ?? 0], ['image', '▣ Screenshots', counts.image ?? 0], ['doc', '¶ Documents', counts.doc ?? 0], ['other', '◫ Traces, logs, data', (counts.text ?? 0) + (counts.file ?? 0)]];
+  const pick = (f) => state.kind === 'all' || f.kind === state.kind || (state.kind === 'other' && (f.kind === 'text' || f.kind === 'file'));
+  const files = d.files.filter(pick);
+  let html = `${scopeBar}<div class="filters">${kinds.map(([k, label, n]) => `<button class="${state.kind === k ? 'on' : ''}" data-kind="${k}">${label} <span class="faint">${n}</span></button>`).join('')}
+    ${workingCount ? `<span class="grow"></span><button class="${state.showWorking ? 'on' : ''}" data-act="working" title="Trace frames, mutation-test output and scratch files inside run folders">${state.showWorking ? 'hide' : 'include'} run working files <span class="faint">${workingCount}</span></button>` : ''}</div>`;
+  if (!files.length) return `${html}<div class="box dim">No files of this kind were found for this ticket.</div>`;
+  if (state.kind === 'all' || state.kind === 'video') {
+    const vids = d.files.filter((f) => f.kind === 'video').sort((a, b) => b.mtime.localeCompare(a.mtime));
+    if (vids.length) {
+      const cap = state.expanded.has('vids') ? vids.length : 24;
+      mediaList('vids', vids);
+      html += `<div class="sec">VIDEOS · ${vids.length}</div><div class="grid">${vids.slice(0, cap).map((f, i) => tile('vids', i, { ...f, name: `${f.rel.split(/[\\/]/).slice(-2).join('/')}` })).join('')}</div>${vids.length > cap ? `<button class="more" style="margin-left:0" data-act="expand" data-key="vids">▸ show all ${vids.length} videos</button>` : ''}`;
+    }
+    if (state.kind === 'video') return html;
+  }
+  const groups = new Map();
+  for (const f of files) (groups.get(f.group) ?? groups.set(f.group, []).get(f.group)).push(f);
+  const sorted = [...groups].map(([name, fs]) => ({ name, fs, latest: fs.reduce((m, f) => (f.mtime > m ? f.mtime : m), '') })).sort((a, b) => b.latest.localeCompare(a.latest));
+  html += `<div class="sec">BY SOURCE · ${sorted.length}</div>`;
+  html += sorted.map((g) => {
+    const c = g.fs.reduce((a, f) => { a[f.kind] = (a[f.kind] ?? 0) + 1; return a; }, {});
+    const summary = `<span class="gname"><b>${esc(g.name)}</b></span><span class="grow"></span><span class="dim" style="white-space:nowrap">${c.video ? `▶ ${c.video}  ` : ''}${c.image ? `▣ ${c.image}  ` : ''}${g.fs.length} files · ${esc(ago(g.latest))}</span>`;
+    return det(`ev:${g.name}`, 'fgroup', summary, () => filesBlock(`ev:${g.name}`, [...g.fs].sort((a, b) => a.rel.localeCompare(b.rel)), 150));
+  }).join('');
+  if (d.truncated) html += '<div class="faint">Only the first 6000 files are listed.</div>';
+  return html;
+}
+
+function tabBugs(d) {
+  let html = '';
+  if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No defect was sent for confirmation on this ticket.</div>';
+  const real = d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source');
+  html += `<div class="sec">DEFECTS · ${real.length} confirmed of ${d.bugs.length} examined</div>`;
+  html += d.bugs.map((b) => {
+    const isBug = b.verdict === 'bug' || b.verdict === 'real-in-source';
+    const life = isBug
+      ? `<span class="life"><span class="on">confirmed</span>→<span class="${b.filed ? 'on' : ''}">${b.filed ? `filed ${keyLink(b.filed.key, 'span')}` : 'no filing recorded'}</span>${b.filed ? `→<span class="${b.filed.state === 'fixed' ? 'on' : 'cur'}">${b.filed.state === 'fixed' ? 'fixed' : b.filed.state === 'not fixed' ? 're-test: not fixed' : 'no re-test yet'}</span>` : ''}</span>`
+      : '<span class="life">closed without a bug</span>';
+    const summary = `<div class="hd">${b.filed?.url ? `<b class="jira" data-ext="${esc(b.filed.url)}" title="Open ${esc(b.filed.key)} in Jira">${esc(b.id)}</b>` : `<b>${esc(b.id)}</b>`}<span class="chip ${isBug ? 'fail' : b.verdict === 'spec-ambiguity' ? 'warn' : ''}">${lk(b.verdict)}</span><span class="chip ${esc(b.severity)}">${lk(b.severity)}</span>${b.surface ? `<span class="chip">${lk(b.surface)}</span>` : ''}${life}</div><div class="ttl">${lk(b.title)}</div>`;
+    const inner = () => {
+      const ev = b.evidence.filter((e) => e.path);
+      const missing = b.evidence.filter((e) => !e.path);
+      return `${b.severityReason ? `<h4>WHY THIS SEVERITY</h4><p>${lk(b.severityReason)}</p>` : ''}
+        ${b.question ? `<h4>QUESTION</h4><p>${lk(b.question)}</p>` : ''}
+        ${b.steps.length ? `<h4>STEPS</h4><ol>${b.steps.map((s) => `<li>${lk(s)}</li>`).join('')}</ol>` : ''}
+        ${b.expected ? `<h4>EXPECTED</h4><p>${lk(b.expected)}</p>` : ''}
+        ${b.actual ? `<h4>ACTUAL</h4><p>${lk(b.actual)}</p>` : ''}
+        ${b.rootCause.length ? `<h4>ROOT CAUSE</h4>${b.rootCause.map((r) => `<p>${r.layer ? `<span class="chip">${lk(r.layer)}</span> ` : ''}${lk(r.explanation ?? '')}${r.location ? `<br><code>${lk(r.location)}</code>` : ''}</p>`).join('')}` : ''}
+        ${b.reproduction ? `<h4>REPRODUCTION</h4><p>${lk(Object.entries(b.reproduction).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · '))}</p>` : ''}
+        ${b.nextAction ? `<h4>NEXT ACTION</h4><p>${lk(b.nextAction)}</p>` : ''}
+        ${ev.length ? `<h4>EVIDENCE</h4>${filesBlock(`bug:${b.id}`, ev)}` : ''}
+        ${missing.length ? `<div class="faint">${missing.length} referenced file${missing.length > 1 ? 's are' : ' is'} no longer on disk: ${lk(missing.map((m) => m.name).join(', '))}</div>` : ''}
+        <div style="margin-top:10px;display:flex;gap:8px">
+          ${b.report?.path ? `<button class="btn" data-view-path="${esc(b.report.path)}">reproduction report</button>` : ''}
+          ${b.filed?.url ? `<button class="btn" data-ext="${esc(b.filed.url)}">open ${lk(b.filed.key)} in Jira</button>` : ''}
+          <button class="btn" data-view-path="${esc(b.file)}">raw record</button>
+        </div>`;
+    };
+    return det(`bug:${b.id}`, `bug ${lk(b.severity)} ${isBug ? '' : 'notbug'}`, summary, inner);
+  }).join('');
+  if (d.reworks.length) {
+    const base = d.ticket.url ? d.ticket.url.replace(d.key, '') : null;
+    html += `<div class="sec">FILED IN JIRA · ${d.reworks.length}</div><div class="box"><table class="t">${d.reworks.map((r) => `<tr><td style="white-space:nowrap">${r.url || base ? `<a data-ext="${esc(r.url ?? base + r.key)}">${lk(r.key)}</a>` : esc(r.key)}</td><td class="dim">${lk(r.type)}${r.defect ? ` · ${lk(r.defect)}` : ''}</td><td>${lk(r.title ?? '')}</td><td style="white-space:nowrap">${r.state === 'fixed' ? '<span class="chip ok">fixed</span>' : r.state === 'not fixed' ? '<span class="chip fail">re-test: not fixed</span>' : '<span class="chip">no re-test yet</span>'}</td><td class="dim" style="white-space:nowrap">${lk(when(r.at))}</td></tr>`).join('')}</table></div>`;
+  }
+  return html;
+}
+
+function docsOf(d) {
+  const docs = d.files.filter((f) => f.kind === 'doc');
+  return {
+    ticket: docs.filter((f) => !f.run).sort((a, b) => b.mtime.localeCompare(a.mtime)),
+    reports: docs.filter((f) => f.run && /^(reports|drafts)[\\/]/.test(f.rel)).sort((a, b) => b.mtime.localeCompare(a.mtime)),
+    briefs: docs.filter((f) => f.run && !/^(reports|drafts)[\\/]/.test(f.rel)),
+  };
+}
+function tabDocs(d) {
+  const { ticket, reports, briefs } = docsOf(d);
+  const rows = (key, files) => { mediaList(key, files); return `<div class="box">${files.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="${esc(key)}" data-i="${i}" title="${esc(f.path)}">${esc(f.run ? `${f.run} / ${f.rel}` : `${f.group.split('/').pop()} / ${f.rel}`)}</span><span class="faint">${bytes(f.size)}</span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`; };
+  let html = '';
+  if (ticket.length) html += `<div class="sec">TICKET DOCUMENTS · ${ticket.length}</div>${rows('docs:ticket', ticket)}`;
+  if (reports.length) html += `<div class="sec">RUN REPORTS · ${reports.length}</div>${rows('docs:reports', reports)}`;
+  if (briefs.length) html += det('docs:briefs', '', `<span class="dim">Briefs handed to the experts and other run notes · ${briefs.length}</span>`, () => rows('docs:briefs', briefs));
+  return html || '<div class="box dim">No documents were written for this ticket.</div>';
+}
+
+function tabPosts(d) {
+  let html = `<div class="sec">POSTED · ${d.writes.length}</div>`;
+  html += d.writes.length ? `<div class="box"><table class="t"><tr><th>WHEN</th><th>WHAT</th><th>WHERE</th><th>RUN</th></tr>${d.writes.map((w) => {
+    const url = String(w.where ?? '').split(' ')[0];
+    return `<tr><td class="dim" style="white-space:nowrap">${esc(when(w.at))}</td><td>${esc(w.what)}</td><td>${/^https?:\/\//.test(url) ? `<a data-ext="${esc(url)}">open</a>` : esc(w.where)}</td><td class="dim">${esc(w.runId ?? '')}</td></tr>`;
+  }).join('')}</table></div>` : '<div class="box dim">Nothing has been posted for this ticket.</div>';
+  if (d.drafts.length) {
+    mediaList('drafts', d.drafts.map((f) => ({ ...f, kind: 'doc' })));
+    html += `<div class="sec">DRAFTS ON DISK · ${d.drafts.length}</div><div class="box">${d.drafts.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="drafts" data-i="${i}">${esc(f.name)}</span><span></span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`;
+  }
+  if (d.answered.length) html += `<div class="sec">QUESTIONS ANSWERED</div><div class="box">${d.answered.map((a) => `<div>${esc(typeof a === 'string' ? a : JSON.stringify(a))}</div>`).join('')}</div>`;
+  return html;
+}
+
+function renderDetail() {
+  const el = $('#detail');
+  document.body.classList.toggle('has-detail', !!state.ticket);
+  if (!state.ticket) { el.hidden = true; return; }
+  el.hidden = false;
+  const d = state.detail;
+  const tk = state.model.tickets[state.ticket];
+  if (!d || !tk) { el.innerHTML = `<div class="d-head"><div class="d-top"><span class="d-key">${esc(state.ticket)}</span><button class="x" data-act="close">esc ✕</button></div><div class="d-title dim">reading files…</div></div>`; return; }
+  const body = $('.d-body', el);
+  const top = body?.dataset.tab === state.tab ? body.scrollTop : 0;
+  state.lazy = {}; state.lists = {};
+  const docs = docsOf(d);
+  const counts = {
+    scenarios: d.scenarios.length, evidence: scopedFiles(d).filter((f) => !f.working && (f.kind === 'image' || f.kind === 'video')).length,
+    bugs: Math.max(d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source').length, d.reworks.length), docs: docs.ticket.length + docs.reports.length, posts: d.writes.length,
+  };
+  const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts }[state.tab](d);
+  el.innerHTML = `<div class="d-head">
+      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span>
+        ${tk.jiraStatus ? `<span class="chip info">${esc(tk.jiraStatus)}</span>` : ''}
+        ${tk.signedOff ? '<span class="chip ok">signed off</span>' : ''}
+        ${tk.filed.total ? `<span class="chip ${tk.filed.notFixed ? 'fail' : tk.filed.fixed === tk.filed.total ? 'ok' : 'warn'}">${tk.filed.total} filed · ${tk.filed.fixed} fixed</span>` : ''}
+        ${tk.url ? `<a data-ext="${esc(tk.url)}">open in Jira ↗</a>` : ''}
+        <button class="x" data-act="close">esc ✕</button></div>
+      <div class="d-title ${tk.titleFromRun ? 'dim' : ''}">${esc(tk.title ?? 'No title yet for this ticket')}</div>
+      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
+    </div>
+    <div class="d-body" data-tab="${state.tab}">${content}</div>`;
+  $('.d-body', el).scrollTop = top;
+  hydrateSteps();
+}
+
+async function openTicket(key, hit = null) {
+  if (state.ticket !== key) { state.detail = null; state.tab = 'overview'; state.kind = 'all'; }
+  state.scope = null;
+  state.ticket = key; state.hit = hit;
+  renderMain(); renderDetail();
+  await loadDetail(true);
+}
+async function loadDetail(force = false) {
+  if (!state.ticket) return;
+  const key = state.ticket;
+  const sig = JSON.stringify([state.model.tickets[key], state.model.items.filter((i) => i.ticket === key)]);
+  if (!force && sig === state.detailSig && state.detail) return;
+  const d = await window.lab.ticket(key);
+  if (state.ticket !== key) return;
+  state.detailSig = sig; state.detail = d;
+  if (!d) { state.ticket = null; }
+  renderDetail();
+}
+function closeDetail() { state.ticket = null; state.hit = null; state.detail = null; renderDetail(); renderMain(); }
+
+// ---------- viewer ----------
+async function showViewer() {
+  const v = state.viewer;
+  const el = $('#viewer');
+  if (!v) { el.hidden = true; el.innerHTML = ''; return; }
+  const f = v.list[v.i];
+  el.hidden = false;
+  const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
+  el.innerHTML = `<div class="v-head"><span class="nm">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
+      <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
+    <div class="v-body" id="vbody"></div>`;
+  const body = $('#vbody');
+  if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
+  else if (f.kind === 'video') body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay></video>`;
+  else if (f.kind === 'doc' || f.kind === 'text') {
+    body.classList.add('text');
+    body.innerHTML = '<span class="dim">reading…</span>';
+    const r = await window.lab.readText(f.path);
+    if (state.viewer !== v || v.list[v.i] !== f) return;
+    if (r.error) { body.innerHTML = `<span class="dim">${esc(r.error)}</span>`; return; }
+    const cut = r.truncated ? `<p class="dim">Showing the first 600 kB of ${bytes(r.size)}.</p>` : '';
+    if (f.kind === 'doc') {
+      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
+      for (const img of body.querySelectorAll('img')) if (!/^data:/.test(img.getAttribute('src') ?? '')) img.remove();
+    } else {
+      let text = r.text;
+      if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
+      body.innerHTML = `<pre>${esc(text)}</pre>${cut}`;
+    }
+  } else body.innerHTML = `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
+}
+function openViewer(list, i) { state.viewer = { list, i }; showViewer(); }
+function stepViewer(n) { const v = state.viewer; if (!v) return; v.i = (v.i + n + v.list.length) % v.list.length; showViewer(); }
+function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.split('.').pop().toLowerCase(); openViewer([{ path: p, name, kind: ext === 'md' ? 'doc' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : 'text' }], 0); }
+
+// ---------- events ----------
+function stamp() {
+  const j = state.model.jira ?? {};
+  const titles = j.state === 'ok' ? `titles from Jira (${j.cached})` : j.state === 'unreachable' ? `Jira not reachable · ${j.cached ? `${j.cached} titles remembered` : 'titles from disk'}` : j.cached ? `${j.cached} titles remembered` : 'titles from disk';
+  $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  const at = (sel) => t.closest(sel);
+  let el;
+  // a ticket key inside a file link, a tile or a button belongs to that control, not to Jira
+  if ((el = at('.jira')) && el.parentElement?.closest('[data-view-path], [data-list], [data-reveal], [data-openpath], button, a[data-ext]')) { /* fall through to the outer control */ }
+  else if ((el = at('[data-ext]'))) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
+  if ((el = t.closest('a[data-ext], button[data-ext]')) && at('.jira') && at('.jira') !== el) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
+  if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal); return; }
+  if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath); return; }
+  if ((el = at('[data-view-path]'))) { e.preventDefault(); viewPath(el.dataset.viewPath); return; }
+  if ((el = at('.md a, .v-body a'))) { e.preventDefault(); const href = el.getAttribute('href') ?? ''; if (/^https?:\/\//.test(href)) window.lab.openExternal(href); return; }
+  if ((el = at('[data-list]'))) { e.preventDefault(); const list = state.lists[el.dataset.list]; if (list) openViewer(list, Number(el.dataset.i)); return; }
+  if ((el = at('[data-act]'))) {
+    const act = el.dataset.act;
+    if (act === 'close') closeDetail();
+    else if (act === 'close-viewer') { state.viewer = null; showViewer(); }
+    else if (act === 'prev') stepViewer(-1);
+    else if (act === 'next') stepViewer(1);
+    else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
+    else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
+    else if (act === 'settings') openSettings();
+    else if (act === 'studio') openStudio();
+    else if (act === 'chat') { if (chat.open) closeChat(); else openChat(); }
+    else if (act === 'health') openChat(chat.health?.status === 'needs-you' ? 'console' : chat.health?.status === 'down' ? 'assistant' : 'activity');
+    else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
+    else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
+    return;
+  }
+  if ((el = at('.tabs [data-tab]'))) { state.tab = el.dataset.tab; renderDetail(); return; }
+  if ((el = at('button[data-scope]'))) { state.scope = el.dataset.scope; renderDetail(); return; }
+  if ((el = at('button[data-kind]'))) { state.kind = el.dataset.kind; renderDetail(); return; }
+  if ((el = at('[data-status]'))) { state.status = el.dataset.status; renderSide(); renderMain(); return; }
+  if ((el = at('[data-lane].side-row'))) { state.lane = el.dataset.lane || null; renderSide(); renderMain(); return; }
+  if ((el = at('[data-view]'))) { setView(el.dataset.view); return; }
+  if ((el = at('[data-item]'))) { const it = state.model.items.find((i) => i.id === el.dataset.item); if (it) { state.sel = it.id; openTicket(it.ticket, it.id); } }
+});
+
+// <details> fill their body the first time they open, and remember being open across refreshes
+document.addEventListener('toggle', (e) => {
+  const el = e.target;
+  const key = el.dataset?.k;
+  if (!key) return;
+  if (el.open) {
+    state.open.add(key); state.open.delete(`!${key}`);
+    const inner = el.querySelector(':scope > .inner');
+    if (inner && !inner.innerHTML.trim() && state.lazy[key]) inner.innerHTML = state.lazy[key]();
+    hydrateSteps();
+  } else { state.open.delete(key); state.open.add(`!${key}`); }
+}, true);
+
+function setView(v) { state.view = v; for (const b of document.querySelectorAll('#view button')) b.classList.toggle('on', b.dataset.view === v); renderMain(); }
+function moveSel(n) {
+  const ids = [...document.querySelectorAll('#main [data-item]')].map((x) => x.dataset.item);
+  if (!ids.length) return;
+  const i = ids.indexOf(state.sel);
+  state.sel = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + n))];
+  renderMain();
+  document.querySelector(`#main [data-item="${CSS.escape(state.sel)}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+$('#search').addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
+document.addEventListener('keydown', (e) => {
+  const typing = document.activeElement === $('#search');
+  if (sheet.mode) { if (e.key === 'Escape') closeSheet(); return; }
+  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
+  if (e.key === 'Escape') {
+    if (state.viewer) { state.viewer = null; showViewer(); } else if (typing) { $('#search').blur(); if (state.query) { state.query = ''; $('#search').value = ''; renderSide(); renderMain(); } } else if (state.ticket) closeDetail();
+    return;
+  }
+  if (typing) { if (e.key === 'Enter') { $('#search').blur(); moveSel(0); } return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (state.viewer) { if (e.key === 'ArrowLeft') stepViewer(-1); if (e.key === 'ArrowRight') stepViewer(1); return; }
+  if (e.key === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
+  else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
+  else if (e.key === 'Enter') { const it = state.model.items.find((i) => i.id === state.sel); if (it) openTicket(it.ticket, it.id); }
+  else if (e.key === 'b') setView(state.view === 'board' ? 'list' : 'board');
+  else if (e.key === 'r') window.lab.refresh();
+  else if (e.key === ',') openSettings();
+  else if (e.key === 'p') openStudio();
+  else if (e.key === 'c') { e.preventDefault(); openChat(); }
+  else if (state.ticket && /^[1-6]$/.test(e.key)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); }
+});
+
+async function load() {
+  state.model = await window.lab.model();
+  document.body.classList.toggle('plain-titlebar', state.model.platform !== 'darwin');
+  if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
+  renderLoop(); renderSide(); renderMain();
+  stamp();
+  if (state.model.needsOnboarding && !state.onboarded) { state.onboarded = true; openStudio(); }
+  if (state.ticket) await loadDetail(); else renderDetail();
+}
+window.lab.onChanged(() => { load(); refreshFlight(); });
+setInterval(() => refreshFlight(), 10_000);
+window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
+window.lab.onOpenSettings(() => openSettings());
+window.lab.onOpenOnboarding(() => openOnboarding());
+setInterval(() => { if (state.model) renderLoop(); }, 30_000);
+load();

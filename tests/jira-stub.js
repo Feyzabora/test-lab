@@ -1,0 +1,61 @@
+// A stand-in Jira Cloud for tests: a small project "SHOP" with a workflow, a team and a few tickets.
+const http = require('node:http');
+module.exports = function startJira() {
+  const statuses = [['To Do', 'new'], ['In Progress', 'indeterminate'], ['Rework', 'indeterminate'], ['In Review', 'indeterminate'], ['Ready for QA', 'indeterminate'], ['Tested', 'done'], ['Done', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
+  const users = [['u1', 'Tess Tester'], ['u2', 'Dev Devlin'], ['u3', 'Pat Product'], ['u4', 'Dana Developer']].map(([accountId, displayName]) => ({ accountId, displayName, active: true, accountType: 'atlassian' }));
+  const issues = {};
+  const add = (n, summary, status, type, who) => { issues[`SHOP-${n}`] = { key: `SHOP-${n}`, fields: { summary, status: { name: status }, issuetype: { name: type }, assignee: users.find((u) => u.accountId === who) ?? null, updated: `2026-12-${10 + (n % 9)}T10:00:00.000+0000`, labels: [], description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: `As a shopper I want ${summary.toLowerCase()}.` }] }, { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Given a cart, when I pay, then the order is confirmed.' }] }] }] }] } } }; };
+  add(101, 'Checkout with a saved card', 'Ready for QA', 'Story', 'u1'); add(102, 'Discount codes at checkout', 'Ready for QA', 'Story', 'u1'); add(103, 'Order history page', 'In Progress', 'Story', 'u2');
+  add(104, 'Cart badge shows wrong count', 'Ready for QA', 'Bug', 'u1'); add(105, 'Password reset e-mail', 'In Review', 'Story', 'u4'); add(106, 'Guest checkout', 'Done', 'Story', 'u2'); add(107, 'Platform upgrade', 'Ready for QA', 'Epic', 'u3');
+  add(108, 'Discount rounding is off', 'In Progress', 'Rework', 'u2'); add(109, 'Saved card not shown', 'Done', 'Rework', 'u4'); add(110, 'Cart icon misaligned', 'To Do', 'Bug', 'u2');
+  const writes = []; const seen = [];
+  const srv = http.createServer((req, res) => {
+    let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
+      const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
+      const send = (code, obj) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.end(obj === undefined ? '' : JSON.stringify(obj)); };
+      if (p === '/__writes') return send(200, writes);
+      // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
+      const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
+      if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
+      if (req.headers.authorization !== `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}`) return send(401, {});
+      if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
+      if (p === '/rest/api/3/project/search') return send(200, { values: [{ key: 'SHOP', name: 'Web shop' }, { key: 'OPS', name: 'Operations' }] });
+      if (p === '/rest/api/3/project/SHOP/statuses') return send(200, [{ name: 'Story', subtask: false, statuses }, { name: 'Bug', subtask: false, statuses }, { name: 'Epic', subtask: false, statuses: statuses.slice(0, 2) }, { name: 'Sub-task', subtask: true, statuses }, { name: 'Rework', subtask: true, statuses: statuses.filter((x) => ['To Do', 'In Progress', 'Done'].includes(x.name)) }]);
+      if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
+      if (p === '/rest/api/3/field') return send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }]);
+      if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
+      if (p === '/rest/api/3/issue' && req.method === 'POST') {
+        const f = JSON.parse(body).fields; const n = 500 + writes.filter((w) => w.kind === 'issue').length; const key = `SHOP-${n}`;
+        issues[key] = { key, id: String(n), fields: { summary: f.summary, status: { name: 'To Do' }, issuetype: { name: f.issuetype.name }, parent: f.parent ? { key: f.parent.key } : undefined, labels: f.labels ?? [], updated: '2026-12-14T10:00:00.000+0000', created: '2026-12-14T10:00:00.000+0000', assignee: null, description: f.description } };
+        writes.push({ kind: 'issue', key, type: f.issuetype.name, parent: f.parent?.key ?? null, summary: f.summary, labels: f.labels ?? [] }); return send(201, { key, id: String(n) });
+      }
+      if (p === '/rest/api/3/issueLink' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'link', type: b.type.name, from: b.outwardIssue.key, to: b.inwardIssue.key }); return send(201); }
+      const at = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)\/attachments$/);
+      if (at && req.method === 'POST') { const name = (body.match(/filename="([^"]+)"/) ?? [])[1] ?? '?'; writes.push({ kind: 'attachment', key: at[1], name, token: req.headers['x-atlassian-token'] }); return send(200, [{ filename: name }]); }
+      if (p === '/rest/api/3/user/assignable/search') return send(200, users);
+      if (p === '/rest/api/3/search/jql') {
+        const jql = u.searchParams.get('jql') ?? '';
+        let list = Object.values(issues);
+        const st = jql.match(/status in \(([^)]*)\)/); if (st) { const names = [...st[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.status.name)); }
+        const ty = jql.match(/issuetype in \(([^)]*)\)/); if (ty) { const names = [...ty[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.issuetype.name)); }
+        const ty1 = jql.match(/issuetype = "([^"]+)"/); if (ty1) list = list.filter((i) => i.fields.issuetype.name === ty1[1]);
+        const st1 = jql.match(/status = "([^"]+)"/); if (st1) list = list.filter((i) => i.fields.status.name === st1[1]);
+        const nst = jql.match(/status not in \(([^)]*)\)/); if (nst) { const names = [...nst[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => !names.includes(i.fields.status.name)); }
+        const nl = jql.match(/labels not in \("([^"]+)"\)/); if (nl) list = list.filter((i) => !(i.fields.labels ?? []).includes(nl[1]));
+        return send(200, { issues: list, isLast: true });
+      }
+      const m = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)(\/comment|\/transitions)?$/);
+      if (m && issues[m[1]]) {
+        const i = issues[m[1]];
+        if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i });
+        if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body }); return send(201, { id: String(9000 + writes.length) }); }
+        if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested' } }, { id: '41', name: 'Send back', to: { name: 'Rework' } }, { id: '51', name: 'Close', to: { name: 'Done' } }, { id: '61', name: 'To test', to: { name: 'Ready for QA' } }] });
+        if (m[2] === '/transitions' && req.method === 'POST') { const b = JSON.parse(body); const to = { 31: 'Tested', 41: 'Rework', 51: 'Done', 61: 'Ready for QA' }[b.transition.id] ?? 'Rework'; i.fields.status.name = to; writes.push({ kind: 'move', key: m[1], to }); return send(204); }
+      }
+      send(404, { errorMessages: ['not found'] });
+    });
+  });
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, close: () => srv.close() })));
+};
+
+if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

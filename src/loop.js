@@ -1,0 +1,218 @@
+// Running the loop without the terminal: what the coordinator is saying (its transcript, read from the end),
+// whether it is up, stuck or waiting for a person, and the commands that start, stop and restart it.
+// Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+
+// The last part of a file, whole lines only. Transcripts run to tens of megabytes; they are never read whole.
+function tailLines(file, bytes) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return null; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - bytes);
+    const buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    const text = buf.toString('utf8');
+    const lines = text.split('\n');
+    if (start > 0) lines.shift(); // the first line is cut somewhere in the middle
+    return { lines, size, from: start };
+  } finally { fs.closeSync(fd); }
+}
+
+function toolBrief(name, input = {}) {
+  if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
+  if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
+  if (name === 'SendMessage') return clip(`to ${input.to ?? input.recipient ?? '?'}: ${input.summary ?? input.message ?? input.content ?? ''}`, 400);
+  if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((q) => q.question).join(' / '), 600);
+  if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
+  if (/^(Read|Edit|Write)$/.test(name)) return clip(input.file_path, 300);
+  if (name === 'Skill') return clip(`${input.skill ?? ''} ${input.args ?? ''}`, 200);
+  const s = JSON.stringify(input);
+  return clip(s === '{}' ? '' : s, 300);
+}
+
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
+
+// Transcript lines -> what a reader of the terminal would have seen, in order.
+function parseTranscript(lines, open = new Map()) { // open: tool calls still waiting for their result
+  const events = [];
+  for (const line of lines) {
+    if (!line || line.length > 2_000_000 || line[0] !== '{') continue;
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (j.type !== 'user' && j.type !== 'assistant') continue;
+    const at = j.timestamp ?? null;
+    const content = j.message?.content;
+    if (j.type === 'assistant') {
+      for (const c of Array.isArray(content) ? content : []) {
+        if (c.type === 'text' && c.text?.trim()) events.push({ at, kind: 'say', text: clip(c.text, 6000) });
+        else if (c.type === 'tool_use') {
+          const ev = { at, kind: 'tool', tool: c.name, text: toolBrief(c.name, c.input), id: c.id, done: false };
+          if (c.name === 'AskUserQuestion') ev.questions = (c.input?.questions ?? []).map((q) => ({ question: clip(q.question, 600), options: (q.options ?? []).map((o) => clip(o.label, 120)) }));
+          events.push(ev); open.set(c.id, ev);
+        }
+      }
+    } else if (typeof content === 'string') {
+      const kind = j.origin?.kind ?? 'human';
+      if (kind === 'human') events.push({ at, kind: 'you', text: clip(content, 4000) });
+      else if (kind === 'task-notification') events.push({ at, kind: 'task', text: clip(content.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? content, 400) });
+      else events.push({ at, kind: kind === 'plugin' ? 'plugin' : 'peer', from: j.origin?.name ?? null, text: clip(String(j.origin?.body ?? content).replace(/^Another Claude session sent a message:\s*/, '').replace(/<\/?agent-message[^>]*>/g, '').replace(/<artifact-content-authored-by-others\/>[\s\S]*$/, '').trim(), 3000) });
+    } else if (Array.isArray(content)) {
+      for (const c of content) {
+        if (c.type === 'tool_result') { const ev = open.get(c.tool_use_id); if (ev) { ev.done = true; ev.error = !!c.is_error; ev.result = clip(resultText(c.content), 1200); open.delete(c.tool_use_id); } }
+        else if (c.type === 'text' && c.text?.trim()) events.push({ at, kind: 'you', text: clip(c.text, 4000) });
+      }
+    }
+  }
+  return events;
+}
+
+function readRange(file, from, to) {
+  const fd = fs.openSync(file, 'r');
+  try { const buf = Buffer.alloc(to - from); fs.readSync(fd, buf, 0, buf.length, from); return buf; } finally { fs.closeSync(fd); }
+}
+
+// Transcripts run to tens of megabytes and most of their lines are bookkeeping, so the first read walks back
+// from the end in pieces until there is enough conversation, and later reads only take what was added.
+const WANT = 250; // spoken events (not commands) to show
+const PIECE = 6_000_000;
+const DEEPEST = 60_000_000;
+const cache = new Map();
+function readTranscript(file) {
+  let size;
+  try { size = fs.statSync(file).size; } catch { return null; }
+  const had = cache.get(file);
+  if (had && size === had.size) return had;
+  if (had && size > had.size) {
+    const text = had.rest + readRange(file, had.size, size).toString('utf8');
+    const cut = text.lastIndexOf('\n');
+    had.events.push(...parseTranscript(text.slice(0, cut + 1).split('\n'), had.open));
+    if (had.events.length > 4000) had.events.splice(0, had.events.length - 3000);
+    had.rest = text.slice(cut + 1); had.size = size;
+    return had;
+  }
+  let from = size;
+  let carry = Buffer.alloc(0); // the cut-off start of the piece after this one
+  const pieces = [];
+  let spoken = 0;
+  while (from > 0 && spoken < WANT && size - from < DEEPEST) {
+    const start = Math.max(0, from - PIECE);
+    const buf = Buffer.concat([readRange(file, start, from), carry]);
+    const nl = start === 0 ? -1 : buf.indexOf(10);
+    carry = start === 0 ? Buffer.alloc(0) : buf.subarray(0, nl + 1);
+    const lines = buf.subarray(nl + 1).toString('utf8').split('\n');
+    pieces.unshift(lines);
+    spoken += lines.reduce((n, l) => n + (l.length < 2_000_000 && (l.includes('"type":"text"') || (l.includes('"type":"user"') && l.includes('"promptSource"'))) ? 1 : 0), 0);
+    from = start;
+  }
+  const open = new Map();
+  const all = pieces.flat();
+  const rest = all.length && !all[all.length - 1].endsWith('}') ? all.pop() : ''; // a line still being written
+  const entry = { size, events: parseTranscript(all, open), open, rest, partial: from > 0 };
+  cache.set(file, entry);
+  if (cache.size > 6) cache.delete(cache.keys().next().value);
+  return entry;
+}
+
+function transcript({ coordinator, agentId = null, home = os.homedir() }) {
+  if (!coordinator?.sessionId || !coordinator.cwd) return { events: [], missing: true };
+  if (agentId != null && !/^[a-f0-9]{6,40}$/.test(agentId)) return { events: [], missing: true };
+  const dir = projectDir(coordinator.cwd, home);
+  const file = agentId ? path.join(dir, coordinator.sessionId, 'subagents', `agent-${agentId}.jsonl`) : path.join(dir, `${coordinator.sessionId}.jsonl`);
+  let t;
+  try { t = readTranscript(file); } catch { t = null; }
+  if (!t) return { events: [], missing: true };
+  // the last WANT spoken events and the commands between them
+  let i = t.events.length; let spoken = 0;
+  while (i > 0 && spoken < WANT) { i -= 1; if (t.events[i].kind !== 'tool') spoken += 1; }
+  return { events: t.events.slice(Math.max(i, t.events.length - 1500)), size: t.size, partial: t.partial || i > 0 };
+}
+
+// A question the loop has put to a person and nobody has answered yet.
+function pendingQuestion(events) {
+  for (let i = events.length - 1; i >= 0 && i > events.length - 80; i -= 1) {
+    const e = events[i];
+    if (e.kind === 'you') return null;
+    if (e.kind === 'tool' && e.tool === 'AskUserQuestion') return e.done ? null : { at: e.at, questions: e.questions ?? [] };
+  }
+  return null;
+}
+
+// Up, working, waiting for a person, quiet for too long, or not there at all.
+function health({ model, coordinator, events = [], running = null, now = Date.now(), home = os.homedir() }) {
+  if (!coordinator) return { status: 'down', label: 'not running', reason: 'No coordinator session is running on this machine.' };
+  // Claude Code's own list of live sessions decides whether it is up; the job file can be stale.
+  const live = running?.get?.(coordinator.job) ?? null; // Claude Code's own, freshest word on the session
+  if (running && !running.has(coordinator.job)) return { status: 'down', stopped: true, label: 'stopped', reason: `${coordinator.name ?? 'The coordinator session'} is stopped. Its conversation is kept and it can be continued.`, detail: coordinator.detail, at: coordinator.updatedAt };
+  const timeline = tailLines(path.join(home, '.claude', 'jobs', coordinator.job, 'timeline.jsonl'), 20_000);
+  let last = null;
+  for (const l of (timeline?.lines ?? []).reverse()) { try { last = JSON.parse(l); break; } catch { /* a cut line */ } }
+  const state = live?.state ?? last?.state ?? coordinator.state;
+  const detail = last?.detail || coordinator.detail || '';
+  const at = last?.at ?? coordinator.updatedAt ?? null;
+  const quietMin = at ? Math.round((now - Date.parse(at)) / 60e3) : null;
+  const ask = pendingQuestion(events);
+  if (/^(stopped|failed|exited|dead)$/.test(state ?? '')) return { status: 'down', label: state, reason: `The coordinator session is ${state}.`, detail, at };
+  if (ask) return { status: 'needs-you', label: 'waiting for you', reason: 'The loop asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
+  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'waiting for you', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || live?.waitingFor || 'The session says it is blocked.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
+  const pollMin = model.loop?.lastPoll ? Math.round((now - Date.parse(model.loop.lastPoll)) / 60e3) : null;
+  if (!coordinator.watching) return { status: 'stale', label: 'watcher not running', reason: 'The session is up, but it is not running the ticket watcher, so no new work will arrive.', detail, at };
+  if (pollMin != null && pollMin > 45) return { status: 'stale', label: 'not polling', reason: `Jira was last polled ${pollMin} minutes ago.`, detail, at };
+  if (state === 'working' && quietMin != null && quietMin > 90) return { status: 'stale', label: 'quiet', reason: `Nothing has moved for ${quietMin} minutes.`, detail, at };
+  return { status: state === 'working' ? 'working' : 'idle', label: state === 'working' ? 'working' : (state ?? 'idle'), reason: detail, detail, at };
+}
+
+function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
+  return new Promise((resolve) => {
+    let out = '';
+    let child;
+    try { child = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
+    child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out: out.trim() }); });
+  });
+}
+
+async function listSessions(claudeBin) {
+  const r = await run(claudeBin, ['agents', '--json'], { timeoutMs: 15000 });
+  try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
+}
+
+const START_PROMPT = 'start the QA pipeline';
+const RESUME_PROMPT = 'resume the QA pipeline';
+// A loop that was stopped is continued under its own id, with its conversation; only a machine without one starts fresh.
+const startArgs = (stopped) => (stopped ? ['--bg', '--resume', stopped.sessionId, RESUME_PROMPT] : ['--bg', '--name', 'QA Loop', '--permission-mode', 'auto', START_PROMPT]);
+
+// Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.
+function sessionsNear(sessions, workspace) {
+  return sessions.filter((s) => s.cwd && workspace && (workspace === s.cwd || workspace.startsWith(s.cwd + path.sep)));
+}
+
+async function control({ action, claudeBin, workspace, job, coordinator = null }) {
+  const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
+  if (action === 'start') {
+    if (!workspace) return { ok: false, error: 'Choose the test-automation checkout in Settings first' };
+    const live = await listSessions(claudeBin);
+    if (!live) return { ok: false, error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
+    if (coordinator && live.some((s) => s.id === coordinator.job)) return { ok: false, error: `${coordinator.name ?? 'The loop'} is already running` };
+    if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return ok(await run(claudeBin, startArgs(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
+    const near = sessionsNear(live, workspace).filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
+    if (near.length) return { ok: false, error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the console instead of starting a second one: two loops would claim and post twice.` };
+    return ok(await run(claudeBin, startArgs(null), { cwd: workspace, timeoutMs: 60000 }), 'Started.');
+  }
+  if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
+  if (!((await listSessions(claudeBin)) ?? []).some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' };
+  if (action === 'stop') return ok(await run(claudeBin, ['stop', job]), 'Stopped. Its conversation is kept.');
+  if (action === 'restart') return ok(await run(claudeBin, ['respawn', job], { timeoutMs: 60000 }), 'Restarted.');
+  return { ok: false, error: 'Unknown action' };
+}
+
+module.exports = { transcript, health, pendingQuestion, control, listSessions, sessionsNear, startArgs, START_PROMPT, parseTranscript, tailLines };

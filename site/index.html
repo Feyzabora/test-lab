@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test Lab: autonomous, agentic QA for Jira teams</title>
+  <meta name="description" content="Test Lab is a desktop app that picks up the Jira tickets your team marks ready for QA, has Claude drive the Achilles testing method against your application, and hands you a verdict with evidence. Nothing is posted until you approve it.">
+  <link rel="canonical" href="https://civitas-cerebrum.github.io/test-lab/">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Test Lab">
+  <meta property="og:title" content="Test Lab: Jira in, tested tickets with evidence out">
+  <meta property="og:description" content="A desktop app for autonomous, agentic QA. Claude drives the Achilles testing method on your tickets; you approve every comment, defect and status move before it reaches Jira.">
+  <meta property="og:url" content="https://civitas-cerebrum.github.io/test-lab/">
+  <meta property="og:image" content="https://civitas-cerebrum.github.io/test-lab/img/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Test Lab projects board with a drafted Jira comment waiting for approval">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Test Lab: Jira in, tested tickets with evidence out">
+  <meta name="twitter:description" content="Autonomous, agentic QA on your desktop. You approve what is posted.">
+  <meta name="twitter:image" content="https://civitas-cerebrum.github.io/test-lab/img/og.jpg">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <script>document.documentElement.classList.add('js');</script>
+  <style>
+    :root {
+      --bg: #0b0d10; --panel: #10141a; --raise: #161b22; --line: #232a33; --line-soft: #1a2028;
+      --text: #cdd5de; --bright: #eef2f6; --dim: #8b95a1; --faint: #5a6470;
+      --accent: #e08a5b; --accent-hi: #f0a57a; --green: #4cc38a; --red: #f2685f; --yellow: #d9a441; --blue: #6cb0f5; --purple: #b693f5; --cyan: #56c8d8;
+      --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+      --radius: 10px;
+      --wrap: 1160px;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; overflow-x: clip; scroll-padding-top: 76px; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+    img { max-width: 100%; height: auto; display: block; }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, kbd, pre { font-family: var(--mono); }
+    code { font-size: .9em; background: var(--raise); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--bright); }
+    ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+    .skip { position: absolute; left: -9999px; top: 8px; z-index: 200; background: var(--accent); color: #111; padding: 8px 14px; border-radius: 6px; font-family: var(--mono); }
+    .skip:focus { left: 12px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+    /* background: a slowly drifting network, the grid of a terminal, and a warm glow */
+    #net { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; opacity: .55; }
+    .grid-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background-image: linear-gradient(var(--line-soft) 1px, transparent 1px), linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+      background-size: 56px 56px; opacity: .35;
+      mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 20%, transparent 75%); -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 20%, transparent 75%); }
+    main, footer, nav { position: relative; z-index: 1; }
+
+    .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 24px; }
+    section { padding: 96px 0; }
+    .alt { background: linear-gradient(180deg, rgba(16,20,26,.0), rgba(16,20,26,.82) 12%, rgba(16,20,26,.82) 88%, rgba(16,20,26,0)); }
+
+    /* nav */
+    nav.top { position: fixed; top: 0; left: 0; right: 0; z-index: 100; background: rgba(11,13,16,.8); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border-bottom: 1px solid var(--line); }
+    .nav-in { max-width: var(--wrap); margin: 0 auto; padding: 0 24px; height: 60px; display: flex; align-items: center; gap: 28px; }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--bright); font: 700 14px/1 var(--mono); letter-spacing: .16em; white-space: nowrap; }
+    .brand:hover { text-decoration: none; }
+    .brand .mark { color: var(--accent); letter-spacing: 0; font-size: 15px; }
+    .nav-links { display: flex; gap: 22px; list-style: none; margin: 0; padding: 0; font: 13px/1 var(--mono); }
+    .nav-links a { color: var(--dim); }
+    .nav-links a:hover { color: var(--bright); text-decoration: none; }
+    .nav-cta { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+    .btn { display: inline-flex; align-items: center; gap: 9px; font: 600 14px/1 var(--mono); border-radius: 8px; padding: 12px 20px; border: 1px solid var(--line); color: var(--bright); background: var(--raise); transition: transform .15s, box-shadow .2s, background .2s, border-color .2s; white-space: nowrap; }
+    .btn:hover { text-decoration: none; border-color: var(--faint); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #17100b; box-shadow: 0 0 22px rgba(224,138,91,.22); }
+    .btn.primary:hover { background: var(--accent-hi); box-shadow: 0 0 30px rgba(224,138,91,.34); transform: translateY(-1px); }
+    .btn.small { padding: 8px 14px; font-size: 13px; }
+    .btn svg { width: 17px; height: 17px; flex: none; }
+    .menu { display: none; margin-left: auto; background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 7px 10px; font: 13px var(--mono); cursor: pointer; }
+
+    /* hero */
+    .hero { padding: 150px 0 70px; position: relative; text-align: center; }
+    .glow { position: absolute; left: 50%; top: 120px; width: 1100px; height: 700px; transform: translateX(-50%); pointer-events: none; z-index: -1;
+      background: radial-gradient(ellipse 45% 50% at 50% 40%, rgba(224,138,91,.22), rgba(224,138,91,.07) 45%, transparent 70%), radial-gradient(ellipse 70% 60% at 50% 60%, rgba(86,200,216,.07), transparent 70%); filter: blur(40px); }
+    .badge { display: inline-flex; align-items: center; gap: 10px; border: 1px solid rgba(224,138,91,.45); background: rgba(224,138,91,.08); color: var(--accent-hi); border-radius: 999px; padding: 6px 16px; font: 500 12.5px/1.4 var(--mono); letter-spacing: .04em; }
+    .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(224,138,91,.45); } 50% { box-shadow: 0 0 0 6px rgba(224,138,91,0); } }
+    h1 { font: 700 clamp(38px, 6.2vw, 74px)/1.04 var(--mono); letter-spacing: -.035em; color: var(--bright); margin: 30px auto 22px; max-width: 15ch; }
+    h1 .hl { color: var(--accent); }
+    h1 .cur { display: inline-block; width: .5em; height: .9em; margin-left: .08em; background: var(--accent); vertical-align: -.06em; animation: blink 1.1s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    .lede { max-width: 680px; margin: 0 auto 36px; font-size: clamp(16px, 1.9vw, 19px); color: var(--dim); }
+    .lede b { color: var(--text); font-weight: 600; }
+    .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+    .cta .btn { padding: 15px 26px; font-size: 15px; }
+    .facts { margin: 26px auto 0; display: flex; gap: 8px 22px; justify-content: center; flex-wrap: wrap; font: 12.5px/1.5 var(--mono); color: var(--dim); }
+    .facts span::before { content: "· "; color: var(--accent); }
+    .facts span:first-child::before { content: ""; }
+
+    /* window frame around screenshots */
+    .win { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; box-shadow: 0 30px 80px -20px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.02); }
+    .win .bar { height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px; border-bottom: 1px solid var(--line); background: #0e1217; }
+    .win .bar i { width: 11px; height: 11px; border-radius: 50%; background: #2a313b; display: block; }
+    .win .bar span { margin-left: 10px; font: 11.5px var(--mono); color: var(--dim); letter-spacing: .08em; }
+    .win img { width: 100%; cursor: zoom-in; }
+    .hero-shot { margin: 64px auto 0; max-width: 1100px; position: relative; }
+    .hero-shot::after { content: ""; position: absolute; inset: auto 8% -40px; height: 80px; background: radial-gradient(ellipse at center, rgba(224,138,91,.25), transparent 70%); filter: blur(30px); z-index: -1; }
+    .caption { font: 12.5px/1.5 var(--mono); color: var(--dim); margin-top: 12px; text-align: center; }
+
+    /* section headers */
+    .tag { font: 600 12px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--accent); margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+    .tag::before { content: ""; width: 22px; height: 1px; background: var(--accent); }
+    .center .tag { justify-content: center; }
+    h2 { font: 700 clamp(28px, 3.8vw, 44px)/1.12 var(--mono); letter-spacing: -.03em; color: var(--bright); margin: 0 0 16px; }
+    h2 .hl { color: var(--accent); }
+    h3 { font: 700 17px/1.3 var(--mono); color: var(--bright); margin: 0 0 10px; letter-spacing: -.01em; }
+    .sub { color: var(--dim); max-width: 700px; margin: 0 0 48px; font-size: 17px; }
+    .center { text-align: center; }
+    .center .sub { margin-left: auto; margin-right: auto; }
+
+    /* feature cards */
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 18px; }
+    .card { background: rgba(16,20,26,.78); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px; position: relative; overflow: hidden; transition: border-color .2s, transform .2s; }
+    .card:hover { border-color: #33404d; transform: translateY(-2px); }
+    .card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--c, var(--accent)); opacity: .9; }
+    .card p { margin: 0; color: var(--dim); font-size: 15px; }
+    .card .ic { font: 700 13px/1 var(--mono); color: var(--c, var(--accent)); border: 1px solid color-mix(in srgb, var(--c, var(--accent)) 45%, transparent); background: color-mix(in srgb, var(--c, var(--accent)) 10%, transparent); border-radius: 6px; padding: 6px 8px; display: inline-block; margin-bottom: 16px; }
+
+    /* conveniences */
+    .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 34px; }
+    .chip { font: 13px/1.3 var(--mono); color: var(--text); border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 8px 14px; }
+    .chip b { color: var(--accent); font-weight: 600; margin-right: 6px; }
+
+    /* pipeline */
+    .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; counter-reset: s; position: relative; }
+    .step { position: relative; padding: 0 14px; }
+    .step .node { width: 46px; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); display: grid; place-items: center; font: 700 15px var(--mono); color: var(--c); margin-bottom: 18px; position: relative; z-index: 1; box-shadow: 0 0 0 6px var(--bg); }
+    .step:not(:last-child)::after { content: ""; position: absolute; top: 23px; left: 60px; right: -14px; height: 1px; background: linear-gradient(90deg, var(--line), var(--line)); }
+    .step .pk { position: absolute; top: 20px; left: 60px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: travel 4.5s linear infinite; animation-delay: var(--d, 0s); opacity: 0; }
+    @keyframes travel { 0% { transform: translateX(0); opacity: 0; } 10% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(calc(var(--w, 160px))); opacity: 0; } }
+    .step h3 { font-size: 15px; }
+    .step p { margin: 0; font-size: 14.5px; color: var(--dim); }
+    .step .k { font: 11px var(--mono); color: var(--dim); letter-spacing: .14em; display: block; margin-bottom: 6px; }
+
+    /* terminal-ish brief */
+    .term { margin-top: 56px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 28px; align-items: start; }
+    .term > *, .row > *, .wizard > *, .start > *, .safety > *, .flow > * { min-width: 0; }
+    .log { background: #0a0c0f; border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; font: 13px/1.75 var(--mono); color: var(--dim); overflow-x: auto; }
+    .log .w { display: block; white-space: pre; }
+    .log .a { color: var(--accent); } .log .g { color: var(--green); } .log .b { color: var(--blue); } .log .p { color: var(--purple); } .log .y { color: var(--yellow); } .log .t { color: var(--bright); } .log .c { color: var(--cyan); }
+    .note { font-size: 14px; color: var(--dim); margin-top: 10px; font-family: var(--mono); }
+
+    /* split rows */
+    .row { display: grid; grid-template-columns: 1fr 1.35fr; gap: 56px; align-items: center; padding: 44px 0; }
+    .row.flip { grid-template-columns: 1.35fr 1fr; }
+    .row.flip .txt { order: 2; }
+    .row .txt p { color: var(--dim); margin: 0 0 14px; }
+    .row ul, .list { margin: 14px 0 0; padding: 0; list-style: none; }
+    .row li, .list li { position: relative; padding-left: 22px; margin: 8px 0; color: var(--text); font-size: 15px; }
+    .row li::before, .list li::before { content: "›"; position: absolute; left: 4px; color: var(--accent); font-family: var(--mono); font-weight: 700; }
+    .kicker { font: 600 12px/1 var(--mono); color: var(--c, var(--accent)); letter-spacing: .14em; text-transform: uppercase; display: block; margin-bottom: 12px; }
+
+    /* wizard gallery */
+    .wizard { display: grid; grid-template-columns: 290px 1fr; gap: 28px; align-items: start; }
+    .wsteps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .wsteps button { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 12px 14px; color: var(--dim); cursor: pointer; font: 14px/1.4 var(--mono); display: grid; grid-template-columns: 26px 1fr; gap: 6px; }
+    .wsteps button small { grid-column: 2; font: 12.5px/1.45 var(--sans); color: var(--dim); }
+    .wsteps button:hover { background: var(--panel); color: var(--text); }
+    .wsteps button[aria-selected="true"] { background: var(--panel); border-color: rgba(224,138,91,.5); color: var(--bright); box-shadow: inset 2px 0 0 var(--accent); }
+    .wsteps button[aria-selected="true"] small { color: var(--text); }
+    .wsteps .n { color: var(--accent); }
+    .new { font: 600 10px/1 var(--mono); color: #17100b; background: var(--accent); border-radius: 4px; padding: 3px 5px; margin-left: 6px; letter-spacing: .06em; vertical-align: 2px; }
+
+    /* practices grid */
+    .prac { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; margin-top: 28px; }
+    .prac div { border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; background: rgba(16,20,26,.7); }
+    .prac b { display: block; font: 700 14px var(--mono); color: var(--bright); margin-bottom: 6px; }
+    .prac p { margin: 0; font-size: 14px; color: var(--dim); }
+
+    /* safety */
+    .safety { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .table-wrap { overflow-x: auto; margin-top: 40px; border: 1px solid var(--line); border-radius: var(--radius); background: rgba(16,20,26,.8); }
+    table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+    th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    tr:last-child td { border-bottom: 0; }
+    th { font: 600 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); background: #0e1217; }
+    td:first-child { font-family: var(--mono); color: var(--bright); white-space: nowrap; font-size: 13.5px; }
+    td { color: var(--dim); }
+    .limits { columns: 2; column-gap: 40px; margin-top: 18px; }
+    .limits li { break-inside: avoid; }
+
+    /* getting started */
+    .start { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .box { border: 1px solid var(--line); border-radius: var(--radius); background: rgba(16,20,26,.8); padding: 26px; }
+    .box h3 { margin-bottom: 14px; }
+    ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: n; }
+    ol.steps li { counter-increment: n; position: relative; padding-left: 38px; margin: 0 0 16px; color: var(--dim); font-size: 15px; }
+    ol.steps li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--line); background: var(--raise); display: grid; place-items: center; font: 700 12px var(--mono); color: var(--accent); }
+    ol.steps li b { color: var(--text); }
+    pre.cmd { background: #0a0c0f; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; color: var(--bright); font-size: 13.5px; line-height: 1.7; margin: 10px 0 0; }
+    pre.cmd .d { color: var(--dim); }
+
+    /* faq */
+    .faq { max-width: 860px; margin: 0 auto; }
+    details.q { border-bottom: 1px solid var(--line); }
+    details.q summary { cursor: pointer; list-style: none; padding: 20px 36px 20px 0; font: 600 16px/1.4 var(--mono); color: var(--bright); position: relative; }
+    details.q summary::-webkit-details-marker { display: none; }
+    details.q summary::after { content: "+"; position: absolute; right: 4px; top: 18px; color: var(--accent); font-size: 20px; transition: transform .2s; }
+    details.q[open] summary::after { transform: rotate(45deg); }
+    details.q p { margin: 0 0 20px; color: var(--dim); }
+
+    /* closing call */
+    .final { text-align: center; padding: 110px 0; position: relative; }
+    .final .glow { top: 0; height: 500px; }
+
+    footer { border-top: 1px solid var(--line); padding: 44px 0 56px; background: rgba(11,13,16,.9); }
+    .foot { display: flex; gap: 30px; justify-content: space-between; flex-wrap: wrap; align-items: flex-start; }
+    .foot p { margin: 8px 0 0; color: var(--dim); font-size: 13.5px; max-width: 520px; }
+    .foot ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 22px; flex-wrap: wrap; font: 13px var(--mono); }
+    .foot ul a { color: var(--dim); }
+
+    /* lightbox */
+    dialog.lb { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 94vh; }
+    dialog.lb::backdrop { background: rgba(5,6,8,.88); backdrop-filter: blur(4px); }
+    dialog.lb img { max-width: 96vw; max-height: 86vh; border-radius: 10px; border: 1px solid var(--line); }
+    dialog.lb p { text-align: center; color: var(--dim); font: 13px var(--mono); margin: 10px 0 0; }
+    dialog.lb button { position: fixed; top: 16px; right: 18px; background: var(--raise); color: var(--bright); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: 13px var(--mono); cursor: pointer; }
+
+    /* reveal on scroll: only hidden when scripts run */
+    .js .reveal { opacity: 0; transform: translateY(18px); transition: opacity .6s ease, transform .6s ease; }
+    .js .reveal.in { opacity: 1; transform: none; }
+
+    @media (max-width: 1020px) {
+      .nav-links { display: none; }
+      .nav-links.open { display: flex; position: absolute; top: 60px; left: 0; right: 0; flex-direction: column; gap: 0; background: rgba(11,13,16,.97); border-bottom: 1px solid var(--line); padding: 8px 0; }
+      .nav-links.open a { display: block; padding: 12px 24px; }
+      .menu { display: block; }
+      .nav-cta { margin-left: 0; }
+      .flow { grid-template-columns: 1fr; gap: 26px; }
+      .step { display: grid; grid-template-columns: 46px 1fr; gap: 0 18px; padding: 0; }
+      .step .node { margin: 0; grid-row: span 3; }
+      .step:not(:last-child)::after { top: 52px; bottom: -26px; left: 23px; right: auto; width: 1px; height: auto; }
+      .step .pk { display: none; }
+      .term, .row, .row.flip, .wizard, .start, .safety { grid-template-columns: 1fr; }
+      .row.flip .txt { order: 0; }
+      .row { gap: 26px; padding: 30px 0; }
+      .wsteps { flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+      .wsteps button { width: auto; white-space: nowrap; }
+      .wsteps button small { display: none; }
+    }
+    @media (max-width: 640px) {
+      section { padding: 70px 0; }
+      .hero { padding: 116px 0 50px; }
+      .nav-cta .btn.ghost { display: none; }
+      .cards { grid-template-columns: 1fr; }
+      .limits { columns: 1; }
+      thead { display: none; }
+      table, tbody, tr, td { display: block; }
+      tr { border-bottom: 1px solid var(--line); }
+      tr:last-child { border-bottom: 0; }
+      td { border-bottom: 0; padding: 12px 18px 4px; }
+      td + td { padding: 0 18px 14px; }
+      .hero-shot { margin-top: 44px; }
+      .facts { flex-direction: column; gap: 4px; }
+      .facts span::before { content: none; }
+      .log { font-size: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      .js .reveal { opacity: 1; transform: none; }
+      #net { display: none; }
+    }
+  </style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<canvas id="net" aria-hidden="true"></canvas>
+<div class="grid-bg" aria-hidden="true"></div>
+
+<nav class="top" aria-label="Main">
+  <div class="nav-in">
+    <a class="brand" href="#top" aria-label="Test Lab, back to top"><span class="mark" aria-hidden="true">▚▞</span> TEST LAB</a>
+    <ul class="nav-links" id="navlinks">
+      <li><a href="#features">Features</a></li>
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#setup">Setup</a></li>
+      <li><a href="#interface">Interface</a></li>
+      <li><a href="#safety">Safety</a></li>
+      <li><a href="#start">Get started</a></li>
+      <li><a href="#faq">FAQ</a></li>
+    </ul>
+    <div class="nav-cta">
+      <a class="btn small ghost" href="https://github.com/civitas-cerebrum/test-lab" rel="noopener">GitHub</a>
+      <a class="btn small primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Download</a>
+    </div>
+    <button class="menu" aria-controls="navlinks" aria-expanded="false">menu</button>
+  </div>
+</nav>
+
+<main id="main">
+<!-- HERO -->
+<header class="hero" id="top">
+  <div class="glow" aria-hidden="true"></div>
+  <div class="wrap">
+    <span class="badge"><span class="dot" aria-hidden="true"></span>Autonomous, agentic QA · desktop app</span>
+    <h1>Jira in. <span class="hl">Tested tickets</span> out.<span class="cur" aria-hidden="true"></span></h1>
+    <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+        Download
+      </a>
+      <a class="btn" href="https://github.com/civitas-cerebrum/test-lab#readme" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14zM20 17v4H6.5A2.5 2.5 0 0 1 4 19.5"/></svg>
+        Read the docs
+      </a>
+    </div>
+    <p class="facts"><span>macOS (Apple silicon) build, unsigned</span><span>Windows and Linux: build from source</span><span>Jira Cloud</span><span>Powered by Claude and Achilles</span></p>
+
+    <figure class="hero-shot reveal">
+      <div class="win">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>TEST LAB · PROJECTS</span></div>
+        <img src="img/board-draft.webp" width="1600" height="969" alt="The projects board. SHOP-101, Checkout with a saved card, passed; its drafted Jira comment, one screenshot attachment and the move to Tested wait behind an approve button, with the agent's activity log below." fetchpriority="high">
+      </div>
+      <figcaption class="caption">A run finished: the comment, the evidence to attach and the status move wait for one approval. Demo project, fictional data.</figcaption>
+    </figure>
+  </div>
+</header>
+
+<!-- FEATURES -->
+<section id="features">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="tag">What it does</div>
+      <h2>A tester's day, <span class="hl">run for you</span></h2>
+      <p class="sub">Each ticket gets read, exercised against the running application, checked by a reviewer that did not write the tests, and written up for the developer and the product owner. You read the result and decide what goes out.</p>
+    </div>
+    <div class="cards">
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">01 PICKUP</span><h3>Watches Jira for you</h3><p>Test Lab polls the query your workflow builds (or your own JQL) every few minutes and queues what is ready. Turn the loop on and it works through tickets one at a time; leave it off and nothing runs until you press run.</p></article>
+      <article class="card reveal" style="--c: var(--cyan)"><span class="ic">02 ACHILLES</span><h3>Tests like a QA team</h3><p>Claude hands each ticket to the Achilles orchestrator, which dispatches an inspector, an author, a reviewer and, for every suspected defect, an independent reproducer. What it writes is plain Playwright in your repository.</p></article>
+      <article class="card reveal" style="--c: var(--green)"><span class="ic">03 EVIDENCE</span><h3>Proof, not a thumbs-up</h3><p>Every verdict comes with what backs it: test scenarios, step-by-step results, screenshots, videos and reports, browsable per ticket and attachable to the Jira comment.</p></article>
+      <article class="card reveal" style="--c: var(--yellow)"><span class="ic">04 APPROVAL</span><h3>You approve what is posted</h3><p>The comment, the defects, the attachments, the status move and an optional pull-request comment wait in one draft. Edit it; what you approve is exactly what is sent.</p></article>
+      <article class="card reveal" style="--c: var(--purple)"><span class="ic">05 WORKFLOW</span><h3>Learns how your team works</h3><p>The setup reads your Jira project and repository and proposes statuses, issue types, stages, defect style and test data rules. You correct what is wrong instead of filling in forms.</p></article>
+      <article class="card reveal" style="--c: var(--blue)"><span class="ic">06 STAGES</span><h3>Testing wherever it happens</h3><p>Test planning before development, a pre-merge check on a pull-request preview or locally, the main test, confirming fixes, sign-off. Each stage has its own pickup, moves and permissions, and carries what earlier stages found.</p></article>
+      <article class="card reveal" style="--c: var(--red)"><span class="ic">07 SECRETS</span><h3>Secrets in the keychain, masked everywhere</h3><p>Passwords, tokens and secret properties live in the operating system's keychain, reach a run only as environment variables, and are masked as <code>••••••</code> in everything Test Lab stores, shows or posts.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">08 CURRENT</span><h3>Achilles keeps itself current</h3><p>At launch Test Lab checks the npm registry for a newer Achilles, verifies the download against the registry's checksum and uses it for the next run. If anything fails, the copy that shipped with the app is used.</p></article>
+    </div>
+    <div class="chips reveal" aria-label="Conveniences">
+      <span class="chip"><b>⚠</b>ACTION NEEDED badges when a run waits for you</span>
+      <span class="chip"><b>⌕</b>JQL pickup query, tested in place</span>
+      <span class="chip"><b>☰</b>Saved filters as board tabs, “+ queue” any ticket</span>
+      <span class="chip"><b>≡</b>Custom properties for integrations</span>
+      <span class="chip"><b>✎</b>Edit the draft before it goes</span>
+      <span class="chip"><b>↻</b>Run again, stop, or message the agent mid-run</span>
+      <span class="chip"><b>⏵</b>Videos and screenshots in a built-in viewer</span>
+      <span class="chip"><b>⌘</b>Keyboard first: j/k, /, Enter, Esc</span>
+      <span class="chip"><b>◔</b>Spending limit per ticket</span>
+      <span class="chip"><b>⇢</b>Pull-request comments for pre-merge stages</span>
+    </div>
+  </div>
+</section>
+
+<!-- HOW IT WORKS -->
+<section id="how" class="alt">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="tag">How it works</div>
+      <h2>From a ticket to a <span class="hl">decision you sign</span></h2>
+      <p class="sub">One ticket at a time, at one stage of your workflow. Test Lab owns the loop and every write to Jira; Claude does the testing through the Achilles orchestrator.</p>
+    </div>
+    <div class="flow reveal" role="list">
+      <div class="step" role="listitem"><div class="node" style="--c: var(--blue)">01</div><span class="pk" style="--d:0s" aria-hidden="true"></span><div><span class="k">JIRA</span><h3>A ticket is ready</h3><p>Its status matches a stage's query. Never-touch statuses and the skip label are excluded from every query.</p></div></div>
+      <div class="step" role="listitem"><div class="node" style="--c: var(--purple)">02</div><span class="pk" style="--d:.9s" aria-hidden="true"></span><div><span class="k">STAGE</span><h3>The stage sets the brief</h3><p>Plan, pre-merge, test, confirm fixes or sign off, with your environments, accounts, test data rules and earlier findings.</p></div></div>
+      <div class="step" role="listitem"><div class="node" style="--c: var(--accent)">03</div><span class="pk" style="--d:1.8s" aria-hidden="true"></span><div><span class="k">CLAUDE + ACHILLES</span><h3>The agent tests</h3><p>Claude Code calls the Achilles orchestrator, which inspects, writes and runs tests, reviews them and reproduces each defect.</p></div></div>
+      <div class="step" role="listitem"><div class="node" style="--c: var(--green)">04</div><span class="pk" style="--d:2.7s" aria-hidden="true"></span><div><span class="k">EVIDENCE</span><h3>A verdict with proof</h3><p>Pass, fail or blocked, a comment for the team, defects in your format, and the screenshots and videos worth attaching.</p></div></div>
+      <div class="step" role="listitem"><div class="node" style="--c: var(--yellow)">05</div><div><span class="k">YOU</span><h3>Approve and post</h3><p>Test Lab posts the comment, files the defects, attaches evidence and moves the ticket, exactly as approved.</p></div></div>
+    </div>
+
+    <div class="term">
+      <div class="reveal">
+        <div class="log" role="img" aria-label="An illustration of a run's activity log">
+<span class="w"><span class="a">TEST LAB</span>      Started the run with the ticket, environments and accounts.</span>
+<span class="w"><span class="g">AGENT</span>         Handing <span class="t">SHOP-101</span> to the Achilles orchestrator.</span>
+<span class="w"><span class="c">DELEGATED</span>     Verify SHOP-101 · stage <span class="t">Test</span> · env <span class="t">staging</span></span>
+<span class="w"><span class="b">INSPECTOR</span>     Reading the change and the running app</span>
+<span class="w"><span class="y">ASKS YOU</span>      May it run: <span class="t">npx playwright test checkout</span>?  <span class="a">[allow]</span></span>
+<span class="w"><span class="g">AUTHOR</span>        Running the tests.</span>
+<span class="w"><span class="p">REVIEWER</span>      Re-ran 3 scenarios independently: green</span>
+<span class="w"><span class="b">HAND-BACK</span>     Achilles hand-back: DONE</span>
+<span class="w"><span class="g">VERDICT</span>       pass · 1 attachment · move to <span class="t">Tested</span></span>
+<span class="w"><span class="y">WAITING</span>       approve and send to SHOP-101</span>
+        </div>
+        <p class="note">An illustration of the activity a run shows; real runs vary.</p>
+      </div>
+      <div class="reveal">
+        <figure class="win" style="margin:0">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>A RUN ASKS</span></div>
+          <img src="img/board-question.webp" width="1600" height="969" loading="lazy" decoding="async" alt="A running ticket asks which environment to verify on, with staging and production as answers and a text box, above the live activity log.">
+        </figure>
+        <p class="note">When the agent needs something, it asks you in the window: answer, allow or refuse a command, or send it a message.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SETUP / WORKFLOW BUILDER -->
+<section id="setup">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="tag">Onboarding</div>
+      <h2>A workflow builder that <span class="hl">reads before it asks</span></h2>
+      <p class="sub">Seven short steps, about five minutes. Test Lab looks at your Jira project and your repository, proposes a testing workflow, and you correct what is wrong. On a computer with no project yet, it opens by itself.</p>
+    </div>
+    <div class="wizard reveal">
+      <div role="tablist" aria-label="Setup steps" class="wsteps" id="wsteps">
+        <button role="tab" aria-selected="true" aria-controls="wpanel" data-img="img/wizard-welcome.webp" data-alt="The Welcome step, listing what leaves the computer: ticket text and what the agent reads go to Claude; reads and, after approval, a comment and a status move go to Jira; secrets stay in the keychain."><span class="n">1</span><span class="l">Welcome</span><small>What leaves the computer, said up front.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-claude.webp" data-alt="The Claude step: Claude Code on this computer is selected and detected as signed in; an API key is the alternative."><span class="n">2</span><span class="l">Claude</span><small>Your installed Claude Code and its sign-in, or an Anthropic API key.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-jira.webp" data-alt="The Jira step: site, e-mail and API token, signed in as Tess Tester, project SHOP chosen."><span class="n">3</span><span class="l">Jira</span><small>Site, e-mail, API token; it signs in and lists your projects.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-workflow.webp" data-alt="The Workflow step: SHOP's statuses grouped by Jira category with Ready for QA chosen, Story and Bug selected, and the generated pickup query."><span class="n">4</span><span class="l">Workflow</span><small>Where tickets wait, which types, where a pass and a fail go, who is who.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-properties.webp" data-alt="The Application step: a staging environment, an admin test account with a masked password, two custom properties (one secret), and the model, supervision and spending limit."><span class="n">5</span><span class="l">Application</span><small>Folder, environments, test accounts, custom properties, model, supervision.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-practices.webp" data-alt="The How you work step: a Test stage and a suggested Before merge stage picking up In Review, each with what it may send."><span class="n">6</span><span class="l">How you work <span class="new">NEW</span></span><small>Stages, defects, never-touch statuses, test data, credentials, comment rules.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-review.webp" data-alt="The Review step stating in a few lines what will happen: which project is watched, where tests run, what each stage may send and what is never touched."><span class="n">7</span><span class="l">Review</span><small>What will happen, in plain sentences, before anything runs.</small></button>
+      </div>
+      <div id="wpanel" role="tabpanel" aria-live="polite">
+        <figure class="win" style="margin:0">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span id="wlabel">SETUP · WELCOME</span></div>
+          <img id="wimg" src="img/wizard-welcome.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Welcome step, listing what leaves the computer: ticket text and what the agent reads go to Claude; reads and, after approval, a comment and a status move go to Jira; secrets stay in the keychain.">
+        </figure>
+      </div>
+    </div>
+
+    <div class="row flip" style="padding-top:72px">
+      <div class="txt reveal">
+        <span class="kicker" style="--c: var(--purple)">How you work</span>
+        <h3 style="font-size:24px">Your team's conventions, enforced by the app</h3>
+        <p>Every team tests a little differently. The “How you work” step proposes answers from what it read in Jira and the repository, the run is told all of it, and Test Lab itself enforces what it posts and moves.</p>
+        <ul>
+          <li><b>Stages</b> for test planning, pre-merge testing, the main test, confirming fixes and sign-off, each with the statuses it picks up and what it may send.</li>
+          <li><b>Pre-merge</b> on a preview per pull request (an address pattern with the number or branch) or on this computer, in a fresh git worktree that never touches your own checkouts.</li>
+          <li><b>Defects</b> in the ticket comment, as a sub-task such as “Rework”, or as a linked Bug issue, with your labels, your format and evidence attached.</li>
+        </ul>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>HOW YOU WORK · DEFECTS</span></div>
+        <img src="img/wizard-practices-2.webp" width="1600" height="969" loading="lazy" decoding="async" alt="Defect reporting options: in the ticket comment, as a sub-task of the ticket (selected, type Rework, proposed because Rework sub-tasks were used recently), or as a linked issue; labels, a format template and attach evidence.">
+      </figure>
+    </div>
+    <div class="prac">
+      <div class="reveal"><b>Never-touch statuses</b><p>Statuses Test Lab never picks up, comments on or moves into, checked again at the moment of posting.</p></div>
+      <div class="reveal"><b>Skip label</b><p>A label that keeps any ticket out, whatever its status.</p></div>
+      <div class="reveal"><b>Test data</b><p>Use what exists, create and clean up, create with a prefix and keep, or seed with the team's command.</p></div>
+      <div class="reveal"><b>Credentials</b><p>Accounts from the keychain, the repository's own env files per environment, or somewhere you describe.</p></div>
+      <div class="reveal"><b>Comment rules</b><p>A word limit, a house style, an optional closing line. Drafts with local paths or tool and AI mentions are flagged before you approve.</p></div>
+      <div class="reveal"><b>Pull-request comments</b><p>Pre-merge stages may comment on the GitHub pull request Jira links to the ticket, after your approval.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- INTERFACE -->
+<section id="interface" class="alt">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="tag">Interface</div>
+      <h2>Everything a run did, <span class="hl">one keypress away</span></h2>
+      <p class="sub">A dark, keyboard-first desktop app in the spirit of a terminal. All screenshots below are from the app, with a demo project and fictional data.</p>
+    </div>
+
+    <div class="row">
+      <div class="txt reveal">
+        <span class="kicker">Projects board</span>
+        <h3 style="font-size:22px">Approvals, questions and the queue at a glance</h3>
+        <p>Tickets are grouped by what they need: needs you, ready for approval, running, queued, did not finish, posted. Anything waiting for you carries a blinking sign and an <b>ACTION NEEDED</b> badge.</p>
+        <ul>
+          <li>Watch the agent's activity live; show every command and its output on demand.</li>
+          <li>Allow or refuse a command, answer a question, message the agent, stop the run.</li>
+          <li>“Turn the loop on” and Test Lab checks Jira by itself, every 2 to 120 minutes.</li>
+        </ul>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>PROJECTS · NEEDS YOU</span></div>
+        <img src="img/board-states.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board with SHOP-104 under Needs you with an ACTION NEEDED badge and a permission request to run the checkout tests, SHOP-102 queued, and SHOP-101 posted with a pass.">
+      </figure>
+    </div>
+
+    <div class="row flip">
+      <div class="txt reveal">
+        <span class="kicker" style="--c: var(--cyan)">Ticket list and lanes</span>
+        <h3 style="font-size:22px">For a QA loop: in progress, queued and done</h3>
+        <p>When you follow a QA loop that runs in Claude Code, the list groups its work into in progress, upcoming and done, and the board view lays it out in lanes, one per pipeline stage. Search, filter by status or lane, and move with <kbd>j</kbd>/<kbd>k</kbd>.</p>
+        <ul>
+          <li>Stage history, subtasks and runs per ticket.</li>
+          <li>Upcoming lanes marked <code>?</code> are predictions from local files.</li>
+        </ul>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>TEST LAB · BOARD</span></div>
+        <img src="img/legacy-lanes.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board view with lanes Pre-work, Draft PR, Fix on PR and Trunk, each holding ticket cards with pass or fail results.">
+      </figure>
+    </div>
+
+    <div class="row">
+      <div class="txt reveal">
+        <span class="kicker" style="--c: var(--green)">Evidence viewer</span>
+        <h3 style="font-size:22px">Videos, screenshots and steps, per ticket</h3>
+        <p>Open a ticket to see its test scenarios, evidence, confirmed bugs, documents and what was posted. Evidence is filtered by kind and by subtask; videos and screenshots open in a viewer you can page through with the arrow keys.</p>
+        <ul>
+          <li>Scenario steps from the Playwright trace: all green, or the step it failed at with the error.</li>
+          <li>Each defect followed from confirmed to filed to fixed.</li>
+        </ul>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-101 · EVIDENCE</span></div>
+        <img src="img/legacy-screenshots.webp" width="1600" height="969" loading="lazy" decoding="async" alt="SHOP-101's evidence tab: filters for videos, screenshots, documents and traces, a video tile, and the evidence folder with three screenshots, a video and two documents.">
+      </figure>
+    </div>
+    <div class="cards" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); margin-top: 6px">
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · VIDEO</span></div><img src="img/legacy-video.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer playing a recorded checkout run on a fictional example shop."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · SCREENSHOT</span></div><img src="img/legacy-viewer-image.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer showing a screenshot of the payment step with a saved card, image 2 of 6."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-101 · BUGS</span></div><img src="img/legacy-bugs.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The bugs tab: defect SHOP-101-D1 confirmed, filed as SHOP-121 and fixed."></figure>
+    </div>
+
+    <div class="row flip">
+      <div class="txt reveal">
+        <span class="kicker" style="--c: var(--purple)">QA loop panel</span>
+        <h3 style="font-size:22px">For a QA loop that runs in Claude Code</h3>
+        <p>Teams that already run a QA loop in a Claude Code terminal can follow it here. The panel shows the tickets in flight with their workflow, stage and plan, and has three tabs.</p>
+        <ul>
+          <li><b>Assistant</b>: questions about the loop, answered from what the window shows. It has no tools and cannot change anything.</li>
+          <li><b>Activity</b>: the coordinator's conversation and each expert's, kept up to date.</li>
+          <li><b>Console</b>: the loop's own terminal inside the window, to answer it or tell it what to do.</li>
+          <li>A status pill, a banner and a desktop notification when the loop stops or waits for you.</li>
+        </ul>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>QA LOOP · ASSISTANT</span></div>
+        <img src="img/legacy-chat.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The QA loop panel beside the ticket list: the ticket in flight at stage 5 evidence run, a banner saying the loop is not running with a start button, and the assistant's suggested questions.">
+      </figure>
+    </div>
+
+    <div class="row">
+      <div class="txt reveal">
+        <span class="kicker" style="--c: var(--blue)">Queries and filters</span>
+        <h3 style="font-size:22px">JQL where you need it</h3>
+        <p>The pickup query is built from your choices and shown as JQL. “Write my own” turns it into a text box for labels, sprints or components; “test the query” shows how many tickets match. Saved filters become tabs on the board; their tickets are never picked up by themselves, you add them with “+ queue”. Both can be edited later under Settings → Jira queries.</p>
+      </div>
+      <figure class="win reveal" style="margin:0">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>WORKFLOW · PICKUP QUERY</span></div>
+        <img src="img/wizard-jql.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The pickup query with 3 tickets matching, a saved filter called Epics with 1 match, the pass and fail moves, posting set to approve every comment, and the team's roles.">
+      </figure>
+    </div>
+
+    <div class="cards" style="margin-top: 24px">
+      <article class="card reveal" style="--c: var(--cyan)"><span class="ic">PROPERTIES</span><h3>Custom properties for integrations</h3><p>Platform API keys, hosts, tenant ids or flags. Each becomes an environment variable for every run and everything it starts; the agent is told only the name and your description. Secret values go to the keychain.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">AUTO-UPDATE</span><h3>Achilles, always current</h3><p>The header shows the Achilles version in use and an auto-update switch. A release that needs other libraries than this Test Lab carries is not adopted; the header says a Test Lab update is needed.</p></article>
+      <article class="card reveal" style="--c: var(--green)"><span class="ic">SUPERVISION</span><h3>Supervised or autonomous</h3><p>Supervised (the default) asks before every command that changes something; read-only commands run without asking. Publishing commands are refused in both modes.</p></article>
+    </div>
+  </div>
+</section>
+
+<!-- SAFETY -->
+<section id="safety">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="tag">Safety</div>
+      <h2>Autonomous testing, <span class="hl">supervised posting</span></h2>
+      <p class="sub">The agent is not allowed to write to Jira or GitHub. Test Lab does, after you approve, and only what the team said it may.</p>
+    </div>
+    <div class="safety">
+      <article class="card reveal" style="--c: var(--yellow)"><span class="ic">GATE</span><h3>An approval with a fingerprint</h3><p>Everything one approval sends (the comment, the defects, the attachments, the status move and a pull-request comment) is fingerprinted together. If the draft changes after you read it, the approval no longer fits and nothing is posted. A second approval finds the draft already taken.</p></article>
+      <article class="card reveal" style="--c: var(--red)"><span class="ic">KEYCHAIN</span><h3>Secrets encrypted and masked</h3><p>Passwords, secret properties, the Jira token, a GitHub token and the Claude key are encrypted with the operating system's keychain and never shown again. Any of them appearing in the agent's output is replaced with <code>••••••</code> before it is logged, shown or drafted.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">REFUSAL</span><h3>Publishing is refused</h3><p>git push in any spelling Test Lab recognises, GitHub CLI pull requests, issues, releases and API calls, package publishing and direct writes to Jira are refused in supervised and autonomous mode. This is a pattern check, not a sandbox: run Test Lab with credentials that cannot push to protected branches.</p></article>
+      <article class="card reveal" style="--c: var(--green)"><span class="ic">RULES</span><h3>Your rules, checked at posting</h3><p>Never-touch statuses and the skip label are re-checked against Jira right before posting. A move is only made if it is one the stage may make. Attachments must be evidence inside the project, at most ten per draft.</p></article>
+    </div>
+
+    <div class="table-wrap reveal">
+      <table>
+        <caption class="sr">What leaves the computer</caption>
+        <thead><tr><th scope="col">To</th><th scope="col">What</th></tr></thead>
+        <tbody>
+          <tr><td>Claude</td><td>Runs go through Claude Code on your computer (your Claude Code sign-in) or an Anthropic API key. Sent: the ticket text, what the agent reads while testing (files, pages, command output) and its own notes. If a command prints a secret, that output is sent too: the agent is told not to print them, and Test Lab masks known secrets in what it stores, shows and posts, but cannot recall what was already sent.</td></tr>
+          <tr><td>Your Jira site</td><td>Reads of the project and tickets. After approval (or at once, if you chose automatic posting): the comment, defects filed the team's way, evidence attachments and one status move per ticket.</td></tr>
+          <tr><td>GitHub</td><td>Only when a stage may comment on pull requests and a GitHub token is saved: one comment per approved draft, on the pull request Jira links to the ticket.</td></tr>
+          <tr><td>registry.npmjs.org</td><td>At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with “auto-update” in the projects header.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="reveal" style="margin-top:48px">
+      <h3>Limits, honestly</h3>
+      <ul class="list limits">
+        <li>Only the macOS (Apple silicon) build has been made, and it is unsigned. Windows and Linux are configured but unbuilt.</li>
+        <li>Jira Cloud only.</li>
+        <li>One ticket runs at a time. A run in flight when the app quits is marked interrupted, not resumed.</li>
+        <li>Supervised mode can mean many prompts on a real ticket; there is no “allow for the rest of this run” yet.</li>
+        <li>Runs need Node.js and npm; Playwright downloads its browsers into the project on first use.</li>
+        <li>Video evidence needs <code>ffmpeg</code> on the computer.</li>
+        <li>Claude Code mode needs Claude Code 2.1.326 or newer; your own Claude Code settings, plugins and skills are not loaded into runs.</li>
+        <li>The spending limit per ticket is the run's estimated cost.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- GET STARTED -->
+<section id="start" class="alt">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="tag">Get started</div>
+      <h2>Install, then <span class="hl">set up in minutes</span></h2>
+      <p class="sub">Download the app or build it from source, then let the workflow builder read your project.</p>
+    </div>
+    <div class="start">
+      <div class="box reveal">
+        <h3>Requirements</h3>
+        <ul class="list">
+          <li>macOS on Apple silicon for the published build; Windows and Linux from source.</li>
+          <li>A Jira Cloud site, your e-mail and an API token from id.atlassian.com.</li>
+          <li>Claude Code 2.1.326 or newer, signed in, or an Anthropic API key.</li>
+          <li>Node.js, npm and git; the project folder with your application or its tests.</li>
+          <li><code>ffmpeg</code> for video evidence (optional).</li>
+        </ul>
+      </div>
+      <div class="box reveal">
+        <h3>Install and set up</h3>
+        <ol class="steps">
+          <li><b>Download</b> Test Lab from the <a href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Releases page</a>. The build is unsigned, so macOS asks before the first launch: open it from the context menu, or allow it under System Settings → Privacy &amp; Security.</li>
+          <li><b>Set up a project.</b> The workflow builder opens by itself: Claude, Jira, workflow, application, how you work, review.</li>
+          <li><b>Run one ticket</b> from the board, read the draft, approve it. Then turn the loop on.</li>
+        </ol>
+      </div>
+      <div class="box reveal" style="grid-column: 1 / -1">
+        <h3>Build from source (any platform)</h3>
+<pre class="cmd"><span class="d"># run it</span>
+git clone https://github.com/civitas-cerebrum/test-lab.git
+cd test-lab
+npm install
+npm start
+
+<span class="d"># an unpacked app for this OS, in dist/ (only the macOS build has been run)</span>
+npm run pack</pre>
+        <p class="note">On Linux the embedded console's terminal library is compiled at install and needs build tools.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section id="faq">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="tag">FAQ</div>
+      <h2>Questions teams ask</h2>
+    </div>
+    <div class="faq reveal">
+      <details class="q"><summary>Does Test Lab post to Jira on its own?</summary><p>Not by default. Every comment, defect, attachment and status move waits for your approval, and what you approve is exactly what is sent. You can choose automatic posting per project; the rules about never-touch statuses, the skip label and allowed moves still apply.</p></details>
+      <details class="q"><summary>How does it reach Claude?</summary><p>Runs go through Claude Code on your computer, using your Claude Code sign-in, or through an Anthropic API key with the Claude Code runtime Test Lab ships with. Test Lab never shows a sign-in of its own and never sees the account's e-mail. Each project has a spending limit per ticket that stops a run when its estimated cost reaches it.</p></details>
+      <details class="q"><summary>Do I need Achilles installed?</summary><p>No. Test Lab brings its own copy of the Achilles testing method and its own agent runtime, checks the npm registry for a newer Achilles at launch, and falls back to the bundled copy if anything goes wrong.</p></details>
+      <details class="q"><summary>What happens to the tests it writes?</summary><p>Achilles writes ordinary Playwright specs into your project folder, with selectors kept in one page repository. They run with <code>npx playwright test</code>, no agent required. Pushing is refused during runs.</p></details>
+      <details class="q"><summary>Can it test before a change is merged?</summary><p>Yes. Add a pre-merge stage in “How you work”: Test Lab finds the pull request Jira links to the ticket and tests it on a preview environment per pull request, or on this computer in a new git worktree that leaves your own checkouts alone.</p></details>
+      <details class="q"><summary>How are bugs reported?</summary><p>The way your team does it: in the ticket comment, as a sub-task of the ticket (for example “Rework”), or as its own issue linked to the ticket, with your labels and your format. Each suspected defect is reproduced independently before it is reported, and filed only after you approve.</p></details>
+      <details class="q"><summary>We already run a QA loop in a terminal. Is this for us?</summary><p>Yes. The ticket list, lanes, evidence viewer and QA loop panel read an existing loop's files and its Claude Code session, so you can follow, answer and restart it without a terminal. The projects board is the part that needs nothing else installed.</p></details>
+      <details class="q"><summary>Windows or Linux?</summary><p>Both are configured in the build but have not been built or run yet. You can build from source; on Linux the terminal library compiles at install and needs build tools.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="final">
+  <div class="glow" aria-hidden="true"></div>
+  <div class="wrap reveal">
+    <h2>Let the tickets <span class="hl">test themselves</span>.<br>You keep the final word.</h2>
+    <p class="sub" style="margin: 0 auto 34px">Download Test Lab, point it at a Jira project and a repository, and approve the first verdict.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>Download</a>
+      <a class="btn" href="https://github.com/civitas-cerebrum/test-lab#readme" rel="noopener">Read the docs</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div>
+      <a class="brand" href="#top"><span class="mark" aria-hidden="true">▚▞</span> TEST LAB</a>
+      <p>A desktop app for autonomous, agentic QA, by Civitas Cerebrum. Powered by Claude, built on the Claude Agent SDK and the <a href="https://civitas-cerebrum.github.io/achilles/" rel="noopener">Achilles</a> testing method. Jira is a trademark of Atlassian; Test Lab is not affiliated with Atlassian.</p>
+    </div>
+    <ul>
+      <li><a href="https://github.com/civitas-cerebrum/test-lab" rel="noopener">GitHub</a></li>
+      <li><a href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Releases</a></li>
+      <li><a href="https://github.com/civitas-cerebrum/test-lab#readme" rel="noopener">Docs</a></li>
+      <li><a href="https://github.com/civitas-cerebrum/test-lab/issues" rel="noopener">Issues</a></li>
+      <li><a href="https://civitas-cerebrum.github.io/achilles/" rel="noopener">Achilles</a></li>
+    </ul>
+  </div>
+</footer>
+
+<dialog class="lb" id="lb" aria-label="Screenshot">
+  <button type="button" id="lbclose">close ✕</button>
+  <img id="lbimg" src="data:," alt="">
+  <p id="lbcap"></p>
+</dialog>
+
+<script>
+(function () {
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // Background: a slow network of nodes in the app's colours; small packets travel some edges, like tickets moving on.
+  var c = document.getElementById('net');
+  if (c && c.getContext && !reduced) {
+    var x = c.getContext('2d'), W = 0, H = 0, nodes = [], packets = [], raf = 0, running = true;
+    var COLS = ['224,138,91', '86,200,216', '108,176,245'];
+    var DIST = 150;
+    function size() {
+      var d = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth; H = window.innerHeight;
+      c.width = W * d; c.height = H * d; x.setTransform(d, 0, 0, d, 0, 0);
+      var n = Math.round(Math.min(110, Math.max(36, W * H / 14000)));
+      nodes = [];
+      for (var i = 0; i < n; i++) nodes.push({ x: Math.random() * W, y: Math.random() * H, vx: (Math.random() - .5) * .28, vy: (Math.random() - .5) * .28, r: Math.random() * 1.8 + 1, c: Math.random() < .6 ? COLS[0] : Math.random() < .5 ? COLS[1] : COLS[2] });
+    }
+    function frame() {
+      x.clearRect(0, 0, W, H);
+      var i, j, a, b, dx, dy, d, al;
+      for (i = 0; i < nodes.length; i++) {
+        a = nodes[i];
+        for (j = i + 1; j < nodes.length; j++) {
+          b = nodes[j]; dx = a.x - b.x; dy = a.y - b.y;
+          if (dx > DIST || dx < -DIST || dy > DIST || dy < -DIST) continue;
+          d = Math.sqrt(dx * dx + dy * dy);
+          if (d < DIST) {
+            al = (1 - d / DIST) * .28;
+            x.strokeStyle = 'rgba(' + a.c + ',' + al + ')'; x.lineWidth = .7;
+            x.beginPath(); x.moveTo(a.x, a.y); x.lineTo(b.x, b.y); x.stroke();
+            if (packets.length < 14 && Math.random() < .0006) packets.push({ a: a, b: b, t: 0 });
+          }
+        }
+      }
+      for (i = 0; i < nodes.length; i++) {
+        a = nodes[i];
+        x.fillStyle = 'rgba(' + a.c + ',.75)'; x.beginPath(); x.arc(a.x, a.y, a.r, 0, 6.283); x.fill();
+        x.fillStyle = 'rgba(' + a.c + ',.10)'; x.beginPath(); x.arc(a.x, a.y, a.r * 3, 0, 6.283); x.fill();
+        a.x += a.vx; a.y += a.vy;
+        if (a.x < 0 || a.x > W) a.vx *= -1;
+        if (a.y < 0 || a.y > H) a.vy *= -1;
+      }
+      for (i = packets.length - 1; i >= 0; i--) {
+        var p = packets[i]; p.t += .012;
+        if (p.t >= 1) { packets.splice(i, 1); continue; }
+        var px = p.a.x + (p.b.x - p.a.x) * p.t, py = p.a.y + (p.b.y - p.a.y) * p.t;
+        x.fillStyle = 'rgba(240,165,122,.95)'; x.beginPath(); x.arc(px, py, 1.8, 0, 6.283); x.fill();
+        x.fillStyle = 'rgba(240,165,122,.18)'; x.beginPath(); x.arc(px, py, 6, 0, 6.283); x.fill();
+      }
+      if (running) raf = requestAnimationFrame(frame);
+    }
+    size(); frame();
+    var t; window.addEventListener('resize', function () { clearTimeout(t); t = setTimeout(size, 150); });
+    document.addEventListener('visibilitychange', function () {
+      running = !document.hidden; cancelAnimationFrame(raf); if (running) raf = requestAnimationFrame(frame);
+    });
+  }
+
+  // Reveal sections as they scroll into view.
+  var els = document.querySelectorAll('.reveal');
+  if (reduced || !('IntersectionObserver' in window)) { els.forEach(function (e) { e.classList.add('in'); }); }
+  else {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: .08 });
+    els.forEach(function (e) { io.observe(e); });
+  }
+
+  // Mobile menu.
+  var m = document.querySelector('.menu'), links = document.getElementById('navlinks');
+  m.addEventListener('click', function () { var o = links.classList.toggle('open'); m.setAttribute('aria-expanded', o ? 'true' : 'false'); });
+  links.addEventListener('click', function (e) { if (e.target.tagName === 'A') { links.classList.remove('open'); m.setAttribute('aria-expanded', 'false'); } });
+
+  // Setup steps: tabs that swap the screenshot; arrow keys move between them.
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('#wsteps [role=tab]'));
+  var wimg = document.getElementById('wimg'), wlabel = document.getElementById('wlabel');
+  function pick(btn, focus) {
+    tabs.forEach(function (b) { var on = b === btn; b.setAttribute('aria-selected', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1; });
+    wimg.src = btn.dataset.img; wimg.alt = btn.dataset.alt;
+    wlabel.textContent = 'SETUP · ' + btn.querySelector('.l').firstChild.textContent.trim().toUpperCase();
+    if (focus) btn.focus();
+  }
+  tabs.forEach(function (b, i) {
+    b.tabIndex = i === 0 ? 0 : -1;
+    b.addEventListener('click', function () { pick(b); });
+    b.addEventListener('keydown', function (e) {
+      var k = e.key, n = null;
+      if (k === 'ArrowDown' || k === 'ArrowRight') n = tabs[(i + 1) % tabs.length];
+      if (k === 'ArrowUp' || k === 'ArrowLeft') n = tabs[(i - 1 + tabs.length) % tabs.length];
+      if (n) { e.preventDefault(); pick(n, true); }
+    });
+  });
+  tabs.forEach(function (b) { var im = new Image(); im.loading = 'lazy'; b.addEventListener('mouseenter', function () { if (!im.src) im.src = b.dataset.img; }, { once: true }); });
+
+  // Screenshots open larger in a dialog.
+  var lb = document.getElementById('lb'), lbimg = document.getElementById('lbimg'), lbcap = document.getElementById('lbcap');
+  if (lb && lb.showModal) {
+    document.addEventListener('click', function (e) {
+      var img = e.target.closest && e.target.closest('.win img');
+      if (!img) return;
+      lbimg.src = img.currentSrc || img.src; lbimg.alt = img.alt; lbcap.textContent = img.alt; lb.showModal();
+    });
+    document.getElementById('lbclose').addEventListener('click', function () { lb.close(); });
+    lb.addEventListener('click', function (e) { if (e.target === lb) lb.close(); });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' lab: data:; media-src lab:; connect-src 'self'">
+  <title>Test Lab</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="brand"><span class="mark">▚▞</span> TEST LAB</div>
+    <div id="loop"></div>
+    <button id="health" class="pill" data-act="health" hidden></button>
+    <div class="grow"></div>
+    <input id="search" type="search" placeholder="/ search ticket, title, run" spellcheck="false" autocomplete="off">
+    <button class="btn" data-act="studio" title="Projects: set up, run and approve">◆ projects</button>
+    <button class="btn" data-act="chat" title="Chat with the QA loop">✦ chat</button>
+    <button class="btn" data-act="settings" title="Settings">⚙ settings</button>
+    <div class="seg" id="view">
+      <button data-view="list" class="on">≡ list</button>
+      <button data-view="board">▥ board</button>
+    </div>
+  </header>
+  <div id="body">
+    <nav id="side"></nav>
+    <main id="main" tabindex="-1"></main>
+    <aside id="detail" hidden></aside>
+  </div>
+  <footer id="keys">
+    <span><kbd>j</kbd><kbd>k</kbd> move</span>
+    <span><kbd>↵</kbd> open</span>
+    <span><kbd>esc</kbd> close</span>
+    <span><kbd>/</kbd> search</span>
+    <span><kbd>b</kbd> board</span>
+    <span><kbd>1</kbd>–<kbd>6</kbd> tabs</span>
+    <span><kbd>r</kbd> refresh</span>
+    <span><kbd>p</kbd> projects</span>
+    <span><kbd>c</kbd> chat</span>
+    <span><kbd>,</kbd> settings</span>
+    <span class="grow"></span>
+    <span id="stamp"></span>
+  </footer>
+  <div id="viewer" hidden></div>
+  <aside id="chat" hidden></aside>
+  <div id="chat-console" hidden><div class="bar"></div><div class="term"></div></div>
+  <section id="studio" hidden></section>
+  <div id="sheet" hidden></div>
+  <script src="vendor/marked.js"></script>
+  <script src="vendor/purify.js"></script>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/xterm-fit.js"></script>
+  <script src="settings.js"></script>
+  <script src="studio.js"></script>
+  <script src="app.js"></script>
+  <script src="chat.js"></script>
+</body>
+</html>

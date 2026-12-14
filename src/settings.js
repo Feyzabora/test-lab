@@ -1,0 +1,206 @@
+const legacy = require('./legacy');
+// Settings and onboarding: reads and edits the files the QA workflow already reads.
+//   pipeline env   ~/.config/<pipeline>/env          role, workspace, Jira email, where the token is
+//   Jira token     the file JIRA_API_TOKEN_FILE names  (default ~/.config/<pipeline>/jira-token)
+//   .env.trunk     in a test-automation checkout       the pipeline's test accounts and service tokens (legacy-groups.js)
+//   .env           in a test-automation checkout       local sandbox
+// Secret values never leave this module towards the window: the window is told "set" or "not set".
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+
+// Groups that only the local pipeline knows (its accounts and service tokens) live in legacy-groups.js, which built
+// applications leave out.
+const LOCAL = (() => { try { return require('./legacy-groups'); } catch { return { groups: [], checks: () => [] }; } })();
+
+const GROUPS = [
+  {
+    id: 'machine', title: 'This machine', file: 'qa',
+    intro: 'Which part of the pipeline this computer runs, and the checkout it tests from.',
+    fields: [
+      { key: legacy.envKey('ROLE'), label: 'Role', options: ['tester', 'developer'], hint: 'tester: trunk, Jira and sign-off. developer: your own draft pull requests.' },
+      { key: legacy.envKey('WORKSPACE'), workspace: true, label: 'Test-automation checkout', folder: true, hint: 'The folder of your test-automation clone. The QA loop keeps its state there.' },
+    ],
+  },
+  {
+    id: 'atlassian', title: 'Atlassian', file: 'qa',
+    intro: 'Your own Atlassian account. The pipeline reads tickets with it, and Test Lab uses it to show ticket titles.',
+    ask: 'Create the token yourself: id.atlassian.com → Security → API tokens → Create API token.',
+    link: 'https://id.atlassian.com/manage-profile/security/api-tokens',
+    fields: [
+      { key: 'JIRA_EMAIL', label: 'Atlassian email' },
+      { key: 'JIRA_API_TOKEN', label: 'API token', secret: true, hint: 'Kept in its own file that only you can read.' },
+    ],
+  },
+  ...LOCAL.groups,
+];
+
+const home = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|\\|$)/, os.homedir()) : p);
+const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+// Same reading as the pipeline's own parseEnv.
+function parseEnv(text) {
+  const out = {};
+  for (const line of (text ?? '').split('\n')) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+    if (m) out[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  return out;
+}
+
+// Written so that every reader gets the value back unchanged: the pipeline's parseEnv and dotenv strip one
+// pair of matching quotes and unescape nothing, and a shell that sources the file must not run any of it.
+// A value no quoting can carry safely is refused rather than written in a form one reader would misread.
+function quote(v) {
+  if (!/[\s#"'`$\\=;&|<>()*?~!]/.test(v)) return v;
+  if (!v.includes("'")) return `'${v}'`;
+  if (!/["\\$`]/.test(v)) return `"${v}"`;
+  throw new Error("This value has an apostrophe together with a quote, $, backslash or backtick, which an env file cannot hold safely");
+}
+
+// Changes only the named keys; every other line, comment and blank stays as it was.
+function editEnv(text, changes) {
+  const lines = (text ?? '').split('\n');
+  const left = new Map(Object.entries(changes));
+  const keyOf = (line) => line.match(/^(\s*(?:export\s+)?)([A-Z0-9_]+)(\s*=\s*)/);
+  // Readers take the last line that sets a key, so that is the one to rewrite.
+  const last = new Map();
+  lines.forEach((line, i) => { const m = keyOf(line); if (m && left.has(m[2])) last.set(m[2], i); });
+  const out = lines.map((line, i) => {
+    const m = keyOf(line);
+    if (!m || last.get(m[2]) !== i) return line;
+    const v = left.get(m[2]);
+    left.delete(m[2]);
+    return `${m[1]}${m[2]}${m[3]}${quote(v)}`;
+  });
+  if (left.size) {
+    while (out.length && out.at(-1) === '') out.pop();
+    for (const [k, v] of left) out.push(`${k}=${quote(v)}`);
+    out.push('');
+  }
+  return out.join('\n');
+}
+
+function writePrivate(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const target = fs.existsSync(file) ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
+  const tmp = `${target}.test-lab.tmp`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, target);
+  try { fs.chmodSync(target, 0o600); } catch { /* not every file system has modes */ }
+  return target;
+}
+
+function paths(env = process.env) {
+  const qa = home(env[legacy.envKey('ENV')] ?? path.join(os.homedir(), '.config', legacy.NAME, 'env'));
+  const values = parseEnv(readText(qa));
+  const inline = values.JIRA_API_TOKEN !== undefined;
+  const tokenFile = home(values.JIRA_API_TOKEN_FILE) ?? path.join(path.dirname(qa), 'jira-token');
+  return { qa, values, inline, tokenFile };
+}
+
+function jiraCredentials(env = process.env) {
+  const p = paths(env);
+  const token = p.inline ? p.values.JIRA_API_TOKEN : (readText(p.tokenFile) ?? '').trim();
+  return { email: p.values.JIRA_EMAIL ?? null, token: token || null };
+}
+
+// Files the window must never be served, wherever they sit.
+function isSecretFile(file, env = process.env) {
+  const base = path.basename(file);
+  if (/^\.env($|\.)/.test(base) || /\.(pem|key|p12)$/i.test(base) || base === 'jira-token') return true;
+  const p = paths(env);
+  return [p.qa, p.tokenFile].some((s) => s && path.resolve(s) === path.resolve(file));
+}
+
+// Checkouts that could hold the test env files: the workspace first.
+function checkouts(workspace, roots = []) {
+  const out = [];
+  for (const dir of [workspace, ...roots]) {
+    if (!dir || out.includes(dir) || !isDir(dir)) continue;
+    const own = (f) => { try { return fs.lstatSync(path.join(dir, f)).isFile(); } catch { return false; } };
+    if (dir === workspace || own('.env.trunk') || own('.env')) out.push(dir);
+  }
+  return out;
+}
+
+function describe({ workspace, roots = [], target, env = process.env } = {}) {
+  const p = paths(env);
+  const dir = target && checkouts(workspace, roots).includes(target) ? target : workspace;
+  const files = {
+    qa: { path: p.qa, values: p.values },
+    trunk: { path: dir ? real(path.join(dir, '.env.trunk')) : null, values: dir ? parseEnv(readText(path.join(dir, '.env.trunk'))) : {} },
+    sandbox: { path: dir ? real(path.join(dir, '.env')) : null, values: dir ? parseEnv(readText(path.join(dir, '.env'))) : {} },
+  };
+  const creds = jiraCredentials(env);
+  const groups = GROUPS.map((g) => ({
+    id: g.id, title: g.title, intro: g.intro, ask: g.ask ?? null, link: g.link ?? null, advanced: !!g.advanced,
+    file: files[g.file].path, fileExists: !!files[g.file].path && isFile(files[g.file].path),
+    fields: g.fields.map((f) => {
+      const raw = f.key === 'JIRA_API_TOKEN' ? creds.token : files[g.file].values[f.key];
+      const set = raw !== undefined && raw !== null && raw !== '';
+      return {
+        id: `${g.file}:${f.key}`, key: f.key, label: f.label, hint: f.hint ?? null, secret: !!f.secret, optional: !!f.optional,
+        options: f.options ?? null, folder: !!f.folder, workspace: !!f.workspace, set, value: f.secret ? null : (set ? String(raw) : ''),
+      };
+    }),
+  }));
+  const ws = p.values[legacy.envKey('WORKSPACE')] ? home(p.values[legacy.envKey('WORKSPACE')]) : null;
+  const checks = [
+    ...LOCAL.checks(files),
+    { id: 'env', ok: isFile(p.qa), label: 'Pipeline settings file', detail: p.qa },
+    { id: 'workspace', ok: !!ws && isFile(path.join(ws, 'package.json')), label: 'Test-automation checkout', detail: ws ?? 'not chosen yet' },
+    { id: 'deps', ok: !!ws && isDir(path.join(ws, 'node_modules')), label: 'Dependencies installed in the checkout (npm ci)', detail: ws ? path.join(ws, 'node_modules') : '' },
+    { id: 'jira', ok: !!creds.email && !!creds.token, label: 'Atlassian email and token', detail: p.inline ? p.qa : p.tokenFile },
+  ];
+  return {
+    groups, checks, pipelineName: legacy.NAME, legacy: legacy.present, target: dir, targets: checkouts(workspace, roots), tokenFile: p.inline ? null : p.tokenFile,
+    needsOnboarding: !checks[0].ok || !checks[1].ok,
+  };
+}
+
+// values: { '<file>:<KEY>': 'text' }. Empty text means "leave as it is", never "clear".
+function save({ values = {}, workspace, roots = [], target, env = process.env }) {
+  const p = paths(env);
+  const byFile = { qa: {}, trunk: {}, sandbox: {} };
+  const known = new Map(GROUPS.flatMap((g) => g.fields.map((f) => [`${g.file}:${f.key}`, { file: g.file, ...f }])));
+  let token = null;
+  for (const [id, rawValue] of Object.entries(values)) {
+    const f = known.get(id);
+    const v = typeof rawValue === 'string' ? rawValue.trim() : '';
+    if (!f || !v) continue;
+    if (/[\r\n]/.test(v)) throw new Error(`${f.label} holds a line break`);
+    if (f.options && !f.options.includes(v)) throw new Error(`${f.label} must be one of ${f.options.join(', ')}`);
+    if (f.key === 'JIRA_API_TOKEN') token = v;
+    else byFile[f.file][f.key] = f.folder ? path.resolve(home(v)) : v;
+  }
+  const newWorkspace = byFile.qa[legacy.envKey('WORKSPACE')] ?? null;
+  if (newWorkspace && !isDir(newWorkspace)) throw new Error(`${newWorkspace} is not a folder`);
+  // Work out every file's new text first, so a value that cannot be written stops the save before anything changes.
+  const todo = [];
+  if (token) {
+    if (p.inline) byFile.qa.JIRA_API_TOKEN = token;
+    else {
+      todo.push([p.tokenFile, `${token}\n`]);
+      if (!p.values.JIRA_API_TOKEN_FILE) byFile.qa.JIRA_API_TOKEN_FILE = p.tokenFile;
+    }
+  }
+  if (Object.keys(byFile.qa).length) todo.push([p.qa, editEnv(readText(p.qa), byFile.qa)]);
+  const base = newWorkspace ?? workspace;
+  const dir = target && checkouts(base, roots).includes(target) ? target : base;
+  for (const [kind, name] of [['trunk', '.env.trunk'], ['sandbox', '.env']]) {
+    if (!Object.keys(byFile[kind]).length) continue;
+    if (!dir) throw new Error('Choose the test-automation checkout first: the test accounts and tokens are saved inside it');
+    const file = path.join(dir, name);
+    todo.push([file, editEnv(readText(file), byFile[kind])]);
+  }
+  const written = [];
+  for (const [file, text] of todo) written.push(writePrivate(file, text));
+  return { written };
+}
+
+module.exports = { GROUPS, describe, save, jiraCredentials, isSecretFile, parseEnv, editEnv, paths };

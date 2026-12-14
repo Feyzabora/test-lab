@@ -1,0 +1,30 @@
+// Drives the product mode in a real window against the stand-in Jira and the scripted engine.
+// Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const root = path.join(__dirname, '..');
+const T = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'));
+fs.mkdirSync(path.join(T, 'shots'));
+const repo = path.join(T, 'prod1', 'repo'); fs.mkdirSync(repo, { recursive: true });
+fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-shop', scripts: { 'db:seed': 'node seed.js' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
+// an untracked per-environment file: discovery may read its address, never its other values
+fs.writeFileSync(path.join(repo, '.env.staging'), 'STAGING_URL=https://staging.shop.example.test\nADMIN_PASSWORD=window-env-secret\n');
+fs.writeFileSync(path.join(repo, 'playwright.config.ts'), "export default { use: { baseURL: 'https://staging.shop.example.test' } }");
+fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.example.test\nADMIN_EMAIL=\nADMIN_PASSWORD=\n');
+(async () => {
+  const jira = await require('./jira-stub.js')();
+  let failed = false;
+  for (const step of ['studio', 'jql', 'settings']) {
+    const r = await new Promise((resolve) => {
+      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9' } });
+      let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+      child.on('exit', () => resolve(out));
+    });
+    const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
+    console.log(`— ${step}\n${lines.join('\n')}`);
+    if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
+  }
+  jira.close();
+  console.log(failed ? 'WINDOW CHECKS FAILED' : `all window checks passed (screenshots in ${path.join(T, 'shots')})`);
+  process.exit(failed ? 1 : 0);
+})();
