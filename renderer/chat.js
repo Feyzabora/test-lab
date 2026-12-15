@@ -76,7 +76,45 @@ function msgHtml(m) {
 
 // What the coordinator, or one of its experts, has been saying and doing: the tail of its transcript.
 const ACT = { you: ['you', 'you'], say: ['say', 'loop'], peer: ['peer', 'session'], plugin: ['peer', 'achilles'], task: ['task', 'task'], tool: ['tool', 'ran'] };
+// With no coordinator session the loop is a project's own runs (the Projects view): the activity tab shows the run
+// going now, or the latest one, instead of a coordinator chip with nothing behind it.
+const runAct = { ref: null, events: [], timer: null };
+async function latestProjectRun() {
+  const st = await window.lab.studio.state(); let best = null;
+  for (const p of st?.projects ?? []) {
+    const s = await window.lab.studio.status(p.id); if (!s) continue;
+    if (s.active?.runId) return { pid: p.id, project: p.name, key: s.active.key, runId: s.active.runId, live: true };
+    for (const t of s.tickets ?? []) { const r = t.runs?.at(-1); if (r && (!best || r.startedAt > best.at)) best = { pid: p.id, project: p.name, key: t.key, runId: r.id, state: t.state, at: r.startedAt }; }
+  }
+  return best;
+}
+async function refreshRunActivity() {
+  clearTimeout(runAct.timer);
+  if (!chat.open || chat.mode !== 'activity' || chat.co?.coordinator) return;
+  const ref = await latestProjectRun();
+  const r = ref ? await window.lab.studio.events(ref.pid, ref.runId) : null;
+  const log = $('#chat .c-log.act'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  runAct.ref = ref ?? false; runAct.events = r?.ok ? r.events : [];
+  if (log) { log.innerHTML = runActivityHtml(); if (stick) log.scrollTop = log.scrollHeight; }
+  if (ref?.live) runAct.timer = setTimeout(refreshRunActivity, 2000);
+}
+const RUN_ACT = { say: ['say', (e) => e.agent ?? 'agent'], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'waiting for you'], question: ['peer', () => 'waiting for you'], error: ['task', () => 'error'] };
+function runActivityHtml() {
+  const ref = runAct.ref;
+  if (ref === null) return '<div class="dim">reading the project run…</div>';
+  if (!ref) return '<div class="dim">No coordinator session is running, and no project has run a ticket yet. Start one from the Projects view: open a ticket and press ▶.</div>';
+  const head = `<div class="filters"><button class="on" data-chat="open-project" data-pid="${esc(ref.pid)}" data-key="${esc(ref.key)}" title="Open this ticket in the Projects view">${esc(ref.project)} · ${esc(ref.key)}</button><span class="faint">${ref.live ? 'running now' : `last run · ${esc(ref.state ?? '')}`}</span></div>`;
+  const events = runAct.events.filter((e) => RUN_ACT[e.kind] && (chat.showTools || e.kind !== 'tool' || e.tool === 'mcp__achilles__delegate_qa') && !(e.kind === 'task' && e.state === 'progress' && !chat.showTools));
+  if (!events.length) return `${head}<div class="dim">The run has not said anything yet.</div>`;
+  return head + events.slice(-300).map((e) => {
+    const [cls, who] = RUN_ACT[e.kind];
+    const text = e.kind === 'question' ? (e.questions ?? []).map((q) => q.question).join(' / ') : e.kind === 'permission' ? `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}` : e.text ?? '';
+    const h = `<span class="who">${esc(who(e))}</span><span class="faint">${esc(e.at ? ago(e.at) : '')}</span>`;
+    return e.kind === 'say' ? `<div class="ev ${cls}">${h}<div class="md">${window.DOMPurify.sanitize(window.marked.parse(text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] })}</div></div>` : `<div class="ev ${cls}">${h}<div class="tx">${lk(text)}</div></div>`;
+  }).join('');
+}
 function activityHtml() {
+  if (chat.co && !chat.co.coordinator) return runActivityHtml();
   const a = chat.activity;
   if (!a) return '<div class="dim">reading the transcript…</div>';
   const picks = `<div class="filters"><button class="${chat.agent ? '' : 'on'}" data-chat="agent" data-agent="">coordinator</button>${(a.experts ?? []).map((x) => `<button class="${chat.agent === x.agentId ? 'on' : ''}" data-chat="agent" data-agent="${esc(x.agentId)}" title="${esc(x.task ?? '')}">${esc(x.role ?? 'expert')} <span class="faint">${esc(x.ticket ?? '')}</span></button>`).join('')}<span class="grow"></span><button class="${chat.showTools ? 'on' : ''}" data-chat="tools">${chat.showTools ? 'hide' : 'show'} commands</button></div>`;
@@ -93,6 +131,7 @@ function activityHtml() {
 }
 async function refreshActivity() {
   if (!chat.open || chat.mode !== 'activity') return;
+  if (chat.co && !chat.co.coordinator) return refreshRunActivity();
   const log = $('#chat .c-log.act');
   const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const next = await window.lab.loopTranscript(chat.agent);

@@ -125,6 +125,12 @@ module.exports = (win, app) => {
       await js(`(() => { clearTimeout(runCon.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
       log('8d console follows the project run:', conTab);
       if (!/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab) || !/is testing SHOP-101/.test(conTab)) throw new Error(`the console does not follow the project run: ${conTab}`);
+      // 8h without a coordinator, the activity tab shows the project's run (not an empty "coordinator" chip)
+      const actTab = await js(`(async () => { chat.open = true; await refreshFlight(); await setMode('activity'); await new Promise((r) => setTimeout(r, 1200)); const el = document.querySelector('#chat .c-log.act'); const txt = el?.innerText ?? ''; const chip = [...el.querySelectorAll('[data-chat=agent]')].map((b) => b.textContent); return JSON.stringify({ head: el.querySelector('.filters')?.innerText.replace(/\\n/g, ' '), coordinatorChip: chip.length, delegated: /delegated/i.test(txt), waiting: /waiting for you/.test(txt) }); })()`);
+      await shot('8h-run-activity');
+      await js(`(() => { clearTimeout(runAct.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
+      log('8h activity follows the project run:', actTab);
+      if (!/SHOP · SHOP-101/.test(actTab) || !/"coordinatorChip":0/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the activity tab does not follow the project run: ${actTab}`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
