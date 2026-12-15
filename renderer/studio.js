@@ -419,7 +419,7 @@ function ticketPane() {
   const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
       <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}</div>
-      <div class="frow2">${canRun ? `<button class="btn ${t.state === 'queued' ? 'primary' : ''}" data-s="run">${t.runs?.length ? 'run again' : 'run now'}</button>` : ''}${active ? '<button class="btn" data-s="stop">stop the run</button>' : ''}<button class="btn" data-s="open-evidence">scenarios and evidence</button></div>
+      <div class="frow2">${canRun && ['interrupted', 'failed'].includes(t.state) && t.runs?.some((r) => r.sessionId) ? '<button class="btn primary" data-s="resume" title="Continue the interrupted run in its own session, where it stopped">resume</button>' : ''}${canRun ? `<button class="btn ${t.state === 'queued' ? 'primary' : ''}" data-s="run">${t.runs?.length ? 'run again' : 'run now'}</button>` : ''}${active ? '<button class="btn" data-s="stop">stop the run</button>' : ''}<button class="btn" data-s="open-evidence">scenarios and evidence</button></div>
       ${t.error ? `<div class="g ${t.state === 'posted' ? 'warn' : 'fail'} s-msg">${esc(t.error)}</div>` : ''}</div>
     ${(active?.requests ?? []).map(requestHtml).join('')}
     ${d && t.state === 'awaiting-approval' ? draftHtml(t, d) : ''}
@@ -560,6 +560,7 @@ document.addEventListener('click', async (e) => {
   if (!t) return;
   if (a === 'run') { const r = await act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') return act('stop', () => S().stop(pid));
+  if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }));
   if (a === 'choose' || a === 'answer-text') {
     const req = studio.status.active?.requests.find((x) => x.id === btn.dataset.id); if (!req) return;

@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('lab', {
     poll: (...a) => ipcRenderer.invoke('studio-poll', ...a),
     on: (...a) => ipcRenderer.invoke('studio-on', ...a),
     run: (...a) => ipcRenderer.invoke('studio-run', ...a),
+    resume: (...a) => ipcRenderer.invoke('studio-resume', ...a),
     stop: (...a) => ipcRenderer.invoke('studio-stop', ...a),
     send: (...a) => ipcRenderer.invoke('studio-send', ...a),
     answer: (...a) => ipcRenderer.invoke('studio-answer', ...a),

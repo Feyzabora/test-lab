@@ -236,6 +236,31 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('13 auto posting holds a flagged draft:', tk.draft.warnings.join(' | '));
     pipe6.close();
   }
+  // 13b a run interrupted by closing Test Lab resumes in its own Claude Code session and finishes with a draft
+  {
+    let resumed = null; const fake7 = createFakeEngine();
+    const spy7 = { start: (o) => { if (o.resume) resumed = o; return fake7.start(o); } };
+    const pA = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
+    pA.requeue(pid, 'SHOP-104'); await pA.poll(pid); assert((await pA.run(pid, 'SHOP-104')).ok);
+    await until(() => pA.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs.at(-1)?.sessionId, 4000);
+    const first = pA.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs.at(-1);
+    await pA.stop(pid); pA.close();
+    // Test Lab closed mid-run: the next start marks it interrupted
+    const fsState = JSON.parse(fs.readFileSync(fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json')), 'utf8'));
+    fsState.tickets['SHOP-104'].state = 'running';
+    fs.writeFileSync(fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json')), JSON.stringify(fsState));
+    const pB = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
+    assert.equal(pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state, 'interrupted');
+    const r7 = await pB.resume(pid, 'SHOP-104'); assert(r7.ok, JSON.stringify(r7));
+    assert.equal(resumed.resume, first.sessionId, 'resumed in the interrupted run\'s session'); assert(/do not start over/.test(resumed.prompt) && /delegate_qa/.test(resumed.prompt));
+    const answer7 = () => { const a = pB.status(pid).active; for (const q of a?.requests ?? []) pB.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state === 'awaiting-approval'; };
+    await until(answer7, 8000);
+    const runs7 = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs;
+    assert.equal(runs7.at(-1).resumedFrom, first.id);
+    assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
+    console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
+    pB.close();
+  }
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
   {
     const { launcher } = require('../src/winbin');

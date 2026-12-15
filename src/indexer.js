@@ -355,9 +355,20 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     items.push(currentItem);
   }
 
-  // runs no stage record names: ad hoc work, live if it moved in the last 20 minutes
+  // runs no stage record names: ad hoc work, live if it moved in the last 20 minutes. One row per ticket (or sub-task):
+  // a re-run, or a run started again after Test Lab was closed, replaces the earlier row instead of adding one, and
+  // an earlier run that never ended is not counted as in progress any more.
+  const adhocOf = (r) => r.subject ?? r.ticket;
+  const when = (r) => r.startedAt ?? r.activityAt ?? '';
+  const newestAdhoc = new Map(); const adhocCount = new Map();
   for (const r of runs.values()) {
     if (usedRuns.has(r.id) || !r.ticket) continue;
+    const k = adhocOf(r); adhocCount.set(k, (adhocCount.get(k) ?? 0) + 1);
+    const best = newestAdhoc.get(k); if (!best || when(r) > when(best)) newestAdhoc.set(k, r);
+  }
+  for (const r of runs.values()) {
+    if (usedRuns.has(r.id) || !r.ticket) continue;
+    if (newestAdhoc.get(adhocOf(r)) !== r) continue;
     // a live run on the subject the loop holds right now is that claim's work, however it was started
     if (currentItem && !r.ended && (r.subject === (current.subtask ?? current.ticket))) { if (currentItem.runId == null) { currentItem.runId = r.id; currentItem.activityAt = r.activityAt ?? currentItem.activityAt; } continue; }
     const text = `${r.task} ${r.workflow ?? ''}`;
@@ -367,6 +378,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
       id: `run:${r.id}`, status: live ? 'active' : 'done', lane, ticket: r.ticket, subtask: r.subject !== r.ticket ? r.subject : null,
       outcome: r.ended ? r.ended.toLowerCase() : (live ? null : 'unfinished'), runId: r.id, at: r.startedAt ?? r.activityAt, source: 'run',
       activityAt: r.activityAt,
+      earlierRuns: (adhocCount.get(adhocOf(r)) ?? 1) - 1,
     });
   }
 
