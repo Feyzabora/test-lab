@@ -72,7 +72,7 @@ function closeConsole() { if (term) { const t = term; term = null; try { t.pty.k
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
-  if (!co) return { ok: false, error: 'No coordinator session is running. Start the loop first.' };
+  if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await loop.listSessions(claudeBin)) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   let pty;
@@ -94,7 +94,33 @@ function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
   const h = loop.health({ model, coordinator: co.coordinator, events, running });
-  return { ...h, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null };
+  // A project's own runs (the Projects view) are a loop too: without a coordinator session, or when a run
+  // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
+  let p = null; try { p = productHealth(); } catch { /* the product is not set up yet */ }
+  const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
+  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null };
+}
+function productHealth() {
+  if (!product) return null;
+  const all = product.projects.all().projects ?? [];
+  let watching = null;
+  for (const proj of all) {
+    const st = product.pipeline.status(proj.id);
+    const ref = { pid: proj.id, project: proj.name };
+    if (st.active) {
+      const key = st.active.key;
+      const reqs = st.active.requests ?? [];
+      if (reqs.length) {
+        const questions = reqs.flatMap((r) => (r.kind === 'permission'
+          ? [{ question: `Allow ${r.tool ?? 'a tool'}: ${String(r.text ?? '').slice(0, 300)}`, options: ['allow', 'deny'] }]
+          : (r.questions ?? []).map((q) => ({ question: String(q.question ?? ''), options: (q.options ?? []).map((o) => String(o?.label ?? o)) }))));
+        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: answer it on the ticket in the Projects view.`, questions, product: { ...ref, key } };
+      }
+      return { status: 'working', label: `running ${key}`, reason: `${proj.name} is testing ${key}.`, product: { ...ref, key } };
+    }
+    if (st.on && !watching) watching = { status: 'idle', label: `watching ${proj.name}`, reason: `${proj.name} checks Jira for tickets to test.`, product: ref };
+  }
+  return watching;
 }
 async function watchHealth() {
   try { const list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
@@ -104,7 +130,7 @@ async function watchHealth() {
   if (h.status !== 'needs-you') { needSince = 0; needTold = false; } else if (!needSince) needSince = Date.now();
   const tellNeed = h.status === 'needs-you' && !needTold && Date.now() - needSince >= 55_000;
   if (tellNeed) needTold = true;
-  if ((tellNeed || (was && was !== 'down' && h.status === 'down')) && Notification.isSupported()) {
+  if (!h.product && (tellNeed || (was && was !== 'down' && h.status === 'down')) && Notification.isSupported()) {
     const n = new Notification({ title: h.status === 'down' ? 'The QA loop stopped' : 'The QA loop is waiting for you', body: (h.questions?.[0]?.question ?? h.reason ?? '').slice(0, 220) });
     n.on('click', () => { if (win) { win.show(); win.focus(); win.webContents.send('open-loop'); } });
     n.show();
