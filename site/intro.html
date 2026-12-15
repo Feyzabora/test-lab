@@ -40,6 +40,7 @@
     .brand { display: flex; align-items: center; gap: 10px; color: var(--bright); font: 700 14px var(--mono); letter-spacing: .16em; text-decoration: none; }
     .brand:hover { text-decoration: none; }
     .brand img { width: 22px; height: 22px; }
+    .brand .lab { color: var(--accent); }
     .grow { flex: 1; }
     .btn { display: inline-flex; align-items: center; gap: 9px; padding: 11px 20px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--bright); font: 600 14px var(--mono); text-decoration: none; transition: transform .15s, background .15s, box-shadow .15s; }
     .btn:hover { text-decoration: none; background: var(--raise); transform: translateY(-1px); }
@@ -91,9 +92,8 @@
 
 <nav aria-label="Main">
   <div class="wrap nav-in">
-    <a class="brand" href="./" aria-label="Test Lab home"><img src="favicon.svg" alt="" width="22" height="22">TEST LAB</a>
+    <a class="brand" href="./" aria-label="Test Lab home"><img src="favicon.svg" alt="" width="22" height="22"><span class="word">TEST<span class="lab">LAB</span></span></a>
     <span class="grow"></span>
-    <a class="btn small nav-hide" href="./">Home</a>
     <a class="btn small nav-hide" href="https://github.com/civitas-cerebrum/test-lab" rel="noopener">GitHub</a>
     <a class="btn small primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Download</a>
   </div>
