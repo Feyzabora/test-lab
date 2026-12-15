@@ -242,7 +242,7 @@ On a machine with no pipeline settings file, a six-step **Getting started** wiza
 ## Development
 
 ```bash
-npm install          # also renames the dev Electron bundle to "Test Lab" on macOS
+npm install          # on macOS also renames the dev Electron bundle to "Test Lab.app", so the Dock and menu bar say Test Lab
 npm start            # run the app
 npm test             # product tests (node tests/product.test.js)
 npm run test:window  # drives the real window against a stand-in Jira and the scripted engine
