@@ -27,15 +27,16 @@ LOGIN_PATH=$("${SHELL:-/bin/zsh}" -lic 'printf %s "$PATH"' 2>/dev/null | tail -1
 
 # Already open: bring the window back (macOS reopens a window when the app is activated).
 if [ "$OPEN" = 1 ]; then
-  for PID in $(pgrep -f '\.app/Contents/MacOS/(Test Lab|Electron)( |$)'); do
-    CMD=$(ps -o command= -p "$PID" 2>/dev/null) || continue
-    case "$CMD" in
-      */Test\ Lab.app/Contents/MacOS/*|*test-lab/node_modules/electron/dist/*) ;;
+  # matched on each process's executable (comm), not its command line: a shell or editor command that merely
+  # mentions the app's path is not a running Test Lab
+  while read -r PID EXE; do
+    case "$EXE" in
+      */Test\ Lab.app/Contents/MacOS/Test\ Lab|*test-lab/node_modules/electron/dist/*.app/Contents/MacOS/Electron) ;;
       *) continue ;;
     esac
-    BUNDLE=$(printf %s "$CMD" | sed -E 's#(\.app)/Contents/MacOS/.*#\1#')
+    BUNDLE=$(printf %s "$EXE" | sed -E 's#(\.app)/Contents/MacOS/[^/]*$#\1#')
     echo "already open ($PID): $BUNDLE"; open "$BUNDLE"; exit 0
-  done
+  done < <(ps -axo pid=,comm=)
 fi
 
 command -v npm >/dev/null 2>&1 || fail "Test Lab needs Node.js 20 or newer. Install it from https://nodejs.org, then open Test Lab again."
