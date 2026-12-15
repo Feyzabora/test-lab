@@ -102,7 +102,25 @@ async function refreshActivity() {
 }
 
 // The loop's own terminal. Everything typed here goes to the coordinator as you; nothing is sent on open or close.
-const con = { term: null, fit: null, attached: false, note: null };
+const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null };
+// Tell the session the terminal's size once the size has settled (a drag would otherwise send dozens), then nudge
+// it by a column and back: Claude Code repaints the whole screen on a size change, which clears anything drawn at
+// another width. Nothing is typed into the session.
+function sendSize({ repaint = false } = {}) {
+  clearTimeout(con.sizeTimer);
+  con.sizeTimer = setTimeout(() => {
+    if (!con.attached || !con.term) return;
+    const cols = con.term.cols; const rows = con.term.rows;
+    const same = con.sent && con.sent.cols === cols && con.sent.rows === rows;
+    if (same && !repaint) return;
+    con.sent = { cols, rows };
+    if (repaint || !same) {
+      window.lab.consoleResize({ cols: Math.max(40, cols - 1), rows });
+      setTimeout(() => { if (con.attached) window.lab.consoleResize({ cols, rows }); }, 120);
+    }
+  }, repaint ? 0 : 180);
+}
+function redrawConsole() { if (!con.term) return; try { con.fit.fit(); } catch { /* not laid out */ } con.term.clear(); sendSize({ repaint: true }); con.term.focus(); }
 function placeConsole() {
   const host = $('#chat-console');
   const slot = $('#chat .c-log.con');
@@ -115,9 +133,9 @@ function placeConsole() {
     con.term = new window.Terminal({ fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', fontSize: 12.5, cursorBlink: true, scrollback: 5000, allowProposedApi: false, theme: { background: '#0b0d10', foreground: '#cdd5de' } });
     con.fit = new window.FitAddon.FitAddon();
     con.term.loadAddon(con.fit);
-    con.term.open($('#chat-console .term'));
+    con.term.open($('#chat-console .term-in'));
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
-    con.term.onResize((size) => { if (con.attached) window.lab.consoleResize(size); });
+    con.term.onResize(() => sendSize());
     window.lab.onConsoleData((d) => con.term.write(d));
     window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
@@ -131,7 +149,7 @@ function consoleBar() {
   if (!bar) return;
   const up = !!chat.co?.coordinator && chat.health?.status !== 'down';
   bar.innerHTML = con.attached
-    ? `<span class="g run">●</span><span>attached to <b>${esc(chat.co?.coordinator?.name ?? 'the coordinator')}</b> · what you type here goes to the loop as you</span><span class="grow"></span><button class="btn" data-chat="detach">detach</button>`
+    ? `<span class="g run">●</span><span>attached to <b>${esc(chat.co?.coordinator?.name ?? 'the coordinator')}</b> · what you type here goes to the loop as you</span><span class="grow"></span><button class="btn" data-chat="redraw" title="Repaint the console at its current size, if it looks garbled">redraw</button><button class="btn" data-chat="detach">detach</button>`
     : `<span class="dim">${esc(con.note ?? (up ? 'This opens the coordinator session itself. Opening it sends nothing; whatever you type and enter is acted on by the loop.' : 'No coordinator session is running.'))}</span><span class="grow"></span><button class="btn primary" data-chat="attach" ${up ? '' : 'disabled'}>open the console</button>`;
 }
 async function attachConsole() {
@@ -140,7 +158,7 @@ async function attachConsole() {
   const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
   con.attached = !!r.ok; con.note = r.ok ? null : r.error;
   consoleBar();
-  if (r.ok) { window.lab.consoleResize({ cols: con.term.cols, rows: con.term.rows }); con.term.focus(); }
+  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); con.term.focus(); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
 
@@ -304,6 +322,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'tools') { chat.showTools = !chat.showTools; renderChat(); }
   else if (act === 'attach') attachConsole();
   else if (act === 'detach') detachConsole();
+  else if (act === 'redraw') redrawConsole();
   else if (act === 'control') { chat.act = b.dataset.action; chat.actError = null; chat.startInfo = null; renderChat(); if (chat.act === 'start') { chat.startInfo = await window.lab.loopStartInfo(); renderChat(); } }
   else if (act === 'control-no') { chat.act = null; renderChat(); }
   else if (act === 'control-yes') {
