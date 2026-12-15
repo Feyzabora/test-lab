@@ -10,6 +10,12 @@ name: 🚀 Publish
 on:
   release:
     types: [published]
+  # Rebuild and attach the macOS files for a release that already exists (npm is not published again).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.1.0'
+        required: true
 
 permissions:
   contents: write   # attach the macOS build to the release
@@ -17,6 +23,7 @@ permissions:
 
 jobs:
   npm:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - name: 🗂️  Checkout repository
@@ -48,10 +55,14 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   macos:
-    runs-on: macos-14   # Apple silicon
+    runs-on: macos-latest   # Apple silicon
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: 🗂️  Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - name: ⚙️  Set up Node.js
         uses: actions/setup-node@v4
@@ -62,13 +73,13 @@ jobs:
         run: npm ci
 
       - name: 🔖  Version from the release tag
-        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
 
       # Ad-hoc signed (no Apple Developer ID yet): macOS asks once at first launch instead of calling it damaged.
       - name: 🍎  Build the .dmg and .zip
         run: npx electron-builder --mac --arm64 --publish never
 
       - name: 📎  Attach to the release
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip --clobber
+        run: gh release upload "$TAG" dist/*.dmg dist/*.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
