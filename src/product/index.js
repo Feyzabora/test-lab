@@ -130,6 +130,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim().slice(0, 300));
     onProjectsChanged();
+    // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
+    if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
     return { ok: true, project: pub(r.project) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
@@ -138,6 +140,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
+    Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
     return { ok: true, project: { ...pub(r.project), pickupJql: triggerJql(r.project) } };
   }));
   ipcMain.handle('studio-project-remove', safe((id) => { const p = projects.get(String(id)); if (p) { pipeline.setOn(p.id, false); for (const a of p.accounts) vault.delete(`account:${p.id}:${a.env}`); for (const x of p.properties ?? []) vault.delete(`prop:${p.id}:${x.name}`); projects.remove(p.id); onProjectsChanged(); } return { ok: true }; }));

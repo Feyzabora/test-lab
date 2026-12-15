@@ -1,7 +1,7 @@
 {
   "name": "@civitas-cerebrum/test-lab",
   "productName": "Test Lab",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Autonomous agentic testing for QA teams: Jira in, tested tickets with evidence out. Powered by Claude and the Achilles method.",
   "homepage": "https://civitas-cerebrum.github.io/test-lab/",
   "repository": {
@@ -33,6 +33,7 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
     "dist:all": "electron-builder -mwl",
+    "dist:launcher": "node scripts/build-launcher.js",
     "prestart": "node scripts/dev-name.js",
     "postinstall": "node scripts/dev-name.js",
     "test": "node tests/product.test.js",
