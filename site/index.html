@@ -83,7 +83,14 @@
     .hero { padding: 150px 0 70px; position: relative; text-align: center; }
     .glow { position: absolute; left: 50%; top: 120px; width: 1100px; height: 700px; transform: translateX(-50%); pointer-events: none; z-index: -1;
       background: radial-gradient(ellipse 45% 50% at 50% 40%, rgba(224,138,91,.22), rgba(224,138,91,.07) 45%, transparent 70%), radial-gradient(ellipse 70% 60% at 50% 60%, rgba(86,200,216,.07), transparent 70%); filter: blur(40px); }
-    .badge { display: inline-flex; align-items: center; gap: 10px; border: 1px solid rgba(224,138,91,.45); background: rgba(224,138,91,.08); color: var(--accent-hi); border-radius: 999px; padding: 6px 16px; font: 500 12.5px/1.4 var(--mono); letter-spacing: .04em; }
+    /* the hero's light comes from the badge: a large, soft glow centred on it */
+    .badge-anchor { position: relative; display: inline-block; isolation: isolate; }
+    .badge-glow { position: absolute; top: 50%; left: 50%; width: 1300px; height: 900px; transform: translate(-50%, -50%); pointer-events: none; z-index: -1;
+      background:
+        radial-gradient(ellipse 42% 48% at center, rgba(224,138,91,.24) 0%, rgba(224,138,91,.18) 12%, rgba(224,138,91,.13) 24%, rgba(224,138,91,.09) 35%, rgba(224,138,91,.06) 46%, rgba(224,138,91,.038) 57%, rgba(224,138,91,.022) 68%, rgba(224,138,91,.011) 79%, rgba(224,138,91,.004) 90%, transparent 100%),
+        radial-gradient(ellipse 78% 75% at center, rgba(86,200,216,.06) 0%, rgba(86,200,216,.035) 28%, rgba(86,200,216,.016) 55%, rgba(86,200,216,.006) 78%, transparent 95%);
+      filter: blur(70px); }
+    .badge { display: inline-flex; position: relative; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); align-items: center; gap: 10px; border: 1px solid rgba(224,138,91,.45); background: rgba(224,138,91,.08); color: var(--accent-hi); border-radius: 999px; padding: 6px 16px; font: 500 12.5px/1.4 var(--mono); letter-spacing: .04em; }
     .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 2s infinite; }
     @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(224,138,91,.45); } 50% { box-shadow: 0 0 0 6px rgba(224,138,91,0); } }
     h1 { font: 700 clamp(38px, 6.2vw, 74px)/1.04 var(--mono); letter-spacing: -.035em; color: var(--bright); margin: 30px auto 22px; max-width: 15ch; }
@@ -105,7 +112,6 @@
     .win .bar span { margin-left: 10px; font: 11.5px var(--mono); color: var(--dim); letter-spacing: .08em; }
     .win img { width: 100%; cursor: zoom-in; }
     .hero-shot { margin: 64px auto 0; max-width: 1100px; position: relative; }
-    .hero-shot::after { content: ""; position: absolute; inset: auto 8% -40px; height: 80px; background: radial-gradient(ellipse at center, rgba(224,138,91,.25), transparent 70%); filter: blur(30px); z-index: -1; }
     .caption { font: 12.5px/1.5 var(--mono); color: var(--dim); margin-top: 12px; text-align: center; }
 
     /* section headers */
@@ -302,9 +308,8 @@
 <main id="main">
 <!-- HERO -->
 <header class="hero" id="top">
-  <div class="glow" aria-hidden="true"></div>
   <div class="wrap">
-    <span class="badge"><span class="dot" aria-hidden="true"></span>Autonomous, agentic QA · desktop app</span>
+    <div class="badge-anchor"><div class="badge-glow" aria-hidden="true"></div><span class="badge"><span class="dot" aria-hidden="true"></span>Autonomous, agentic QA · desktop app</span></div>
     <h1>Jira in. <span class="hl">Tested tickets</span> out.<span class="cur" aria-hidden="true"></span></h1>
     <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it.</p>
     <div class="cta">
