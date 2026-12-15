@@ -14,6 +14,7 @@ const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *
 
 // A second line behind NEVER: the patterns there miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an
 // alias in a subshell and the like. Anything that looks like publishing is refused here as well, before autonomy.
+const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself after the person approves them.';
 function publishes(command) {
   const c = String(command ?? '');
   // each simple command on its own: split on ; && || | newlines and command substitutions
@@ -70,7 +71,7 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'supervised', extraDirs = [], readDirs = [], onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], onEvent, onTurnEnd }) {
     const input = queue();
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
@@ -92,13 +93,19 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
         prompt: input,
         options: {
           cwd, model, maxBudgetUsd: budgetUsd, plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
-          settingSources: [], strictMcpConfig: true, permissionMode: 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
+          settingSources: [], strictMcpConfig: true,
+          // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
+          permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
           allowedTools: ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: NEVER,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend },
           env: runEnv({ claudePath, apiKey, env }),
           // on Windows an npm-installed Claude Code is a .cmd shim: hand the SDK the .exe or .js it wraps
           ...(claudePath ? (() => { const l = launcher(claudePath); return l.kind === 'direct' ? { pathToClaudeCodeExecutable: l.file } : l.kind === 'node' ? { pathToClaudeCodeExecutable: l.script } : {}; })() : {}),
           stderr: (d) => { lastErr = clip(`${lastErr}${d}`.slice(-600), 600); },
+          // the publishing check runs on every Bash call, whoever approves it: in auto mode the classifier may
+          // approve a call without canUseTool being asked
+          hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
+            ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] }] },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {
               const questions = (toolInput.questions ?? []).map((x) => ({ question: clip(x.question, 800), header: x.header ?? '', multi: !!x.multiSelect, options: (x.options ?? []).map((o) => ({ label: clip(o.label, 160), description: clip(o.description ?? '', 300) })) }));
@@ -106,7 +113,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
               if (!answers) return { behavior: 'deny', message: 'Nobody answered.' };
               return { behavior: 'allow', updatedInput: { ...toolInput, answers } };
             }
-            if (name === 'Bash' && publishes(toolInput.command)) return { behavior: 'deny', message: 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself after the person approves them.' };
+            if (name === 'Bash' && publishes(toolInput.command)) return { behavior: 'deny', message: PUBLISH_REFUSED };
             // the run's own output folder (the verdict) is Test Lab's, not the project's: writing there needs no question
             if (/^(Write|Edit)$/.test(name) && ownDirs.some((d) => path.resolve(String(toolInput.file_path ?? '')).startsWith(d + path.sep))) return { behavior: 'allow' };
             if (autonomy === 'autonomous') return { behavior: 'allow' };
@@ -179,7 +186,7 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       emit({ kind: 'tool', agent: null, tool: 'mcp__achilles__delegate_qa', text: `Verify ${key}`, id: 't1' });
       emit({ kind: 'task', state: 'started', task: 'a1', agent: 'orchestrator', text: `achilles ${key}` });
       await wait(150); emit({ kind: 'task', state: 'started', task: 'a2', agent: 'inspector', text: 'Reading the change and the running app' });
-      if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
+      if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
       const answers = await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
       if (stopped) return { ok: true };
       if (leak) emit({ kind: 'tool-result', id: 'leak', error: false, text: Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') });
