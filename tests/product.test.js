@@ -65,9 +65,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const back = projects.save(saved.project); assert(back.ok); Object.assign(saved, back);
   console.log('3c preview address: a missing one and a malformed one get different messages; a valid one is kept trimmed');
   assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
-  const notes = []; let started = null;
+  const notes = []; let started = null; let starts = 0;
   const fake = createFakeEngine();
-  const engine = { start: (o) => { started = o; return fake.start(o); } };
+  const engine = { start: (o) => { started = o; starts += 1; return fake.start(o); } };
   const pipe = createPipeline({ dir: `${dir}/state`, projects, vault, engine, jiraFor: () => client, onChange: () => {}, notify: (n) => notes.push(n.title) });
   assert((await pipe.poll(pid)).ok);
   let st = pipe.status(pid);
@@ -75,7 +75,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   console.log('3 poll queued:', st.tickets.map((t) => t.key).sort().join(', '), '| JQL:', triggerJql(saved.project));
 
   // 4 a run: permission, question, verdict, approval gate
-  assert((await pipe.run(pid, 'SHOP-101')).ok);
+  // two starts in the same moment (the queue's tick and a "run now" click) start one run, not two
+  const [twin1, twin2, twin3] = await Promise.all([pipe.run(pid, 'SHOP-101'), pipe.run(pid, 'SHOP-101'), pipe.run(pid, 'SHOP-102')]);
+  assert(twin1.ok && twin2.ok && twin2.already, 'a repeat start of the same ticket is not an error'); assert.equal(twin3.ok, false, "one at a time");
+  assert.equal(starts, 1, 'the ticket started once');
+  console.log('4a two starts at once: one run (repeat answered already running, another ticket refused)');
   assert.equal((await pipe.run(pid, 'SHOP-102')).ok, false, 'one at a time');
   assert.equal(started.env.BROWSERSTACK_ACCESS_KEY, 'bs-secret-fixture'); assert.equal(started.env.FLAGS_HOST, 'https://flags.example.test'); assert(!started.prompt.includes('bs-secret') && started.prompt.includes('BROWSERSTACK_ACCESS_KEY') && started.prompt.includes('real-device'), 'property names, not secret values, in the prompt'); console.log('   properties reach the run as environment variables; the prompt names them only');
   assert.equal(started.env.ADMIN_PASSWORD, 'hunter2-fixture'); assert(!started.prompt.includes('hunter2'), 'password must not be in the prompt'); assert(started.prompt.includes('ADMIN_PASSWORD')); assert(started.prompt.includes('As a shopper'));

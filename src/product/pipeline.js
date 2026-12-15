@@ -216,10 +216,19 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     setTimeout(() => tick(), 500);
   }
 
+  // One run per project. The slot is claimed before the first await: two calls in the same moment (the queue's
+  // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
+  // them no longer tracked or stoppable.
+  const starting = new Map(); // pid -> key being started
   async function run(pid, key) {
+    const busy = live.get(pid)?.key ?? starting.get(pid);
+    if (busy) return busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
+    starting.set(pid, key);
+    try { return await startRun(pid, key); } finally { starting.delete(pid); }
+  }
+  async function startRun(pid, key) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
-    if (live.has(pid)) return { ok: false, error: `${live.get(pid).key} is running; one ticket runs at a time` };
     const jira = jiraFor(project);
     let issue;
     try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
@@ -324,7 +333,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const st = load(p.id);
       if (!st.on) continue;
       if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { poll(p.id).then(() => tick()).catch(() => {}); continue; }
-      if (live.has(p.id)) continue;
+      if (live.has(p.id) || starting.has(p.id)) continue;
       const next = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)))[0];
       if (next) run(p.id, next.key).catch(() => {});
     }
