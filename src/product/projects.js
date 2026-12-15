@@ -8,6 +8,11 @@ const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : 
 const list = (v, max = 50) => (Array.isArray(v) ? v.slice(0, max) : []);
 const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
 const names = (v, n = 20) => list(v, n).map((x) => str(x, 80)).filter(Boolean);
+// A preview address is one web address; {number} and {branch} are filled in per pull request.
+const PREVIEW_URL = /^https?:\/\/\S+$/;
+const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (How you work → Before merge → Preview address)'
+  : PREVIEW_URL.test(url) ? null
+  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Anything the agent should know" on the Application step`);
 
 // What a stage is for. The run brief for each lives in pipeline.js.
 const PURPOSES = ['prepare', 'pre-merge', 'test', 'confirm', 'signoff', 'custom'];
@@ -37,7 +42,7 @@ function cleanPractices(x = {}) {
     testData: { mode: pick(t.mode, ['existing', 'create-cleanup', 'create-keep', 'seed'], 'create-cleanup'), prefix: str(t.prefix, 30), seed: str(t.seed, 300), notes: str(t.notes, 2000) },
     credentials: { source: pick(cr.source, ['keychain', 'repo-env', 'other'], 'keychain'), note: str(cr.note, 1000) },
     comments: { maxWords: Math.max(0, Math.min(2000, Number(c.maxWords) || 0)), mention: pick(c.mention, ['none', 'assignee'], 'none'), disclose: str(c.disclose, 200), style: str(c.style, 2000) },
-    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: /^https?:\/\/\S+$/.test(str(pm.previewUrl, 300)) ? str(pm.previewUrl, 300) : '', codeRepos: list(pm.codeRepos, 6).map((r) => str(r, 1000)).filter(Boolean), start: str(pm.start, 300) },
+    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: str(pm.previewUrl, 300), codeRepos: list(pm.codeRepos, 6).map((r) => str(r, 1000)).filter(Boolean), start: str(pm.start, 300) },
     github: { prComments: !!x.github?.prComments },
   };
 }
@@ -104,7 +109,7 @@ function problems(p) {
   }
   const d = p.practices.defects;
   if (d.mode !== 'comment' && !d.issueType) out.push('Choose the issue type defects are filed as');
-  if (p.practices.preMerge.where === 'preview' && !p.practices.preMerge.previewUrl) out.push('Give the address pattern of the preview environments');
+  if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
   if (!p.repo) out.push('Choose the folder with the application or its tests');
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
   return out;
@@ -172,4 +177,4 @@ function stageJql(p, st) {
   return `${extra.length ? `(${base}) AND ${extra.join(' AND ')}` : base} ORDER BY updated ASC`;
 }
 
-module.exports = { createProjects, clean, problems, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };
+module.exports = { createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };

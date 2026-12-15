@@ -281,7 +281,7 @@ function practicesStep() {
     <p class="dim">Only for a stage that tests the change before it merges: where that change can be reached.</p>
     ${radio('practices.preMerge.where', 'none', 'Nowhere before the merge')}
     ${radio('practices.preMerge.where', 'preview', 'A preview environment per pull request')}
-    ${pr.preMerge.where === 'preview' ? field('Preview address', `<input type="text" data-b="practices.preMerge.previewUrl" value="${esc(pr.preMerge.previewUrl)}" placeholder="https://pr-{number}.preview.example.com">`, '{number} becomes the pull request number, {branch} its branch.') : ''}
+    ${pr.preMerge.where === 'preview' ? field('Preview address', `<input type="text" data-b="practices.preMerge.previewUrl" value="${esc(pr.preMerge.previewUrl)}" placeholder="https://pr-{number}.preview.example.com">`, 'One web address, no spaces. {number} becomes the pull request number, {branch} its branch.') : ''}
     ${radio('practices.preMerge.where', 'local', 'This computer, from the code repositories')}
     ${pr.preMerge.where === 'local' ? `${field('Code repositories', `<textarea data-b="codeReposText" rows="2" placeholder="/path/to/frontend\n/path/to/backend">${esc(b.codeReposText)}</textarea>`, 'One folder per line. The agent checks the branch out in a worktree of its own and never changes your checkouts.')}
       ${field('Start command', `<input type="text" data-b="practices.preMerge.start" value="${esc(pr.preMerge.start)}" placeholder="docker compose up -d && npm run dev">`)}` : ''}
@@ -345,6 +345,9 @@ function canLeave() {
   if (step === 'practices') {
     if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type defects are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
+    const pm = b.practices.preMerge; const url = String(pm.previewUrl ?? '').trim();
+    if (pm.where === 'preview' && !url) return 'Give the preview address under Before merge, such as https://pr-{number}.preview.example.com.';
+    if (pm.where === 'preview' && !/^https?:\/\/\S+$/.test(url)) return 'The preview address must be one web address starting with http:// or https://, with no spaces. Put notes about other environments in "Anything the agent should know" on the Application step.';
     for (const st of allBuilderStages(b)) for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" moves tickets to "${to}", which you marked as never touched. Change one of the two.`;
   }
   return null;
