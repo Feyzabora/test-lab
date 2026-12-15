@@ -66,9 +66,9 @@ function msgHtml(m) {
   if (m.role === 'note') return `<div class="msg note ${m.bad ? 'bad' : ''}">${esc(m.text)}</div>`;
   if (m.role === 'sent') return `<div class="msg sent"><span class="faint">sent to the coordinator</span>${esc(m.text)}</div>`;
   const acts = [];
-  const body = (m.text || '').replace(/\[\[open:([a-z]+)(?::([A-Za-z0-9-]+))?\]\]/g, (_x, what, arg) => { acts.push([what, arg ?? '']); return ''; });
+  const body = (m.text || '').replace(/\[\[(?:open:([a-z]+)|(run))(?::([A-Za-z0-9-]+))?\]\]/g, (_x, what, run, arg) => { acts.push([what ?? run, arg ?? '']); return ''; });
   const html = body.trim() ? window.DOMPurify.sanitize(window.marked.parse(body), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] }) : '';
-  const label = ([what, arg]) => (what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : what === 'onboarding' ? 'open getting started' : `open ${arg}`);
+  const label = ([what, arg]) => (what === 'run' ? `test ${arg}` : what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : what === 'onboarding' ? 'open getting started' : `open ${arg}`);
   const think = m.streaming ? thinkHtml(!html) : '';
   return `<div class="msg bot">${html ? `<div class="md">${html}</div>` : ''}${think}${acts.map((a) => `<button class="btn" data-chat="act" data-what="${esc(a[0])}" data-arg="${esc(a[1])}">${esc(label(a))} →</button>`).join(' ')}${!m.streaming && m.text ? `<div class="msg-foot"><a data-chat="to-coordinator" data-i="${m.i}">use as a message to the coordinator</a></div>` : ''}</div>`;
 }
@@ -353,8 +353,26 @@ document.addEventListener('click', async (e) => {
     if (what === 'onboarding') openOnboarding();
     else if (what === 'settings') { await openSettings(); if (arg) document.querySelector(`#sheet [data-group="${CSS.escape(arg)}"]`)?.scrollIntoView({ block: 'start' }); }
     else if (what === 'ticket' && state.model.tickets[arg]) openTicket(arg);
+    else if (what === 'run') await runInProject(arg);
   }
 });
+
+// A "test KEY" button from the assistant: the project whose Jira key matches queues the ticket and, when nothing
+// else runs there, starts it; the Projects view opens on the ticket. The person's click is the only trigger.
+async function runInProject(key) {
+  const note = (text, bad = false) => { chat.msgs.push({ role: 'note', text, bad }); renderChat(); };
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return note(`${key} is not a ticket key.`, true);
+  const st = await window.lab.studio.state();
+  const p = (st?.projects ?? []).find((x) => x.jira?.projectKey === key.split('-')[0]);
+  if (!p) return note(`No project covers ${key.split('-')[0]}. Add one in the Projects view.`, true);
+  const q = await window.lab.studio.enqueue(p.id, key);
+  if (!q?.ok) return note(`${key} could not be queued: ${q?.error ?? 'unknown error'}`, true);
+  const s = await window.lab.studio.status(p.id);
+  if (s?.active?.key === key) note(`Testing ${key} in ${p.name}.`);
+  else if (s?.active) note(`${key} is queued in ${p.name}; ${s.active.key} is running, one ticket runs at a time.`);
+  else { const r = await window.lab.studio.run(p.id, key); note(r?.ok ? `Testing ${key} in ${p.name}.` : `${key} is queued in ${p.name} but did not start: ${r?.error ?? 'unknown error'}`, !r?.ok); }
+  if (typeof openProjectTicket === 'function') openProjectTicket(p.id, key);
+}
 
 // the terminal's own buttons sit outside #chat
 window.lab.onLoopHealth(async () => { await refreshHealth(); if (chat.open) renderChat(); });

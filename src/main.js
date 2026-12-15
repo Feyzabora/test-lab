@@ -100,6 +100,17 @@ function loopStatus() {
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
   return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null };
 }
+// The projects the assistant may offer a run in: names and keys, what runs and what waits. No settings, no secrets.
+function projectBrief() {
+  if (!product) return [];
+  try {
+    return (product.projects.all().projects ?? []).map((p) => {
+      const st = product.pipeline.status(p.id);
+      return { name: p.name, jiraKey: p.jira?.projectKey, watching: !!st.on, running: st.active?.key ?? null, waitingForYou: !!st.active?.requests?.length,
+        queued: st.tickets.filter((t) => t.state === 'queued').slice(0, 10).map((t) => t.key) };
+    });
+  } catch { return []; }
+}
 function productHealth() {
   if (!product) return null;
   const all = product.projects.all().projects ?? [];
@@ -150,6 +161,7 @@ function assistantState() {
     loop: pub.loop,
     upcoming: pub.items.filter((i) => i.status === 'upcoming' && i.lane !== 'unrouted').slice(0, 15).map(brief),
     recentlyDone: pub.items.filter((i) => i.status === 'done').slice(0, 12).map(brief),
+    projects: projectBrief(),
     setup: { needsOnboarding: set.needsOnboarding, checks: set.checks.map((c) => ({ what: c.label, ok: c.ok })), missing: set.groups.map((g) => ({ section: g.id, fields: g.fields.filter((f) => !f.set && !f.optional).map((f) => f.label) })).filter((g) => g.fields.length), jira: set.jira.state },
   };
 }
