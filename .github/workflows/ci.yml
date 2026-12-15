@@ -1,0 +1,56 @@
+name: CI
+
+# Product and window tests on macOS and Windows, plus two Windows-only checks: an npm-installed Claude Code (a .cmd
+# shim) is found and run, and the npm package installs and starts the way `npx @civitas-cerebrum/test-lab` does.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install
+        run: npm ci
+      - name: Product tests
+        run: npm test
+      - name: Window tests
+        run: npm run test:window
+
+      - name: Claude Code installed with npm is found (Windows .cmd shim)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          node -e "
+            require('./src/product/claude').claudeStatus().then((s) => {
+              console.log(JSON.stringify(s));
+              if (!s.installed || !s.version) { console.error('Claude Code was not found or did not run'); process.exit(1); }
+              const { launcher } = require('./src/winbin');
+              const l = launcher(s.path);
+              console.log('launcher:', l.kind, l.file, l.pre.join(' '));
+              if (l.kind === 'shell') { console.error('the shim was not resolved'); process.exit(1); }
+            });"
+
+      - name: npm package installs and starts (as npx does)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -e
+          ROOT="$PWD"; W="$RUNNER_TEMP/npx-check"; mkdir -p "$W/src" "$W/install"
+          git archive HEAD | tar -x -C "$W/src"
+          cd "$W/src" && node scripts/npm-package.js && npm pack --ignore-scripts --silent > ../tarball.txt
+          cd "$W/install" && npm init -y > /dev/null && npm install "$W/src/$(tail -1 ../tarball.txt)" --no-audit --no-fund
+          TEST_LAB_HARNESS="$ROOT/tests/smoke-harness.js" TEST_LAB_USERDATA="$W/ud" TEST_LAB_NPM_REGISTRY=http://127.0.0.1:9 ./node_modules/.bin/test-lab 2>&1 | tee ../out.txt || true
+          grep -q '^\[smoke\] ok' ../out.txt

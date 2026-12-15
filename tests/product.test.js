@@ -211,5 +211,28 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('13 auto posting holds a flagged draft:', tk.draft.warnings.join(' | '));
     pipe6.close();
   }
+  // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
+  {
+    const { launcher } = require('../src/winbin');
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-win-'));
+    const npmDir = path.join(W, 'npm'); fs.mkdirSync(path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin'), { recursive: true });
+    const exe = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'); fs.writeFileSync(exe, '');
+    const js = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'); fs.writeFileSync(js, '');
+    // cmd-shim's own wording, for a native binary and for a Node script
+    const exeShim = path.join(npmDir, 'claude.cmd'); fs.writeFileSync(exeShim, '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n');
+    const r1 = launcher(exeShim, { platform: 'win32' });
+    assert.equal(r1.kind, 'direct'); assert.equal(r1.file, exe); assert.deepEqual(r1.pre, []);
+    const jsShim = path.join(npmDir, 'claude2.cmd'); fs.writeFileSync(jsShim, '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+    const nodeDir = path.join(W, 'nodebin'); fs.mkdirSync(nodeDir); fs.writeFileSync(path.join(nodeDir, 'node.exe'), '');
+    const savedPath = process.env.PATH; process.env.PATH = [nodeDir, savedPath].join(path.delimiter);
+    const r2 = launcher(jsShim, { platform: 'win32' });
+    process.env.PATH = savedPath;
+    assert.equal(r2.kind, 'node'); assert.equal(r2.file, path.join(nodeDir, 'node.exe')); assert.deepEqual(r2.pre, [js]); assert.equal(r2.script, js);
+    const r3 = launcher(path.join(W, 'missing.cmd'), { platform: 'win32' });
+    assert.equal(r3.kind, 'shell');
+    const r4 = launcher('/usr/local/bin/claude', { platform: 'darwin' }); assert.deepEqual(r4, { file: '/usr/local/bin/claude', pre: [], kind: 'direct' });
+    const r5 = launcher('C:\\tools\\claude.exe', { platform: 'win32' }); assert.equal(r5.kind, 'direct');
+    console.log('14 Windows: npm .cmd shims resolve to the .exe or to node + script; elsewhere nothing changes');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

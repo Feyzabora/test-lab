@@ -2,6 +2,7 @@
 // loaded from the app itself. Nothing here depends on a Claude Code install, its settings or its sign-in: user and
 // project settings are not loaded, and the session gets only the plugin, the project folder and the key it is given.
 const path = require('node:path');
+const { launcher } = require('../winbin');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 let sdkModule = null;
@@ -95,7 +96,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           allowedTools: ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: NEVER,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend },
           env: runEnv({ claudePath, apiKey, env }),
-          ...(claudePath ? { pathToClaudeCodeExecutable: claudePath } : {}),
+          // on Windows an npm-installed Claude Code is a .cmd shim: hand the SDK the .exe or .js it wraps
+          ...(claudePath ? (() => { const l = launcher(claudePath); return l.kind === 'direct' ? { pathToClaudeCodeExecutable: l.file } : l.kind === 'node' ? { pathToClaudeCodeExecutable: l.script } : {}; })() : {}),
           stderr: (d) => { lastErr = clip(`${lastErr}${d}`.slice(-600), 600); },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {

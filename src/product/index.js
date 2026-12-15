@@ -40,7 +40,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const engine = demo ? createFakeEngine() : createEngine({ pluginPath: () => achilles.current().dir });
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site, email, token, baseUrl: jiraBase });
-  const jiraFor = (p) => { const token = vault.get(tokenName(p.jira.site, p.jira.email)); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
+  // A project's own token, or else the token the terminal QA pipeline already has on this computer for the same
+  // Jira e-mail (read from the pipeline's own settings file, never copied into the vault).
+  const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
+  const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
+  const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = ({ title, body }) => { try { if (Notification.isSupported()) new Notification({ title, body: String(body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
@@ -66,7 +70,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const authFor = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
-  const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
   ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
   ipcMain.handle('studio-achilles-auto', safe((on) => { require('node:fs').writeFileSync(path.join(data, 'achilles', 'settings.json'), JSON.stringify({ auto: !!on })); return { ok: true }; }));
@@ -86,21 +90,22 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-claude-key-remove', safe(() => { vault.delete('claude:api-key'); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site, email, token }) => {
     const name = tokenName(site, email);
-    const t = String(token ?? '').trim() || vault.get(name);
+    const typed = String(token ?? '').trim(); const fromPipeline = !typed && !vault.get(name) && !!pipelineToken(email);
+    const t = typed || tokenFor(site, email);
     if (!t) return { ok: false, error: 'Enter the API token.' };
     const client = jiraWith({ site, email: String(email ?? '').trim(), token: t });
     const me = await client.myself();
     const list = await client.projects();
     if (String(token ?? '').trim()) vault.set(name, t);
-    return { ok: true, me: { name: me.name }, projects: list };
+    return { ok: true, me: { name: me.name }, projects: list, fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
-    const token = vault.get(tokenName(site, email));
+    const token = tokenFor(site, email);
     if (!token) return { ok: false, error: 'Connect to Jira first.' };
     return { ok: true, ...(await discoverJira(jiraWith({ site, email, token }), String(projectKey))) };
   }));
   ipcMain.handle('studio-jql-test', safe(async ({ site, email, jql }) => {
-    const token = vault.get(tokenName(site, email));
+    const token = tokenFor(site, email);
     if (!token) return { ok: false, error: 'Connect to Jira first.' };
     if (!String(jql ?? '').trim()) return { ok: false, error: 'The query is empty.' };
     const found = await jiraWith({ site, email, token }).search(String(jql).slice(0, 2000), 50);

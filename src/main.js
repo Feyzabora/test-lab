@@ -6,6 +6,7 @@ const { setupProduct } = require('./product');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
+const { launcher } = require('./winbin');
 const { Readable } = require('node:stream');
 const { buildModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
 const settings = require('./settings');
@@ -48,7 +49,7 @@ let assistant = null;
 // A window started from the Finder or Start menu gets a short PATH, so the usual install places are checked too.
 function findBin(name, override) {
   if (!app.isPackaged && override) return override; // tests point this at a stand-in
-  const exts = process.platform === 'win32' ? ['.cmd', '.exe', ''] : [''];
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : ['']; // a native .exe before an npm shim
   const dirs = [...(process.env.PATH ?? '').split(path.delimiter), path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.npm-global', 'bin')];
   for (const d of dirs) for (const e of exts) { const p = path.join(d, name + e); try { if (d && fs.statSync(p).isFile()) return p; } catch { /* next */ } }
   return name;
@@ -75,7 +76,8 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await loop.listSessions(claudeBin)) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   let pty;
-  try { pty = loadPty().spawn(claudeBin, ['attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
+  const l = launcher(claudeBin);
+  try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: co.job };
   term = mine;

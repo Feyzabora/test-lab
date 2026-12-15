@@ -5,9 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { launcher } = require('../winbin');
 
 const run = (bin, args, ms = 10000) => new Promise((resolve) => {
-  execFile(bin, args, { timeout: ms, env: { ...process.env, NO_COLOR: '1' }, maxBuffer: 1024 * 1024 }, (err, out) => resolve({ ok: !err, out: String(out ?? '') }));
+  const l = launcher(bin);
+  execFile(l.file, [...l.pre, ...args], { timeout: ms, env: { ...process.env, NO_COLOR: '1' }, maxBuffer: 1024 * 1024 }, (err, out) => resolve({ ok: !err, out: String(out ?? '') }));
 });
 
 // An app started from the Finder gets a short PATH. Take the login shell's PATH once, so Claude Code, Node.js, npm

@@ -3,6 +3,7 @@
 // It is not the coordinator and cannot act on it: no tools, no MCP servers, no plugins, no project settings.
 // It never sees secrets (it has no file access) and is told not to ask for them.
 const { spawn } = require('node:child_process');
+const { launcher } = require('./winbin');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -39,7 +40,7 @@ function createAssistant({ dir, bin = 'claude', model = 'sonnet', budgetUsd = 0.
       let buf = '';
       let err = '';
       let result = null;
-      try { child = spawn(bin, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }); }
+      try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }); }
       catch (e) { child = null; return resolve({ ok: false, error: `Could not start Claude Code: ${e.message}` }); }
       const done = (r) => { if (child) { child = null; resolve(r); } };
       child.on('error', (e) => done({ ok: false, error: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine (the "claude" command was not found)' : String(e.message) }));
@@ -82,7 +83,7 @@ function run(bin, args, timeoutMs = 20000) {
   return new Promise((resolve) => {
     let out = '';
     let child;
-    try { child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message, missing: true }); }
+    try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message, missing: true }); }
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: String(e.message), missing: e.code === 'ENOENT' }); });
     child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
