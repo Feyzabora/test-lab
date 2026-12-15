@@ -160,6 +160,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-filter', P(async (pid, index) => { const p = projects.get(pid); const f = p.filters[Number(index)]; if (!f) return { ok: false, error: 'No such filter' }; return { ok: true, name: f.name, tickets: await jiraFor(p).search(f.jql, 50) }; }));
+  // Built-in tabs beside the saved filters: the project's open sprint, and a search by key, number or words.
+  ipcMain.handle('studio-find', P(async (pid, kind, text) => {
+    const p = projects.get(pid); const pk = p.jira.projectKey;
+    if (kind === 'sprint') return { ok: true, name: 'Sprint', tickets: await jiraFor(p).search(`project = "${pk}" AND sprint in openSprints() ORDER BY status ASC, updated DESC`, 100) };
+    const t = String(text ?? '').trim().slice(0, 100);
+    if (!t) return { ok: false, error: 'Type a ticket key, a number or some words.' };
+    const key = /^\d+$/.test(t) ? `${pk}-${t}` : /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(t) ? t.toUpperCase() : null;
+    const jql = key ? `key = "${key}"` : `project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`;
+    try { return { ok: true, name: `Search: ${t}`, tickets: await jiraFor(p).search(jql, 50) }; }
+    catch (err) { return key ? { ok: true, name: `Search: ${t}`, tickets: [] } : { ok: false, error: String(err?.message ?? err).slice(0, 300) }; }
+  }));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
 
