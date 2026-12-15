@@ -25,7 +25,9 @@ async function discoverJira(client, project) {
   const mid = statuses.filter((s) => s.category === 'indeterminate').map((s) => s.name);
   const done = statuses.filter((s) => s.category === 'done').map((s) => s.name);
   const trigger = first(mid, [/ready for (test|qa)/i, /^(in )?(test|testing|qa)\b/i, /\b(test|qa)\b/i, /review/i]) ?? first(all, [/\b(test|qa)\b/i]);
-  const pass = first(all.filter((s) => s !== trigger), [/^tested$/i, /\btested\b/i, /ready for (release|deploy|prod)/i, /accept/i, /verified/i]) ?? done[0] ?? null;
+  // where a pass goes: a status named for it. With no such name, propose none: falling back to the first done
+  // status ("Done") would propose closing tickets and drop that status from the never-touch list below.
+  const pass = first(all.filter((s) => s !== trigger), [/^tested$/i, /\btested\b/i, /ready (for|to) (release|deploy|prod)/i, /accept/i, /verified/i, /\bapproval\b/i]);
   // a status a failed ticket goes back to: named like it, and actually used lately (or named for rework outright)
   const used = (name) => (statuses.find((s) => s.name === name)?.count ?? 0) > 0;
   const reworkSubtask = types.find((t) => t.subtask && /rework|defect|bug/i.test(t.type))?.type ?? null;

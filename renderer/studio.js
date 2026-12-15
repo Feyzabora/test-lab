@@ -189,11 +189,30 @@ function builderStep() {
       <li>Test each one in <b>${esc(b.repo || '—')}</b>${env.length ? ` against ${env.map((e) => esc(e.name)).join(', ')}` : ''}, one at a time, ${b.agent.autonomy === 'autonomous' ? 'without asking before commands' : 'asking before commands that change things'}, up to $${esc(b.agent.budgetUsd)} a ticket.</li>
       ${b.properties.filter((x) => x.name).length ? `<li>Give every run ${b.properties.filter((x) => x.name).length} integration propert${b.properties.filter((x) => x.name).length === 1 ? 'y' : 'ies'}: ${b.properties.filter((x) => x.name).map((x) => `<code>${esc(x.name)}</code>${x.secret ? ' (secret)' : ''}`).join(', ')}.</li>` : ''}
       <li>${b.wf.posting === 'auto' ? 'Post what a run drafts without asking (a draft the checks flag still waits for you)' : 'Hold everything a run wants to send until you approve it'}.</li>
-      ${allBuilderStages(b).map((st) => `<li><b>${esc(st.name || 'unnamed stage')}</b> <span class="faint">${esc(PURPOSE_LABEL[st.purpose] ?? '')}</span>: ${st.here ? '' : '<span class="dim">runs on a teammate\'s computer, not here.</span> '}picks up ${st.statuses.length ? st.statuses.map((x) => `<b>${esc(x)}</b>`).join(' or ') : 'your query'}; may send ${writesOf(b, st)}.</li>`).join('')}
+      ${allBuilderStages(b).map((st) => `<li><b>${esc(st.name || 'unnamed stage')}</b> <span class="faint">${esc(PURPOSE_LABEL[st.purpose] ?? '')}</span>: ${st.here ? '' : '<span class="dim">runs on a teammate\'s computer, not here.</span> '}picks up ${(st.id === 'main' ? b.customJql && b.wf.jql.trim() : st.jql) || !st.statuses.length ? 'with your own query' : st.statuses.map((x) => `<b>${esc(x)}</b>`).join(' or ')}; may send ${writesOf(b, st)}.</li>`).join('')}
       ${b.practices.moves.never.length ? `<li>Never pick up, comment on or move tickets in ${b.practices.moves.never.map((x) => `<b>${esc(x)}</b>`).join(', ')}${b.practices.moves.skipLabel ? `, or with the label <b>${esc(b.practices.moves.skipLabel)}</b>` : ''}.</li>` : ''}
       <li>Test data: ${esc({ existing: 'use what exists, create and delete nothing', 'create-cleanup': 'create what a test needs and clean it up', 'create-keep': 'create what a test needs and leave it', seed: `seed it with ${b.practices.testData.seed || 'the seed command'}` }[b.practices.testData.mode])}.</li></ul></div>
+    ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
+}
+
+// What on the Review step deserves a second look: settings that send without approval, close tickets,
+// or can never pick anything up. Each is a sentence the person can act on; none blocks saving.
+function reviewWarnings(b) {
+  const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
+  const stages = allBuilderStages(b);
+  if (b.wf.posting === 'auto') out.push('Automatic posting is on: comments, defects and status moves go to Jira as soon as a run ends, without your approval. Choose "I approve every comment before it is posted" on the Workflow step unless that is what you want.');
+  for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
+  const owner = new Map();
+  for (const st of stages) {
+    const byQuery = st.id === 'main' ? b.customJql && b.wf.jql.trim() : !!st.jql;
+    if (byQuery) continue;
+    for (const s of st.statuses) { if (owner.has(s)) out.push(`"${s}" is picked up by both "${owner.get(s)}" and "${st.name || 'a stage'}". A ticket goes to the first stage that matches, so "${st.name || 'that stage'}" never gets tickets in "${s}".`); else owner.set(s, st.name || 'a stage'); }
+    const early = st.purpose === 'pre-merge' ? st.statuses.filter((s) => cat.get(s) === 'new') : [];
+    if (early.length) out.push(`"${st.name}" tests the change before it merges but picks up ${early.map((s) => `"${s}"`).join(', ')}, which Jira counts as not started: there is no change to test yet, so those runs end blocked.`);
+  }
+  return out;
 }
 
 function allBuilderStages(b) {
@@ -341,11 +360,12 @@ function canLeave() {
   if (step === 'claude' && !d.demo && !d.canRun) return d.engine?.mode === 'api-key' ? 'Check and save a Claude API key, or choose Claude Code.' : 'Claude Code needs to be installed and signed in (see above), or choose an API key.';
   if (step === 'jira' && (!b.jira.me || !b.projectKey)) return b.jira.me ? 'Choose the project to test.' : 'Connect to Jira to continue.';
   if (step === 'workflow' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester, or write your own pickup query.';
+  if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
   if (step === 'project' && !b.repo) return 'Choose the project folder.';
   if (step === 'practices') {
     if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type defects are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
-    for (const st of allBuilderStages(b)) for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" moves tickets to "${to}", which you marked as never touched. Change one of the two.`;
+    for (const st of allBuilderStages(b)) for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`;
   }
   return null;
 }
