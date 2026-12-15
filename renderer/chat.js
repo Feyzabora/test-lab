@@ -47,6 +47,7 @@ function flightHtml(full = true) {
   const c = co.coordinator;
   const line = c
     ? `<span class="g ${c.state === 'working' ? 'run' : c.state === 'blocked' ? 'warn' : 'idle'}">●</span><b>${esc(c.name ?? 'coordinator')}</b> <span class="dim">${esc(c.state ?? '')}${c.detail ? ` · ${esc(c.detail)}` : ''}${c.needs ? ` · needs: ${esc(c.needs)}` : ''}</span>`
+    : chat.health?.product?.key ? `<span class="g ${chat.health.status === 'needs-you' ? 'warn' : 'run'}">●</span><b>${esc(chat.health.product.project)}</b> <span class="dim">is testing ${esc(chat.health.product.key)} (a project run; no coordinator session)${chat.health.status === 'needs-you' ? ' · waiting for you' : ''}</span>`
     : '<span class="g idle">○</span><span class="dim">No coordinator session is running on this machine.</span>';
   return `<div class="co-line">${line}</div>${co.tickets.length ? co.tickets.map(full ? flightCard : flightLine).join('') : '<div class="dim" style="padding:6px 0">No ticket is in flight.</div>'}`;
 }
@@ -218,6 +219,7 @@ function renderChat() {
   const actBox = chat.act ? actionBox() : '';
   let body;
   if (chat.mode === 'activity') body = `<div class="c-log act">${activityHtml()}</div>`;
+  else if (chat.mode === 'console' && !up && chat.health?.product?.key) body = runConsoleHtml();
   else if (chat.mode === 'console') body = '<div class="c-log con"></div>';
   else {
     body = `<div class="c-log">${chat.msgs.length ? chat.msgs.map(msgHtml).join('') : `<div class="c-empty"><p class="dim">Ask about the loop, or get help setting up. The assistant answers from what Test Lab reads on this machine; it cannot change anything. To tell the loop something it must act on, use the console.</p>${HINTS.map((x) => `<button class="btn" data-chat="hint">${esc(x)}</button>`).join('')}</div>`}</div>
@@ -271,9 +273,49 @@ document.addEventListener('dblclick', (e) => {
 });
 
 async function refreshFlight() { if (!chat.open) return; chat.co = await window.lab.coordination(); const el = $('#chat .c-flight'); if (el) el.innerHTML = flightBlock(); }
-async function openChat(mode) { chat.open = true; if (mode) chat.mode = mode; renderChat(); await Promise.all([refreshFlight(), refreshHealth()]); renderChat(); if (chat.mode === 'activity') { chat.activity = null; await refreshActivity(); renderChat(); } $('#chat-in')?.focus(); }
+async function openChat(mode) { chat.open = true; if (mode) chat.mode = mode; renderChat(); await Promise.all([refreshFlight(), refreshHealth()]); renderChat(); if (chat.mode === 'activity') { chat.activity = null; await refreshActivity(); renderChat(); } $('#chat-in')?.focus();  if (chat.mode === 'console') refreshRunConsole(); }
 function closeChat() { chat.open = false; chat.act = null; renderChat(); }
-async function setMode(mode) { chat.mode = mode; chat.act = null; renderChat(); if (mode === 'activity') { await refreshActivity(); renderChat(); } }
+async function setMode(mode) { chat.mode = mode; chat.act = null; renderChat(); if (mode === 'activity') { await refreshActivity(); renderChat(); } if (mode === 'console') refreshRunConsole(); }
+
+// The console for a project's own run (the Projects view), when no coordinator session exists: the run's live log,
+// and a box whose text goes to that run's agent as the person (the same as the ticket's "Tell the agent" box).
+const runCon = { pid: null, runId: null, events: [], draft: '', note: null, timer: null };
+const RUN_LINE = {
+  you: (e) => ['you', e.system ? 'Test Lab gave the run its brief.' : e.text],
+  say: (e) => [e.agent ?? 'agent', e.text],
+  tool: (e) => [`${e.agent ?? 'agent'} $`, e.text],
+  task: (e) => [`${e.agent ?? 'expert'} ${e.state ?? ''}`.trim(), e.text],
+  permission: (e) => ['waiting for you', `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}? Answer on the ticket.`],
+  question: (e) => ['waiting for you', `${(e.questions ?? []).map((q) => q.question).join(' / ')} Answer on the ticket.`],
+  status: (e) => ['status', e.text], error: (e) => ['error', e.text], turn: (e) => ['turn', e.ok ? 'ended' : 'failed'],
+};
+function runConsoleHtml() {
+  const p = chat.health.product;
+  const lines = runCon.events.slice(-400).map((e) => { const f = RUN_LINE[e.kind]; if (!f) return ''; const [who, text] = f(e); return text ? `<div class="rl k-${esc(e.kind)}"><span class="who">${esc(who)}</span> ${esc(String(text).slice(0, 2000))}</div>` : ''; }).join('');
+  return `<div class="c-log run-con" id="run-con-log">${lines || '<div class="dim">reading the run…</div>'}</div>
+    <div class="c-input"><div class="dim">${esc(runCon.note ?? `${p.project} · ${p.key}. What you send goes to this run's agent as you, between its steps.`)}</div>
+      <textarea id="run-con-in" rows="2" placeholder="Tell the agent something…  (Enter to send)" spellcheck="false">${esc(runCon.draft)}</textarea>
+      <div class="c-btns"><button class="btn primary" data-chat="run-send">send to the run</button><button class="btn" data-chat="open-project" data-pid="${esc(p.pid)}" data-key="${esc(p.key)}">open ${esc(p.key)}</button></div></div>`;
+}
+async function refreshRunConsole() {
+  clearTimeout(runCon.timer);
+  const p = chat.health?.product;
+  if (!chat.open || chat.mode !== 'console' || !p?.key) return;
+  const st = await window.lab.studio.status(p.pid);
+  const runId = st?.active?.runId ?? null;
+  if (runId) {
+    const r = await window.lab.studio.events(p.pid, runId);
+    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60; runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
+  }
+  runCon.timer = setTimeout(refreshRunConsole, 2000);
+}
+async function sendToRun() {
+  const box = document.querySelector('#run-con-in'); const text = (box?.value ?? '').trim();
+  const p = chat.health?.product; if (!text || !p) return;
+  const r = await window.lab.studio.send(p.pid, text);
+  runCon.draft = r?.ok ? '' : text; runCon.note = r?.ok ? 'Sent. The agent reads it between its steps.' : `Not sent: ${r?.error ?? 'the run has ended'}`;
+  renderChat(); refreshRunConsole();
+}
 
 async function ask(text) {
   const body = (text ?? chat.draft).trim();
@@ -322,6 +364,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'agent') { chat.agent = b.dataset.agent || null; chat.activity = null; renderChat(); await refreshActivity(); renderChat(); }
   else if (act === 'tools') { chat.showTools = !chat.showTools; renderChat(); }
   else if (act === 'attach') attachConsole();
+  else if (act === 'run-send') sendToRun();
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();
   else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(b.dataset.pid, b.dataset.key || null); }
@@ -355,6 +398,8 @@ document.addEventListener('click', async (e) => {
     else if (what === 'ticket' && state.model.tickets[arg]) openTicket(arg);
   }
 });
+
+document.addEventListener('keydown', (e) => { if (e.target?.id === 'run-con-in' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendToRun(); } });
 
 // the terminal's own buttons sit outside #chat
 window.lab.onLoopHealth(async () => { await refreshHealth(); if (chat.open) renderChat(); });
