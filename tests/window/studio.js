@@ -75,6 +75,10 @@ module.exports = (win, app) => {
       const banner = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; renderChat(); const b = document.querySelector('[data-chat="open-project"]'); const t = document.querySelector('.c-banner')?.innerText.replace(/\\n/g, ' ').slice(0, 160); studio.sel = null; b?.click(); await new Promise((r) => setTimeout(r, 600)); chat.open = false; renderChat(); return JSON.stringify({ t, button: b?.innerText, sel: studio.sel }); })()`);
       log('8c loop panel banner:', banner);
       if (!/open SHOP-101/.test(banner) || !/"sel":"SHOP-101"/.test(banner)) throw new Error(`the loop panel banner does not lead to the ticket: ${banner}`);
+      // 8d the assistant's "test KEY" button queues the ticket in the project that covers its key (one runs at a time)
+      const runBtn = await js(`(async () => { chat.open = true; chat.mode = 'assistant'; chat.msgs.push({ role: 'bot', text: 'Use the button. [[run:SHOP-102]]' }); renderChat(); const b = [...document.querySelectorAll('[data-chat="act"]')].find((x) => x.dataset.what === 'run'); const label = b?.innerText; b?.click(); await new Promise((r) => setTimeout(r, 1500)); const note = chat.msgs.filter((m) => m.role === 'note').pop()?.text; const sel = studio.sel; chat.msgs = []; chat.open = false; renderChat(); studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); return JSON.stringify({ label, note, sel }); })()`);
+      log('8d assistant run button:', runBtn);
+      if (!/"label":"test SHOP-102/.test(runBtn) || !/queued in .*SHOP-101 is running/.test(runBtn) || !/"sel":"SHOP-102"/.test(runBtn)) throw new Error(`the assistant's run button did not queue the ticket: ${runBtn}`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
