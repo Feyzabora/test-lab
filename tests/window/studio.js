@@ -67,6 +67,10 @@ module.exports = (win, app) => {
       log('7 board after creation:', await js(`JSON.stringify({ bar: document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 110), tickets: [...document.querySelectorAll('.s-ticket')].map(b => b.querySelector('b').textContent) })`));
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
       await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
+      // 8g run controls: a running ticket shows pause (grey) and stop (red), and no play
+      const ctl = await js(`JSON.stringify([...document.querySelectorAll('.s-thead .runctl button')].map(b => b.className.replace('btn ', '') + ':' + getComputedStyle(b).backgroundColor))`);
+      log('8g run controls:', ctl);
+      if (!/"pause:[^"]+","stop:rgb\(242, 104, 95\)"/.test(ctl) || /play|replay/.test(ctl) || await js(`[...document.querySelectorAll('.runctl button')].some(b => b.innerText.replace(/[❚■▶↻\\s]/g, '') || !b.getAttribute('aria-label'))`)) throw new Error(`a running ticket should show pause and a red stop only: ${ctl}`);
       log('8 run asks permission:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 130)`)); await shot('8-permission');
       // 8b the QA LOOP panel reports the project's run waiting for the person, not "loop not running"
       const lh = await js(`window.lab.loopStatus().then((h) => JSON.stringify({ status: h.status, key: h.product?.key, q: h.questions?.[0]?.question }))`);

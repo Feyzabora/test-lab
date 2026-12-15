@@ -123,7 +123,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   pipe.setOn(pid, true);
   await until(() => pipe.status(pid).active?.key === 'SHOP-102');
   await pipe.stop(pid);
-  t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'failed'));
+  t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'stopped'));
   console.log('7 loop on: picked SHOP-102 by itself; stop ->', t.state, '|', t.error);
   pipe.setOn(pid, false); pipe.close();
 
@@ -246,9 +246,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const first = pA.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs.at(-1);
     await pA.stop(pid); pA.close();
     // Test Lab closed mid-run: the next start marks it interrupted
-    const fsState = JSON.parse(fs.readFileSync(fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json')), 'utf8'));
+    const stateFile = fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json') && JSON.parse(fs.readFileSync(f, 'utf8')).tickets?.['SHOP-104']);
+    const fsState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     fsState.tickets['SHOP-104'].state = 'running';
-    fs.writeFileSync(fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json')), JSON.stringify(fsState));
+    fs.writeFileSync(stateFile, JSON.stringify(fsState));
     const pB = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
     assert.equal(pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state, 'interrupted');
     const r7 = await pB.resume(pid, 'SHOP-104'); assert(r7.ok, JSON.stringify(r7));
@@ -260,6 +261,29 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
     console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
     pB.close();
+  }
+  // 13c pause keeps the run resumable (play continues its session); stop ends it for good (only a fresh replay)
+  {
+    let resumed = null; const fake8 = createFakeEngine();
+    const spy8 = { start: (o) => { resumed = o.resume ? o : null; return fake8.start(o); } };
+    const pC = createPipeline({ dir: `${dir}/state8`, projects, vault, engine: spy8, jiraFor: () => client, onChange: () => {} });
+    const tk8 = () => pC.status(pid).tickets.find((t) => t.key === 'SHOP-104');
+    pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); assert((await pC.run(pid, 'SHOP-104')).ok);
+    await until(() => tk8().runs.at(-1)?.sessionId, 4000);
+    const session = tk8().runs.at(-1).sessionId;
+    assert((await pC.pause(pid)).ok);
+    await until(() => tk8().state === 'paused', 4000);
+    assert(/Paused by you/.test(tk8().error)); assert.equal(pC.status(pid).active, null);
+    assert((await pC.resume(pid, 'SHOP-104')).ok); assert.equal(resumed?.resume, session, 'play continues the paused session');
+    assert(/paused you/.test(resumed.prompt));
+    await until(() => tk8().state === 'running' || tk8().state === 'needs-you', 4000);
+    assert((await pC.stop(pid)).ok);
+    await until(() => tk8().state === 'stopped', 4000);
+    assert(/Stopped by you/.test(tk8().error));
+    assert.equal((await pC.pause(pid)).ok, false, 'nothing to pause');
+    assert((await pC.run(pid, 'SHOP-104')).ok); assert.equal(resumed, null, 'replay starts a fresh session');
+    await pC.stop(pid); pC.close();
+    console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
   }
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
   {

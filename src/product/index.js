@@ -151,6 +151,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-on', P((pid, on) => { if (on && !canRun()) return { ok: false, error: whyNot() }; return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key)); }));
   ipcMain.handle('studio-stop', P((pid) => pipeline.stop(pid)));
+  ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-send', P((pid, text) => pipeline.send(pid, text)));
   ipcMain.handle('studio-answer', P((pid, id, payload) => pipeline.answer(pid, String(id), payload)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
