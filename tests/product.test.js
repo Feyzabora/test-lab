@@ -23,6 +23,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal((await client.myself()).name, 'Tess Tester');
   await assert.rejects(() => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'wrong', baseUrl: jira.url }).myself(), /refused the sign-in/);
   assert.throws(() => createJiraClient({ site: 'not a site', email: 'a', token: 'b' }), /Jira site/);
+  const listed = await client.projects();
+  assert.equal(listed.length, 150, 'every page of projects'); assert(listed.some((x) => x.key === 'SHOP'), 'a project past the first 100 is listed');
+  console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included');
   const d = await discoverJira(client, 'SHOP');
   assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
   assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');

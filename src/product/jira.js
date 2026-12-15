@@ -91,7 +91,17 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
   return {
     base,
     myself: async () => { const m = await call('GET', '/rest/api/3/myself'); return { accountId: m.accountId, name: m.displayName, email: m.emailAddress ?? null }; },
-    projects: async () => ((await call('GET', `/rest/api/3/project/search?${q({ maxResults: 100, orderBy: 'name' })}`))?.values ?? []).map((p) => ({ key: p.key, name: p.name })),
+    // Jira pages project search at 100; a site with more projects needs every page, or the picker stops partway.
+    projects: async () => {
+      const all = [];
+      for (let startAt = 0, page = 0; page < 50; page += 1) {
+        const r = await call('GET', `/rest/api/3/project/search?${q({ startAt, maxResults: 100, orderBy: 'name' })}`);
+        const v = r?.values ?? []; all.push(...v);
+        if (r?.isLast !== false || !v.length) break;
+        startAt += v.length;
+      }
+      return all.map((p) => ({ key: p.key, name: p.name }));
+    },
     statuses: async (project) => (await call('GET', `/rest/api/3/project/${encodeURIComponent(project)}/statuses`) ?? []).map((t) => ({ type: t.name, subtask: !!t.subtask, statuses: (t.statuses ?? []).map((s) => ({ name: s.name, category: s.statusCategory?.key ?? null })) })),
     team: async (project) => (await call('GET', `/rest/api/3/user/assignable/search?${q({ project, maxResults: 200 })}`) ?? []).filter((u) => u.active !== false && u.accountType !== 'app').map((u) => ({ accountId: u.accountId, name: u.displayName })),
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.

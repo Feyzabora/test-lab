@@ -19,7 +19,13 @@ module.exports = function startJira() {
       if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
       if (req.headers.authorization !== `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}`) return send(401, {});
       if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
-      if (p === '/rest/api/3/project/search') return send(200, { values: [{ key: 'SHOP', name: 'Web shop' }, { key: 'OPS', name: 'Operations' }] });
+      if (p === '/rest/api/3/project/search') {
+        // a big site: 150 projects, served in Jira's pages of at most 100; SHOP sorts last by name
+        const all = [{ key: 'OPS', name: 'Operations' }, ...Array.from({ length: 148 }, (_, i) => ({ key: `P${i}`, name: `Project ${String(i).padStart(3, '0')}` })), { key: 'SHOP', name: 'Web shop' }];
+        const at = Number(u.searchParams.get('startAt') ?? 0); const max = Math.min(Number(u.searchParams.get('maxResults') ?? 50), 100);
+        const values = all.slice(at, at + max);
+        return send(200, { startAt: at, maxResults: max, total: all.length, isLast: at + values.length >= all.length, values });
+      }
       if (p === '/rest/api/3/project/SHOP/statuses') return send(200, [{ name: 'Story', subtask: false, statuses }, { name: 'Bug', subtask: false, statuses }, { name: 'Epic', subtask: false, statuses: statuses.slice(0, 2) }, { name: 'Sub-task', subtask: true, statuses }, { name: 'Rework', subtask: true, statuses: statuses.filter((x) => ['To Do', 'In Progress', 'Done'].includes(x.name)) }]);
       if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
       if (p === '/rest/api/3/field') return send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }]);

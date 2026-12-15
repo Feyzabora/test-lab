@@ -152,7 +152,7 @@ function builderStep() {
       ${field('Check Jira every', `${select('wf.pollMinutes', [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']])}`)}
       <h3>Team <span class="faint">${b.team.length} people who can be assigned</span></h3>
       <p class="dim">Roles are a reading of who holds tickets in which status. They tell the agent who to address; correct what is wrong.</p>
-      <div class="s-team">${b.team.slice(0, 40).map((u, i) => `<div><span>${esc(u.name)}</span>${select(`team.${i}.role`, [['tester', 'tester'], ['developer', 'developer'], ['other', 'other']])}</div>`).join('')}</div>`;
+      <div class="s-team">${b.team.map((u, i) => [u, i]).sort((x, y) => (x[0].role === 'other') - (y[0].role === 'other')).map(([u, i]) => `<div><span>${esc(u.name)}</span>${select(`team.${i}.role`, [['tester', 'tester'], ['developer', 'developer'], ['other', 'other']])}</div>`).join('')}</div>`;
   }
   if (step === 'project') {
     const R = b.repoInfo;
