@@ -414,14 +414,21 @@ function eventHtml(e) {
 // Run controls, media-player style. While the ticket's run is going: pause (grey; the run keeps its session) and
 // stop (red; the run ends for good). Otherwise: play (green) continues a paused, interrupted or failed run in its own
 // session, or starts the first run; replay (yellow) starts a fresh run once the ticket has run before.
+// Media-player icons, drawn in currentColor so each button's colour is its own.
+const RUN_ICON = {
+  play: '<path d="M8 5.5v13a1 1 0 0 0 1.52.85l10.4-6.5a1 1 0 0 0 0-1.7L9.52 4.65A1 1 0 0 0 8 5.5z"/>',
+  pause: '<rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  replay: '<path d="M12 5a7 7 0 1 1-6.62 4.72" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4.2 4.6v5.6h5.6z"/>',
+};
 function playHtml(t, active, canRun) {
-  const btn = (cls, act, ico, label) => `<button class="btn ${cls}" data-s="${act}" title="${label}" aria-label="${label}"><span class="ico">${ico}</span></button>`;
-  if (active) return `<span class="runctl">${btn('pause', 'pause', '❚❚', 'Pause: the run keeps its session, so play continues where it stopped')}${btn('stop', 'stop', '■', 'Stop the run for good')}</span>`;
+  const btn = (cls, act, label) => `<button class="runbtn ${cls}" data-s="${act}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${RUN_ICON[cls]}</svg></button>`;
+  if (active) return `<span class="runctl">${btn('pause', 'pause', 'Pause: the run keeps its session, so play continues where it stopped')}${btn('stop', 'stop', 'Stop the run for good')}</span>`;
   if (!canRun) return '';
   const resumable = ['paused', 'interrupted', 'failed'].includes(t.state) && t.runs?.some((r) => r.sessionId);
-  const play = resumable ? btn('play', 'resume', '▶', 'Continue the last run in its own session, where it stopped')
-    : !t.runs?.length ? btn('play', 'run', '▶', 'Run this ticket now') : '';
-  const replay = t.runs?.length ? btn('replay', 'run', '↻', 'Replay: start a fresh run, ignoring the earlier one') : '';
+  const play = resumable ? btn('play', 'resume', 'Continue the last run in its own session, where it stopped')
+    : !t.runs?.length ? btn('play', 'run', 'Run this ticket now') : '';
+  const replay = t.runs?.length ? btn('replay', 'run', 'Replay: start a fresh run, ignoring the earlier one') : '';
   return `<span class="runctl">${play}${replay}</span>`;
 }
 function ticketPane() {

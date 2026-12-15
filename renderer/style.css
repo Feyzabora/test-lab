@@ -249,17 +249,17 @@ pre.err { margin: 4px 0 8px; padding: 8px 10px; border: 1px solid color-mix(in s
 .checks > div { padding: 2px 0; overflow-wrap: anywhere; }
 .btn.primary { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 600; padding: 2px 12px; }
 .btn.primary:hover { color: var(--bg); filter: brightness(1.1); }
-.runctl { display: inline-flex; gap: 6px; }
-.btn.play, .btn.pause, .btn.stop, .btn.replay { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 26px; padding: 0; border-radius: 6px; }
-.btn.play { color: #fff; background: var(--green); border-color: var(--green); }
-.btn.play:hover { color: #fff; filter: brightness(1.1); }
-.btn.pause { color: var(--text); background: color-mix(in srgb, var(--dim) 28%, transparent); border-color: var(--dim); }
-.btn.pause:hover { color: var(--text); background: color-mix(in srgb, var(--dim) 40%, transparent); }
-.btn.stop { color: #fff; background: var(--red); border-color: var(--red); }
-.btn.stop:hover { color: #fff; filter: brightness(1.1); }
-.btn.replay { color: #1a1406; background: var(--yellow); border-color: var(--yellow); }
-.btn.replay:hover { color: #1a1406; filter: brightness(1.1); }
-.btn .ico { font-size: 13px; line-height: 1; }
+.runctl { display: inline-flex; align-items: center; gap: 2px; margin-left: -6px; }
+.runbtn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; transition: background .12s, transform .08s; }
+.runbtn svg { width: 22px; height: 22px; fill: currentColor; }
+.runbtn:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.runbtn:active { transform: scale(.92); }
+.runbtn:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.runbtn.play { color: var(--green); }
+.runbtn.pause { color: var(--dim); }
+.runbtn.pause:hover { color: var(--text); }
+.runbtn.stop { color: var(--red); }
+.runbtn.replay { color: var(--yellow); }
 .btn[disabled] { opacity: .5; cursor: default; }
 pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; white-space: pre-wrap; margin: 0 0 6px; user-select: text; }
 .g.fail { color: var(--red); }
