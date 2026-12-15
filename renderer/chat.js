@@ -210,7 +210,8 @@ function renderChat() {
   const tab = (id, label) => `<button class="${chat.mode === id ? 'on' : ''}" data-chat="mode" data-mode="${id}">${label}</button>`;
   const up = !!chat.co?.coordinator && chat.health?.status !== 'down';
   const banner = !h ? '' : h.status === 'needs-you'
-    ? `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="frow2"><button class="btn primary" data-chat="mode" data-mode="console">answer in the console →</button></div></div>`
+    ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
+    : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="frow2"><button class="btn primary" data-chat="mode" data-mode="console">answer in the console →</button></div></div>`
     : h.status === 'down'
       ? `<div class="c-banner down"><b>The loop is not running.</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
       : h.status === 'stale' ? `<div class="c-banner stale"><b>The loop may be stuck: ${esc(h.label)}.</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn" data-chat="mode" data-mode="activity">see what it last did</button><button class="btn" data-chat="mode" data-mode="console">open the console</button></div></div>` : '';
@@ -227,7 +228,7 @@ function renderChat() {
   el.classList.toggle('wide', chat.wide || chat.mode === 'console');
   applyPanelWidth(el);
   el.innerHTML = `<div class="c-head"><b>QA LOOP</b><span class="seg">${tab('assistant', 'assistant')}${tab('activity', 'activity')}${tab('console', 'console')}</span><span class="grow"></span>
-      ${up ? '<button class="btn" data-chat="control" data-action="restart" title="Restart the coordinator session">restart</button><button class="btn" data-chat="control" data-action="stop" title="Stop the coordinator session">stop</button>' : `<button class="btn" data-chat="control" data-action="start">${chat.health?.stopped ? 'continue the loop…' : 'start the loop…'}</button>`}
+      ${!up && chat.health?.product ? `<button class="btn" data-chat="open-project" data-pid="${esc(chat.health.product.pid)}" data-key="${esc(chat.health.product.key ?? '')}" title="This loop is a project's runs: open them in the Projects view">open ${esc(chat.health.product.key ?? chat.health.product.project)}</button>` : up ? '<button class="btn" data-chat="control" data-action="restart" title="Restart the coordinator session">restart</button><button class="btn" data-chat="control" data-action="stop" title="Stop the coordinator session">stop</button>' : `<button class="btn" data-chat="control" data-action="start">${chat.health?.stopped ? 'continue the loop…' : 'start the loop…'}</button>`}
       ${chat.mode === 'assistant' ? '<button class="btn" data-chat="reset" title="Forget this conversation">new chat</button>' : ''}<button class="x" data-chat="close">esc ✕</button></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     <div class="c-flight ${flightExpanded() ? '' : 'compact'}" ${sizeStyle('flight')}>${flightBlock()}</div><div class="c-split" data-resize="flight" title="Drag to resize · double-click to reset"></div>${banner ? banner.replace(/^<div class="c-banner/, `<div ${sizeStyle('banner')} class="c-banner`) + '<div class="c-split" data-resize="banner" title="Drag to resize · double-click to reset"></div>' : ''}${actBox}${body}`;
@@ -323,6 +324,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'attach') attachConsole();
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();
+  else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(b.dataset.pid, b.dataset.key || null); }
   else if (act === 'control') { chat.act = b.dataset.action; chat.actError = null; chat.startInfo = null; renderChat(); if (chat.act === 'start') { chat.startInfo = await window.lab.loopStartInfo(); renderChat(); } }
   else if (act === 'control-no') { chat.act = null; renderChat(); }
   else if (act === 'control-yes') {

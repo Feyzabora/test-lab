@@ -59,6 +59,12 @@ async function loadStatus() {
   if (run !== studio.eventsRun) { studio.eventsRun = run; studio.events = run ? (await S().events(studio.pid, run)).events ?? [] : []; }
 }
 async function openStudio() { studio.open = true; renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder) studio.builder = newBuilder(); renderStudio(); }
+// From the QA LOOP panel: straight to a project's ticket, where its run is followed and answered.
+async function openProjectTicket(pid, key) {
+  studio.open = true; renderStudio(); await loadStudio();
+  if (studio.data?.projects.some((x) => x.id === pid)) { studio.pid = pid; studio.builder = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); }
+  renderStudio();
+}
 // From Settings: straight to a project's pickup query and saved filters.
 async function openQueries(pid) {
   studio.open = true; renderStudio(); await loadStudio();
