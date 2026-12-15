@@ -176,6 +176,8 @@ function actionBox() {
 // in-progress row when it names none (the loop works one ticket at a time, so that is almost always one row).
 function waitingRows(h) {
   if (h?.status !== 'needs-you') return [];
+  // a project run waiting in the Projects view is not one of the loop's rows: it gets no badge here
+  if (h.product) return [];
   const active = (state.model?.items ?? []).filter((i) => i.status === 'active');
   const said = JSON.stringify([h.reason, h.detail, h.text, h.questions]);
   const named = active.filter((i) => [i.ticket, i.subtask].some((k) => k && new RegExp(`\\b${k}\\b`).test(said)));
