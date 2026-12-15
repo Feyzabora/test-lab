@@ -169,8 +169,16 @@ table.t th { color: var(--faint); font-weight: 400; font-size: 11px; letter-spac
 .fgroup .inner { padding: 0 10px 8px; }
 .filters { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .filters button { padding: 2px 9px; border: 1px solid var(--line); border-radius: 12px; color: var(--dim); }
-#s-find { margin-left: auto; min-width: 220px; flex: 0 1 300px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--text); font: inherit; }
-#s-find.on, #s-find:focus { border-color: var(--accent); outline: none; }
+/* The ticket search sits at the end of the tab row: full width when the list is wide enough, otherwise a small
+   magnifier pill; clicked (focused), it opens over the tabs and closes again when it loses focus. */
+.s-list { container-type: inline-size; }
+.s-list .filters { position: relative; }
+#s-find { margin-left: auto; flex: 0 0 34px; width: 34px; min-width: 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--text); font: inherit; cursor: pointer; text-overflow: clip; }
+#s-find::-webkit-search-cancel-button { display: none; }
+@container (min-width: 620px) { #s-find { flex: 0 1 300px; width: auto; min-width: 200px; cursor: text; } #s-find::-webkit-search-cancel-button { display: revert; } }
+#s-find.open { position: absolute; left: 16px; right: 16px; top: 6px; width: auto; z-index: 3; background: var(--bg); cursor: text; }
+#s-find.open::-webkit-search-cancel-button { display: revert; }
+#s-find.on, #s-find.open, #s-find:focus { border-color: var(--accent); outline: none; }
 .filters button.on { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
 /* bugs */

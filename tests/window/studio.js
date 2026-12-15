@@ -82,6 +82,12 @@ module.exports = (win, app) => {
       await until(`studio.filter === 'search' && studio.filterResult && studio.filterResult.ok`);
       const found = await js(`JSON.stringify(studio.filterResult.tickets.map((t) => t.key))`);
       await shot('8d-search');
+      // the search box collapses to a pill in a narrow list and opens over the tabs when clicked
+      const fit = await js(`(async () => { const l = document.querySelector('.s-list'); l.style.width = '420px'; l.style.flex = '0 0 420px'; const i = document.querySelector('#s-find'); i.blur(); i.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const small = Math.round(i.getBoundingClientRect().width); i.focus(); i.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const open = Math.round(i.getBoundingClientRect().width); return JSON.stringify({ small, open }); })()`);
+      await shot('8d-search-narrow-open');
+      await js(`(() => { const f = document.querySelector('#s-find'); f.blur(); f.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); const l = document.querySelector('.s-list'); l.style.width = ''; l.style.flex = ''; })()`);
+      log('8d narrow search box (collapsed, opened):', fit);
+      if (!(JSON.parse(fit).small <= 40 && JSON.parse(fit).open >= 360)) throw new Error(`the search box does not collapse and open: ${fit}`);
       await click('[data-s=filter][data-i=""]'); await wait(200);
       log('8d sprint tab:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
