@@ -564,7 +564,7 @@ function renderDetail() {
     return;
   }
   el.innerHTML = `<div class="d-head">
-      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span>
+      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${runCtlHtml()}</span>
         ${tk.jiraStatus ? `<span class="chip info">${esc(tk.jiraStatus)}</span>` : ''}
         ${tk.signedOff ? '<span class="chip ok">signed off</span>' : ''}
         ${tk.filed.total ? `<span class="chip ${tk.filed.notFixed ? 'fail' : tk.filed.fixed === tk.filed.total ? 'ok' : 'warn'}">${tk.filed.total} filed · ${tk.filed.fixed} fixed</span>` : ''}
@@ -578,11 +578,45 @@ function renderDetail() {
   hydrateSteps();
 }
 
+// Run controls in the board's ticket pane: the same play / pause / stop / replay as the Projects view, for the
+// project that owns this ticket (a board item comes from .achilles/runs, not from a project). Looked up
+// asynchronously and cached, so renderDetail stays synchronous; no owning project, no controls.
+async function refreshRunCtl(key = state.ticket) {
+  if (!key) { state.runCtl = null; return; }
+  let found = null;
+  const st = await window.lab.studio.state();
+  for (const p of st?.projects ?? []) {
+    const s = await window.lab.studio.status(p.id);
+    const t = s?.tickets?.find((x) => x.key === key);
+    if (!t) continue;
+    const active = s.active?.key === key ? s.active : null;
+    found = { key, pid: p.id, t, active, canRun: !s.active && !['running', 'needs-you', 'posting'].includes(t.state) };
+    if (active) break;
+  }
+  if (state.ticket !== key) return;
+  state.runCtl = found;
+  const el = $('#d-runctl'); if (el) el.innerHTML = runCtlHtml();
+}
+function runCtlHtml() {
+  const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
+  return playHtml(c.t, c.active, c.canRun, (act) => `data-act="runctl" data-do="${act}" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}"`)
+    + (state.runCtlNote ? `<span class="g fail" style="margin-left:8px">${esc(state.runCtlNote)}</span>` : '');
+}
+async function runCtl(el) {
+  const { do: what, pid, key } = el.dataset;
+  const S = window.lab.studio;
+  const r = what === 'pause' ? await S.pause(pid) : what === 'stop' ? await S.stop(pid) : what === 'resume' ? await S.resume(pid, key) : await S.run(pid, key);
+  state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
+  await refreshRunCtl(key);
+}
+window.lab.studio.onChanged(() => { if (state.ticket) refreshRunCtl(); });
+
 async function openTicket(key, hit = null) {
   if (state.ticket !== key) { state.detail = null; state.tab = 'overview'; state.kind = 'all'; }
   state.scope = null;
   state.ticket = key; state.hit = hit;
   renderMain(); renderDetail();
+  refreshRunCtl(key);
   await loadDetail(true);
 }
 async function loadDetail(force = false) {
@@ -650,6 +684,7 @@ document.addEventListener('click', (e) => {
   if ((el = t.closest('a[data-ext], button[data-ext]')) && at('.jira') && at('.jira') !== el) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
   if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal); return; }
   if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath); return; }
+  if ((el = at('[data-act="runctl"]'))) { runCtl(el); return; }
   if ((el = at('[data-view-path]'))) { e.preventDefault(); viewPath(el.dataset.viewPath); return; }
   if ((el = at('.md a, .v-body a'))) { e.preventDefault(); const href = el.getAttribute('href') ?? ''; if (/^https?:\/\//.test(href)) window.lab.openExternal(href); return; }
   if ((el = at('[data-list]'))) { e.preventDefault(); const list = state.lists[el.dataset.list]; if (list) openViewer(list, Number(el.dataset.i)); return; }

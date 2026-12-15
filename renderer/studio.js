@@ -421,8 +421,9 @@ const RUN_ICON = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   replay: '<path d="M12 5a7 7 0 1 1-6.62 4.72" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4.2 4.6v5.6h5.6z"/>',
 };
-function playHtml(t, active, canRun) {
-  const btn = (cls, act, label) => `<button class="runbtn ${cls}" data-s="${act}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${RUN_ICON[cls]}</svg></button>`;
+// `attrs(act)` gives a button its action attributes: the Projects view's data-s by default; the board passes its own.
+function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
+  const btn = (cls, act, label) => `<button class="runbtn ${cls}" ${attrs(act)} title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${RUN_ICON[cls]}</svg></button>`;
   if (active) return `<span class="runctl">${btn('pause', 'pause', 'Pause: the run keeps its session, so play continues where it stopped')}${btn('stop', 'stop', 'Stop the run for good')}</span>`;
   if (!canRun) return '';
   const resumable = ['paused', 'interrupted', 'failed'].includes(t.state) && t.runs?.some((r) => r.sessionId);
