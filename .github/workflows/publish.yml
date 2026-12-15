@@ -5,7 +5,8 @@ name: 🚀 Publish
 #   npm    publishes @civitas-cerebrum/test-lab, so `npx @civitas-cerebrum/test-lab` starts the app. Needs the
 #          NPM_TOKEN secret (an npm automation token for the @civitas-cerebrum scope; the organization has one).
 #   macos  builds the drag-to-Applications .dmg (and a .zip) for Apple silicon and attaches them to the release,
-#          which is where the website's Download button points.
+#          which is where the website's Download button points, plus Test-Lab-Launcher-<version>.dmg: a small
+#          app that installs and opens the latest published Test Lab every time it starts.
 
 on:
   release:
@@ -78,6 +79,11 @@ jobs:
       # Ad-hoc signed (no Apple Developer ID yet): macOS asks once at first launch instead of calling it damaged.
       - name: 🍎  Build the .dmg and .zip
         run: npx electron-builder --mac --arm64 --publish never
+
+      # A small app that always opens the latest published Test Lab (launcher/launch.sh); its .dmg sits in dist/
+      # next to the full app's and is attached with it.
+      - name: 🚀  Build the launcher .dmg
+        run: npm run dist:launcher
 
       - name: 📎  Attach to the release
         run: gh release upload "$TAG" dist/*.dmg dist/*.zip --clobber

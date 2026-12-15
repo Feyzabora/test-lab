@@ -4,7 +4,7 @@
 
 **Jira in. Tested tickets with evidence out. You approve what is posted.**
 
-![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-e08a5b)
+![Version 0.1.2](https://img.shields.io/badge/version-0.1.2-e08a5b)
 ![macOS: drag to Applications](https://img.shields.io/badge/macOS-drag%20to%20Applications-4d5661)
 ![npx @civitas-cerebrum/test-lab](https://img.shields.io/badge/npx-%40civitas--cerebrum%2Ftest--lab-cb3837)
 ![Windows and Linux: npx or build from source](https://img.shields.io/badge/Windows%20%7C%20Linux-npx%20or%20source-4d5661)
