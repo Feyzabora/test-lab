@@ -93,6 +93,44 @@ module.exports = (win, app) => {
       const runBtn = await js(`(async () => { chat.open = true; chat.mode = 'assistant'; chat.msgs.push({ role: 'bot', text: 'Use the button. [[run:SHOP-102]]' }); renderChat(); const b = [...document.querySelectorAll('[data-chat="act"]')].find((x) => x.dataset.what === 'run'); const label = b?.innerText; b?.click(); await new Promise((r) => setTimeout(r, 1500)); const note = chat.msgs.filter((m) => m.role === 'note').pop()?.text; const sel = studio.sel; chat.msgs = []; chat.open = false; renderChat(); studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); return JSON.stringify({ label, note, sel }); })()`);
       log('8d assistant run button:', runBtn);
       if (!/"label":"test SHOP-102/.test(runBtn) || !/queued in .*SHOP-101 is running/.test(runBtn) || !/"sel":"SHOP-102"/.test(runBtn)) throw new Error(`the assistant's run button did not queue the ticket: ${runBtn}`);
+      // 8d the sprint tab and the search box list tickets with + queue / run now
+      await click('[data-s=filter][data-i=sprint]'); await until(`studio.filterResult && studio.filterResult.ok`);
+      const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group')?.innerText, rows: document.querySelectorAll('.s-list [data-s="run-key"], .s-list .s-ticket').length })`);
+      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '102'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await until(`studio.filter === 'search' && studio.filterResult && studio.filterResult.ok`);
+      const found = await js(`JSON.stringify(studio.filterResult.tickets.map((t) => t.key))`);
+      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '9453'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await until(`studio.filterResult && studio.filterResult.ok && /9453/.test(studio.filterResult.name)`);
+      const missing = await js(`document.querySelector('.s-list').innerText.replace(/\\n/g, ' ').slice(0, 160)`);
+      log('8d search for a missing number:', missing);
+      if (!/SHOP-9453 does not exist/.test(missing)) throw new Error(`a missing ticket is not explained: ${missing}`);
+      await shot('8d-search');
+      // the search box collapses to a pill in a narrow list and opens over the tabs when clicked
+      const fit = await js(`(async () => { const l = document.querySelector('.s-list'); l.style.width = '420px'; l.style.flex = '0 0 420px'; const i = document.querySelector('#s-find'); i.blur(); i.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const small = Math.round(i.getBoundingClientRect().width); i.focus(); i.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const open = Math.round(i.getBoundingClientRect().width); return JSON.stringify({ small, open }); })()`);
+      await shot('8d-search-narrow-open');
+      await js(`(() => { const f = document.querySelector('#s-find'); f.value = '3357'; f.blur(); f.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); })()`); await wait(150); await shot('8d-search-narrow-closed');
+      const hidden = await js(`getComputedStyle(document.querySelector('#s-find')).color`);
+      await js(`(() => { const f = document.querySelector('#s-find'); f.value = ''; const l = document.querySelector('.s-list'); l.style.width = ''; l.style.flex = ''; })()`);
+      log('8d collapsed search text color:', hidden);
+      if (!/rgba\(0, 0, 0, 0\)|transparent/.test(hidden)) throw new Error(`the collapsed search box shows its text over the icon: ${hidden}`);
+      await js(`(() => { const f = document.querySelector('#s-find'); f.blur(); f.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); const l = document.querySelector('.s-list'); l.style.width = ''; l.style.flex = ''; })()`);
+      log('8d narrow search box (collapsed, opened):', fit);
+      if (!(JSON.parse(fit).small <= 40 && JSON.parse(fit).open >= 360)) throw new Error(`the search box does not collapse and open: ${fit}`);
+      await click('[data-s=filter][data-i=""]'); await wait(200);
+      log('8d sprint tab:', sprint, '| search "102":', found);
+      if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
+      // 8d without a coordinator, the console tab follows the project's run: its live log, and text sent to its agent
+      const conTab = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; await refreshFlight(); await setMode('console'); await new Promise((r) => setTimeout(r, 1200)); const log = document.querySelector('#run-con-log')?.innerText ?? ''; const flight = document.querySelector('.co-line')?.innerText ?? ''; document.querySelector('#run-con-in').value = 'Use the staging environment.'; await sendToRun(); await new Promise((r) => setTimeout(r, 300)); const note = runCon.note; return JSON.stringify({ handed: /Handing SHOP-101/.test(log), waiting: /waiting for you/.test(log), flight: flight.slice(0, 90), note }); })()`);
+      await shot('8d-run-console');
+      await js(`(() => { clearTimeout(runCon.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
+      log('8d console follows the project run:', conTab);
+      if (!/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab) || !/is testing SHOP-101/.test(conTab)) throw new Error(`the console does not follow the project run: ${conTab}`);
+      // 8h without a coordinator, the activity tab shows the project's run (not an empty "coordinator" chip)
+      const actTab = await js(`(async () => { chat.open = true; await refreshFlight(); await setMode('activity'); await new Promise((r) => setTimeout(r, 1200)); const el = document.querySelector('#chat .c-log.act'); const txt = el?.innerText ?? ''; const chip = [...el.querySelectorAll('[data-chat=agent]')].map((b) => b.textContent); return JSON.stringify({ head: el.querySelector('.filters')?.innerText.replace(/\\n/g, ' '), coordinatorChip: chip.length, delegated: /delegated/i.test(txt), waiting: /waiting for you/.test(txt) }); })()`);
+      await shot('8h-run-activity');
+      await js(`(() => { clearTimeout(runAct.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
+      log('8h activity follows the project run:', actTab);
+      if (!/SHOP · SHOP-101/.test(actTab) || !/"coordinatorChip":0/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the activity tab does not follow the project run: ${actTab}`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);

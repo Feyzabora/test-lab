@@ -59,6 +59,12 @@ async function loadStatus() {
   if (run !== studio.eventsRun) { studio.eventsRun = run; studio.events = run ? (await S().events(studio.pid, run)).events ?? [] : []; }
 }
 async function openStudio() { studio.open = true; renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder) studio.builder = newBuilder(); renderStudio(); }
+async function findTickets(text) {
+  const pid = studio.pid; if (!pid) return;
+  studio.findText = String(text ?? ''); studio.filter = 'search'; studio.filterResult = null; renderStudio();
+  studio.filterResult = await S().find(pid, 'search', studio.findText); renderStudio();
+  document.querySelector('#s-find')?.focus();
+}
 // From the QA LOOP panel: straight to a project's ticket, where its run is followed and answered.
 async function openProjectTicket(pid, key) {
   studio.open = true; renderStudio(); await loadStudio();
@@ -472,7 +478,7 @@ function filterList() {
   if (!r) return '<div class="dim" style="padding:12px">asking Jira…</div>';
   if (!r.ok) return `<div class="g fail" style="padding:12px;width:auto">${esc(r.error)}</div>`;
   const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t]));
-  return `<div class="s-group">${esc(r.name.toUpperCase())} · ${r.tickets.length}</div>${r.tickets.map((t) => { const k = known.get(t.key); return `<div class="s-ticket"><span class="g idle">●</span><b>${esc(t.key)}</b><span class="sum" title="${esc(t.summary)}">${esc(t.summary)} <span class="faint">${esc(t.status ?? '')}</span></span>${k && k.state !== 'skipped' ? `<span class="dim">${esc(STATE_LABEL[k.state] ?? k.state)}</span>` : `<button class="btn" data-s="enqueue" data-key="${esc(t.key)}">+ queue</button>`}</div>`; }).join('') || '<div class="dim" style="padding:12px">No ticket matches.</div>'}`;
+  return `<div class="s-group">${esc(r.name.toUpperCase())} · ${r.tickets.length}</div>${r.note ? `<div class="dim" style="padding:4px 16px 8px">${esc(r.note)}</div>` : ''}${r.tickets.map((t) => { const k = known.get(t.key); return `<div class="s-ticket"><span class="g idle">●</span><b>${esc(t.key)}</b><span class="sum" title="${esc(t.summary)}">${esc(t.summary)} <span class="faint">${esc(t.status ?? '')}</span></span>${k && k.state !== 'skipped' ? `<span class="dim">${esc(STATE_LABEL[k.state] ?? k.state)}</span>` : `<button class="btn" data-s="enqueue" data-key="${esc(t.key)}">+ queue</button><button class="btn" data-s="run-key" data-key="${esc(t.key)}" title="Queue it and start it now when nothing else runs">run now</button>`}</div>`; }).join('') || (r.note ? '' : '<div class="dim" style="padding:12px">No ticket matches.</div>')}`;
 }
 function boardHtml() {
   const p = project(); const st = studio.status;
@@ -490,7 +496,7 @@ function boardHtml() {
       <button class="btn" data-s="poll" ${studio.busy === 'poll' ? 'disabled' : ''}>${studio.busy === 'poll' ? 'checking…' : 'check Jira now'}</button>
       <button class="btn ${st.on ? '' : 'primary'}" data-s="toggle">${st.on ? 'turn the loop off' : 'turn the loop on'}</button></div>
     ${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
-    <div class="s-cols"><div class="s-list">${p.filters?.length ? `<div class="filters" style="padding:6px 16px 0"><button class="${studio.filter == null ? 'on' : ''}" data-s="filter" data-i="">queue</button>${p.filters.map((f, i) => `<button class="${studio.filter === i ? 'on' : ''}" data-s="filter" data-i="${i}" title="${esc(f.jql)}">${esc(f.name)}</button>`).join('')}</div>` : ''}${studio.filter != null ? filterList() : list || '<div class="dim" style="padding:12px">Nothing yet.</div>'}</div><div class="s-pane">${ticketPane()}</div></div>`;
+    <div class="s-cols"><div class="s-list"><div class="filters" style="padding:6px 16px 0"><button class="${studio.filter == null ? 'on' : ''}" data-s="filter" data-i="">queue</button><button class="${studio.filter === 'sprint' ? 'on' : ''}" data-s="filter" data-i="sprint" title="Every ticket in ${esc(p.jira.projectKey)}'s open sprint">sprint</button>${(p.filters ?? []).map((f, i) => `<button class="${studio.filter === i ? 'on' : ''}" data-s="filter" data-i="${i}" title="${esc(f.jql)}">${esc(f.name)}</button>`).join('')}<input id="s-find" class="${studio.filter === 'search' ? 'on' : ''}" type="search" placeholder="find a ticket: key, number or words ↵" title="Find a ticket: a key, a number or words, then Enter" value="${esc(studio.findText ?? '')}" spellcheck="false"></div>${studio.filter != null ? filterList() : list || '<div class="dim" style="padding:12px">Nothing yet.</div>'}</div><div class="s-pane">${ticketPane()}</div></div>`;
 }
 
 function renderStudio() {
@@ -573,7 +579,13 @@ document.addEventListener('click', async (e) => {
   }
   const pid = studio.pid; const t = ticket();
   if (a === 'select') { studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
-  if (a === 'filter') { studio.filter = btn.dataset.i === '' ? null : Number(btn.dataset.i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = await S().filter(pid, studio.filter); renderStudio(); } return; }
+  if (a === 'filter') { const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
+  if (a === 'run-key') {
+    const key = btn.dataset.key;
+    const r = await act('run-key', async () => { const q = await S().enqueue(pid, key); if (!q?.ok) return q; const s = await S().status(pid); return s?.active ? { ok: true } : S().run(pid, key); });
+    if (r?.ok) { studio.filter = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
+    return;
+  }
   if (a === 'enqueue') return act('enqueue', () => S().enqueue(pid, btn.dataset.key));
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
@@ -604,11 +616,15 @@ document.addEventListener('click', async (e) => {
 });
 
 // While the projects view is open, the keyboard belongs to it.
+// the search box opens over the tabs while it is being used (see #s-find in style.css)
+document.addEventListener('focusin', (e) => { if (e.target.id === 's-find') e.target.classList.add('open'); });
+document.addEventListener('focusout', (e) => { if (e.target.id === 's-find') e.target.classList.remove('open'); });
 document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
   e.stopPropagation();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (e.target.id === 's-find' && e.key === 'Enter') { findTickets(e.target.value); return; }
   if (e.key === 'Escape' && !typing) closeStudio();
   else if (e.key === 'Escape') e.target.blur();
   else if (e.key === 'Enter' && e.target.id === 's-say') { e.preventDefault(); $('#studio [data-s="say"]')?.click(); }

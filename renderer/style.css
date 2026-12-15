@@ -169,6 +169,23 @@ table.t th { color: var(--faint); font-weight: 400; font-size: 11px; letter-spac
 .fgroup .inner { padding: 0 10px 8px; }
 .filters { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .filters button { padding: 2px 9px; border: 1px solid var(--line); border-radius: 12px; color: var(--dim); }
+/* The ticket search sits at the end of the tab row: full width when the list is wide enough, otherwise a small
+   magnifier pill; clicked (focused), it opens over the tabs and closes again when it loses focus. */
+.s-list { container-type: inline-size; }
+.s-list .filters { position: relative; }
+#studio #s-find { appearance: none; --find-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237d8793' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='6.8' cy='6.8' r='4.6'/%3E%3Cpath d='M10.3 10.3 14 14'/%3E%3C/svg%3E"); margin-left: auto; align-self: center; box-sizing: border-box; flex: 0 0 34px; width: 34px; height: 26px; min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: 13px; color: var(--text); font: inherit; cursor: pointer;
+  background: var(--find-icon) center / 15px 15px no-repeat transparent; }
+@media (prefers-color-scheme: light) { #studio #s-find { --find-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23666d78' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='6.8' cy='6.8' r='4.6'/%3E%3Cpath d='M10.3 10.3 14 14'/%3E%3C/svg%3E"); } }
+/* collapsed: only the magnifier shows, never the search text (the accent border says a search is on) */
+#studio #s-find { color: transparent; caret-color: transparent; }
+#studio #s-find::placeholder { color: transparent; }
+#studio #s-find::-webkit-search-cancel-button { display: none; }
+/* wide enough, or opened: the icon moves to the left and the box reads as a field */
+@container (min-width: 620px) { #studio #s-find { color: var(--text); caret-color: auto; flex: 0 1 300px; width: auto; min-width: 200px; padding: 0 10px 0 30px; background-position: 10px center; cursor: text; } #studio #s-find::placeholder { color: var(--faint); } #studio #s-find::-webkit-search-cancel-button { display: revert; } }
+#studio #s-find.open { color: var(--text); caret-color: auto; position: absolute; left: 16px; right: 16px; top: 6px; width: auto; z-index: 3; padding: 0 10px 0 30px; background-color: var(--bg); background-position: 10px center; cursor: text; }
+#studio #s-find.open::placeholder { color: var(--faint); }
+#studio #s-find.open::-webkit-search-cancel-button { display: revert; }
+#studio #s-find.on, #studio #s-find.open, #studio #s-find:focus { border-color: var(--accent); outline: none; }
 .filters button.on { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
 /* bugs */
@@ -335,6 +352,9 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .ev .md > :first-child { margin-top: 2px; } .ev .md > :last-child { margin-bottom: 2px; }
 .ev pre.res { margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; max-height: 160px; overflow: auto; color: var(--dim); }
 .c-log.con { padding: 0; }
+.c-log.run-con { gap: 4px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.run-con .rl { white-space: pre-wrap; word-break: break-word; } .run-con .who { color: var(--dim); }
+.run-con .k-say .who { color: var(--pass, #6cc070); } .run-con .k-permission, .run-con .k-question { color: var(--warn, #e0b45b); } .run-con .k-error { color: var(--fail, #e06c5b); }
 #chat-console { position: fixed; z-index: 21; display: flex; flex-direction: column; background: #0b0d10; }
 #chat-console .bar { display: flex; gap: 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 34px; }
 #chat-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; }
