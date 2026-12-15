@@ -168,8 +168,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     if (!t) return { ok: false, error: 'Type a ticket key, a number or some words.' };
     const key = /^\d+$/.test(t) ? `${pk}-${t}` : /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(t) ? t.toUpperCase() : null;
     const jql = key ? `key = "${key}"` : `project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`;
-    try { return { ok: true, name: `Search: ${t}`, tickets: await jiraFor(p).search(jql, 50) }; }
-    catch (err) { return key ? { ok: true, name: `Search: ${t}`, tickets: [] } : { ok: false, error: String(err?.message ?? err).slice(0, 300) }; }
+    const name = `Search: ${t}`;
+    const words = async () => jiraFor(p).search(`project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`, 50);
+    try {
+      if (!key) return { ok: true, name, tickets: await words() };
+      const hit = await jiraFor(p).search(jql, 1).catch(() => []);
+      if (hit.length) return { ok: true, name, tickets: hit };
+      // no such ticket: say so, and for a bare number also list tickets that mention it (a PR or board number)
+      const note = `${key} does not exist, or you cannot see it.`;
+      const mention = /^\d+$/.test(t) ? await words() : [];
+      return { ok: true, name, note: !/^\d+$/.test(t) ? note : mention.length ? `${note} Tickets in ${pk} that mention ${t}:` : `${note} No ticket in ${pk} mentions ${t} either.`, tickets: mention };
+    } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 300) }; }
   }));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
