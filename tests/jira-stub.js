@@ -38,7 +38,12 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/issueLink' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'link', type: b.type.name, from: b.outwardIssue.key, to: b.inwardIssue.key }); return send(201); }
       const at = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)\/attachments$/);
       if (at && req.method === 'POST') { const name = (body.match(/filename="([^"]+)"/) ?? [])[1] ?? '?'; writes.push({ kind: 'attachment', key: at[1], name, token: req.headers['x-atlassian-token'] }); return send(200, [{ filename: name }]); }
-      if (p === '/rest/api/3/user/assignable/search') return send(200, users);
+      if (p === '/rest/api/3/user/assignable/search') {
+        // project BIG has 450 assignable people, served 200 at a time like Jira
+        const pool = u.searchParams.get('project') === 'BIG' ? Array.from({ length: 450 }, (_, i) => ({ accountId: `big-${i}`, displayName: `Person ${i}`, active: true, accountType: 'atlassian' })) : users;
+        const at = Number(u.searchParams.get('startAt') ?? 0); const max = Number(u.searchParams.get('maxResults') ?? 50);
+        return send(200, pool.slice(at, at + max));
+      }
       if (p === '/rest/api/3/search/jql') {
         const jql = u.searchParams.get('jql') ?? '';
         let list = Object.values(issues);

@@ -68,7 +68,7 @@ function clean(p, old = {}) {
     filters: list(p.filters, 20).map((f) => ({ name: str(f?.name, 60), jql: str(f?.jql, 2000) })).filter((f) => f.name && f.jql),
     environments: list(p.environments, 10).map((e) => ({ name: str(e?.name, 40), url: str(e?.url, 300), envFile: /^\.env[\w.-]*$/.test(str(e?.envFile, 80)) ? str(e.envFile, 80) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
     accounts: list(p.accounts, 20).map((a) => ({ label: str(a?.label, 60), username: str(a?.username, 200), env: str(a?.env, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
-    team: list(p.team, 200).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
+    team: list(p.team, 2000).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
     agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Math.max(1, Math.min(200, Number(p.agent?.budgetUsd) || 15)), autonomy: p.agent?.autonomy === 'autonomous' ? 'autonomous' : 'supervised' },
     notes: str(p.notes, 4000),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.

@@ -103,7 +103,15 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       return all.map((p) => ({ key: p.key, name: p.name }));
     },
     statuses: async (project) => (await call('GET', `/rest/api/3/project/${encodeURIComponent(project)}/statuses`) ?? []).map((t) => ({ type: t.name, subtask: !!t.subtask, statuses: (t.statuses ?? []).map((s) => ({ name: s.name, category: s.statusCategory?.key ?? null })) })),
-    team: async (project) => (await call('GET', `/rest/api/3/user/assignable/search?${q({ project, maxResults: 200 })}`) ?? []).filter((u) => u.active !== false && u.accountType !== 'app').map((u) => ({ accountId: u.accountId, name: u.displayName })),
+    // assignable search returns a plain list, one page at a time: keep asking until a short page
+    team: async (project) => {
+      const all = [];
+      for (let startAt = 0, page = 0; page < 25; page += 1) {
+        const v = (await call('GET', `/rest/api/3/user/assignable/search?${q({ project, startAt, maxResults: 200 })}`)) ?? [];
+        all.push(...v); if (v.length < 200) break; startAt += v.length;
+      }
+      return all.filter((u) => u.active !== false && u.accountType !== 'app').map((u) => ({ accountId: u.accountId, name: u.displayName }));
+    },
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
     search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),

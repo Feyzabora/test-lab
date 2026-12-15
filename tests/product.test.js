@@ -25,7 +25,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.throws(() => createJiraClient({ site: 'not a site', email: 'a', token: 'b' }), /Jira site/);
   const listed = await client.projects();
   assert.equal(listed.length, 150, 'every page of projects'); assert(listed.some((x) => x.key === 'SHOP'), 'a project past the first 100 is listed');
-  console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included');
+  assert.equal((await client.team('BIG')).length, 450, 'every page of assignable people');
+  console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included; all 450 assignable people over three pages');
   const d = await discoverJira(client, 'SHOP');
   assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
   assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');
