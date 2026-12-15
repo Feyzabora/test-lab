@@ -27,6 +27,13 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal(listed.length, 150, 'every page of projects'); assert(listed.some((x) => x.key === 'SHOP'), 'a project past the first 100 is listed');
   assert.equal((await client.team('BIG')).length, 450, 'every page of assignable people');
   console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included; all 450 assignable people over three pages');
+  // a project whose hand-over status is "Ready to deploy" and whose only other done status is "Done"
+  const fakeJira = (names) => ({ statuses: async () => [{ type: 'Task', subtask: false, statuses: names.map(([name, category]) => ({ name, category })) }], team: async () => [], search: async () => [], userFields: async () => [], linkTypes: async () => [] });
+  const rtd = await discoverJira(fakeJira([['Backlog', 'new'], ['In Progress', 'indeterminate'], ['Testing', 'indeterminate'], ['Ready to deploy', 'indeterminate'], ['Done', 'done']]), 'PAY');
+  assert.equal(rtd.proposal.onPass, 'Ready to deploy'); assert(rtd.practices.never.includes('Done'));
+  const none = await discoverJira(fakeJira([['To Do', 'new'], ['Testing', 'indeterminate'], ['Done', 'done']]), 'PAY');
+  assert.equal(none.proposal.onPass, null, 'no named hand-over status: propose none, not Done'); assert(none.practices.never.includes('Done'), 'Done stays never-touch');
+  console.log('1b discovery: "Ready to deploy" is a pass status; with none named, no pass move is proposed and Done stays never-touch');
   const d = await discoverJira(client, 'SHOP');
   assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
   assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');
