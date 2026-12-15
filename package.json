@@ -1,11 +1,32 @@
 {
-  "name": "test-lab",
+  "name": "@civitas-cerebrum/test-lab",
   "productName": "Test Lab",
   "version": "0.1.0",
   "description": "Autonomous agentic testing for QA teams: Jira in, tested tickets with evidence out. Powered by Claude and the Achilles method.",
+  "homepage": "https://civitas-cerebrum.github.io/test-lab/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/civitas-cerebrum/test-lab.git"
+  },
+  "bugs": {
+    "url": "https://github.com/civitas-cerebrum/test-lab/issues"
+  },
+  "bin": {
+    "test-lab": "bin/test-lab.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "renderer/",
+    "build/icon.png",
+    "scripts/dev-name.js",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "main": "src/main.js",
   "license": "UNLICENSED",
-  "private": true,
   "scripts": {
     "start": "electron .",
     "index": "node src/indexer.js --summary",
@@ -15,7 +36,8 @@
     "prestart": "node scripts/dev-name.js",
     "postinstall": "node scripts/dev-name.js",
     "test": "node tests/product.test.js",
-    "test:window": "node tests/window.js"
+    "test:window": "node tests/window.js",
+    "prepare:npm": "node scripts/npm-package.js"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
@@ -39,31 +61,84 @@
       "renderer/**",
       "package.json",
       "THIRD-PARTY-NOTICES.md",
-      "!node_modules/ffmpeg-static/**",
-      "!src/legacy-local.json",
-      "!src/legacy-groups.js"
+      "!node_modules/ffmpeg-static/**"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [
-        "dmg",
-        "zip"
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "artifactName": "Test-Lab-${version}-${arch}.${ext}",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
     },
     "win": {
       "target": [
         "nsis",
         "zip"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "linux": {
       "category": "Development",
       "target": [
         "AppImage",
         "deb"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "productName": "Test Lab",
-    "asar": false
-  }
+    "asar": false,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "dmg": {
+      "title": "Test Lab ${version}",
+      "icon": "build/icon.icns",
+      "background": "build/background.png",
+      "iconSize": 112,
+      "iconTextSize": 13,
+      "window": {
+        "width": 660,
+        "height": 420
+      },
+      "contents": [
+        {
+          "x": 180,
+          "y": 190,
+          "type": "file"
+        },
+        {
+          "x": 480,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
+  },
+  "keywords": [
+    "qa",
+    "testing",
+    "jira",
+    "claude",
+    "achilles",
+    "playwright",
+    "electron",
+    "agentic"
+  ]
 }

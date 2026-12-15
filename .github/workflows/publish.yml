@@ -1,0 +1,74 @@
+name: 🚀 Publish
+
+# Runs when a GitHub release is published. The release tag (v1.2.3 or 1.2.3) becomes the version, so package.json
+# never has to be bumped by hand.
+#   npm    publishes @civitas-cerebrum/test-lab, so `npx @civitas-cerebrum/test-lab` starts the app. Needs the
+#          NPM_TOKEN secret (an npm automation token for the @civitas-cerebrum scope; the organization has one).
+#   macos  builds the drag-to-Applications .dmg (and a .zip) for Apple silicon and attaches them to the release,
+#          which is where the website's Download button points.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # attach the macOS build to the release
+  id-token: write   # npm provenance
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🗂️  Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚙️  Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+
+      - name: 📥  Install
+        run: npm ci --ignore-scripts
+
+      - name: 🧪  Tests
+        run: npm test
+
+      - name: 🔖  Version from the release tag
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+
+      # The package launches the app with Electron, so Electron becomes a regular dependency here; in the
+      # repository it stays a dev dependency, which electron-builder needs.
+      - name: 🧰  Prepare the npm package
+        run: npm run prepare:npm
+
+      - name: 📦  Publish package
+        run: npm publish --ignore-scripts --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  macos:
+    runs-on: macos-14   # Apple silicon
+    steps:
+      - name: 🗂️  Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚙️  Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 📥  Install
+        run: npm ci
+
+      - name: 🔖  Version from the release tag
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+
+      # Ad-hoc signed (no Apple Developer ID yet): macOS asks once at first launch instead of calling it damaged.
+      - name: 🍎  Build the .dmg and .zip
+        run: npx electron-builder --mac --arm64 --publish never
+
+      - name: 📎  Attach to the release
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

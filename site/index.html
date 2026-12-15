@@ -316,7 +316,7 @@
         Read the docs
       </a>
     </div>
-    <p class="facts"><span>macOS (Apple silicon) build, unsigned</span><span>Windows and Linux: build from source</span><span>Jira Cloud</span><span>Powered by Claude and Achilles</span></p>
+    <p class="facts"><span>macOS (Apple silicon): drag to Applications</span><span>Windows and Linux: build from source</span><span>Jira Cloud</span><span>Powered by Claude and Achilles</span></p>
 
     <figure class="hero-shot reveal">
       <div class="win">
@@ -611,7 +611,8 @@
       <div class="box reveal">
         <h3>Install and set up</h3>
         <ol class="steps">
-          <li><b>Download</b> Test Lab from the <a href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Releases page</a>. The build is unsigned, so macOS asks before the first launch: open it from the context menu, or allow it under System Settings → Privacy &amp; Security.</li>
+          <li><b>Download</b> the <code>.dmg</code> from the <a href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Releases page</a>, open it and drag <b>Test Lab</b> onto <b>Applications</b>. The app is not signed with an Apple Developer ID, so the first time, right-click it in Applications and choose <b>Open</b> (or allow it under System Settings → Privacy &amp; Security).</li>
+          <li><b>Or run it with npx</b> on macOS, Windows or Linux: <code>npx @civitas-cerebrum/test-lab</code> (Node.js 20 or newer; the first run downloads Electron).</li>
           <li><b>Set up a project.</b> The workflow builder opens by itself: Claude, Jira, workflow, application, how you work, review.</li>
           <li><b>Run one ticket</b> from the board, read the draft, approve it. Then turn the loop on.</li>
         </ol>

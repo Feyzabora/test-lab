@@ -1,6 +1,7 @@
 // Wires the product into the app: the vault, projects, the engine, the pipeline, and the calls the window makes.
 // Secret values go one way only, from a form field into the vault; no call returns one.
 const path = require('node:path');
+const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
 const { createProjects, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
@@ -31,7 +32,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
   const projects = createProjects({ file: path.join(data, 'projects.json') });
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
-  const pluginPath = path.join(__dirname, '..', '..', 'node_modules', '@civitas-cerebrum', 'achilles').replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked');
+  const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
   const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };

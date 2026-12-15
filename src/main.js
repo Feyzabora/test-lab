@@ -5,6 +5,7 @@ const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeS
 const { setupProduct } = require('./product');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pkgDir } = require('./pkgdir');
 const { Readable } = require('node:stream');
 const { buildModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
 const settings = require('./settings');
@@ -20,11 +21,11 @@ if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', pr
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const VENDOR = {
-  '/vendor/marked.js': () => path.join(__dirname, '..', 'node_modules', 'marked', 'lib', 'marked.umd.js'),
-  '/vendor/purify.js': () => path.join(__dirname, '..', 'node_modules', 'dompurify', 'dist', 'purify.min.js'),
-  '/vendor/xterm.js': () => path.join(__dirname, '..', 'node_modules', '@xterm', 'xterm', 'lib', 'xterm.js'),
-  '/vendor/xterm.css': () => path.join(__dirname, '..', 'node_modules', '@xterm', 'xterm', 'css', 'xterm.css'),
-  '/vendor/xterm-fit.js': () => path.join(__dirname, '..', 'node_modules', '@xterm', 'addon-fit', 'lib', 'addon-fit.js'),
+  '/vendor/marked.js': () => path.join(pkgDir('marked'), 'lib', 'marked.umd.js'),
+  '/vendor/purify.js': () => path.join(pkgDir('dompurify'), 'dist', 'purify.min.js'),
+  '/vendor/xterm.js': () => path.join(pkgDir('@xterm/xterm'), 'lib', 'xterm.js'),
+  '/vendor/xterm.css': () => path.join(pkgDir('@xterm/xterm'), 'css', 'xterm.css'),
+  '/vendor/xterm-fit.js': () => path.join(pkgDir('@xterm/addon-fit'), 'lib', 'addon-fit.js'),
 };
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml',
@@ -59,7 +60,7 @@ function findBin(name, override) {
 let term = null;
 function loadPty() {
   // Loaded by its ordinary path: in the packaged app node-pty finds its own unpacked helper from there.
-  const dir = path.join(__dirname, '..', 'node_modules', 'node-pty').replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked');
+  const dir = pkgDir('node-pty');
   if (process.platform !== 'win32') {
     // installs that skip package scripts leave the helper without its execute bit
     for (const arch of ['arm64', 'x64']) { try { fs.chmodSync(path.join(dir, 'prebuilds', `darwin-${arch}`, 'spawn-helper'), 0o755); } catch { /* another platform */ } }
@@ -246,6 +247,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // From source, show the app icon in the Dock; a built app carries it in its bundle.
+  if (process.platform === 'darwin' && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   product = setupProduct({ app, ipcMain, safeStorage, Notification, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });

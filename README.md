@@ -1,17 +1,20 @@
+<p align="center"><img src="build/icon.png" alt="Test Lab" width="128" height="128"></p>
+
 # Test Lab
 
 **Jira in. Tested tickets with evidence out. You approve what is posted.**
 
 ![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-e08a5b)
-![macOS Apple silicon, unsigned](https://img.shields.io/badge/macOS-Apple%20silicon%20%C2%B7%20unsigned-4d5661)
-![Windows and Linux: build from source](https://img.shields.io/badge/Windows%20%7C%20Linux-build%20from%20source-4d5661)
+![macOS: drag to Applications](https://img.shields.io/badge/macOS-drag%20to%20Applications-4d5661)
+![npx @civitas-cerebrum/test-lab](https://img.shields.io/badge/npx-%40civitas--cerebrum%2Ftest--lab-cb3837)
+![Windows and Linux: npx or build from source](https://img.shields.io/badge/Windows%20%7C%20Linux-npx%20or%20source-4d5661)
 ![Electron 45](https://img.shields.io/badge/Electron-45-47848f)
 ![Jira Cloud](https://img.shields.io/badge/Jira-Cloud-2684ff)
 ![Powered by Claude and Achilles](https://img.shields.io/badge/powered%20by-Claude%20%2B%20Achilles-cc785c)
 
 Test Lab is a desktop app for autonomous, agentic QA. It picks up the tickets your team marks ready for testing, has Claude drive the [Achilles](https://github.com/civitas-cerebrum/achilles) testing method against your application, and hands you a verdict with test scenarios, screenshots, videos and a drafted Jira comment. Nothing reaches Jira until you approve it.
 
-**Website:** https://civitas-cerebrum.github.io/test-lab/ · **Download:** [Releases](https://github.com/civitas-cerebrum/test-lab/releases)
+**Website:** https://civitas-cerebrum.github.io/test-lab/ · **Download:** [Releases](https://github.com/civitas-cerebrum/test-lab/releases) (macOS `.dmg`) · **Or:** `npx @civitas-cerebrum/test-lab`
 
 ![The projects board: SHOP-101 passed and its drafted comment, attachment and status move wait for approval](site/img/board-draft.webp)
 
@@ -88,7 +91,15 @@ Runs go through Claude Code on your computer (your Claude Code sign-in) or an An
 
 You need a Jira Cloud site with an API token, Node.js, npm and git, and Claude Code 2.1.326 or newer signed in (or an Anthropic API key).
 
-**Download** the macOS (Apple silicon) build from [Releases](https://github.com/civitas-cerebrum/test-lab/releases). It is unsigned, so macOS asks before the first launch: open it from the context menu, or allow it under System Settings → Privacy & Security.
+**Download** `Test-Lab-<version>-arm64.dmg` (macOS, Apple silicon) from [Releases](https://github.com/civitas-cerebrum/test-lab/releases), open it and drag **Test Lab** onto **Applications**. The app is not signed with an Apple Developer ID, so the first launch needs one extra step: right-click Test Lab in Applications and choose **Open**, or allow it under System Settings → Privacy & Security.
+
+**Or run it with npx** (macOS, Windows or Linux, with Node.js 20 or newer). The first run downloads Electron:
+
+```bash
+npx @civitas-cerebrum/test-lab
+```
+
+To keep a `test-lab` command around: `npm install -g @civitas-cerebrum/test-lab`, then `test-lab`.
 
 **Or build from source** (any platform):
 
@@ -162,7 +173,7 @@ Test Lab reads the checkout the loop tests from. It finds it in this order:
 
 1. `TEST_LAB_WORKSPACE`
 2. `workspace` in `~/.config/test-lab/config.json`
-3. `<PIPELINE>_WORKSPACE` (environment, then `~/.config/<pipeline>/env`; the pipeline's name comes from `src/legacy-local.json`, which built applications leave out)
+3. `<PIPELINE>_WORKSPACE` (environment, then `~/.config/<pipeline>/env`; the pipeline's name comes from `~/.config/test-lab/legacy-local.json` (`{ "name": "..." }`) or `TEST_LAB_PIPELINE_NAME`; a pipeline's own Settings groups can sit beside it in `~/.config/test-lab/legacy-groups.js`, outside the project)
 4. With no loop attached, the active project's folder.
 
 Sibling folders of the workspace that hold `.achilles/` or `docs/evidence/` are read too, because runs keep evidence in other checkouts. Add more with `"roots": ["/path", ...]` in the config file.
@@ -238,15 +249,19 @@ npm run test:window  # drives the real window against a stand-in Jira and the sc
 npm run index        # what the loop reader sees, without the window
 ```
 
+`bin/test-lab.js` is the `test-lab` command the npm package installs: it downloads Electron on first run if npm skipped Electron's install script (newer npm versions skip install scripts by default), then starts the app. `src/pkgdir.js` finds dependencies whether they sit in the app's own `node_modules` or, after an npm install, in a parent one.
+
 Build installers with electron-builder:
 
 ```bash
 npm run pack         # unpacked app for this OS, in dist/
-npm run dist         # installer for this OS
+npm run dist         # installer for this OS (macOS: a drag-to-Applications .dmg and a .zip, in dist/)
 npm run dist:all     # macOS, Windows and Linux targets
 ```
 
-Only the macOS build has been run.
+**Releases.** Electron stays a dev dependency in the repository (electron-builder requires it); `npm run prepare:npm` makes it a regular dependency just before `npm publish`, since the npm package launches the app with it. Publishing a GitHub release runs `.github/workflows/publish.yml`: the tag (`v1.2.3`) becomes the version, the package goes to npm as `@civitas-cerebrum/test-lab` (with provenance), and the macOS `.dmg` and `.zip` are built on an Apple silicon runner and attached to the release.
+
+Only the macOS build has been run. The macOS app is ad-hoc signed, not signed with an Apple Developer ID or notarized, so the first launch needs right-click → Open.
 
 **Environment variables for development and tests.** Most are honoured only when the app is not packaged.
 

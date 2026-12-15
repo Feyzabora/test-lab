@@ -2,7 +2,7 @@ const legacy = require('./legacy');
 // Settings and onboarding: reads and edits the files the QA workflow already reads.
 //   pipeline env   ~/.config/<pipeline>/env          role, workspace, Jira email, where the token is
 //   Jira token     the file JIRA_API_TOKEN_FILE names  (default ~/.config/<pipeline>/jira-token)
-//   .env.trunk     in a test-automation checkout       the pipeline's test accounts and service tokens (legacy-groups.js)
+//   .env.trunk     in a test-automation checkout       the pipeline's test accounts and service tokens (groups in ~/.config/test-lab/legacy-groups.js)
 //   .env           in a test-automation checkout       local sandbox
 // Secret values never leave this module towards the window: the window is told "set" or "not set".
 const fs = require('node:fs');
@@ -12,7 +12,7 @@ const path = require('node:path');
 
 // Groups that only the local pipeline knows (its accounts and service tokens) live in legacy-groups.js, which built
 // applications leave out.
-const LOCAL = (() => { try { return require('./legacy-groups'); } catch { return { groups: [], checks: () => [] }; } })();
+const LOCAL = (() => { try { return require(path.join(legacy.LOCAL_DIR, 'legacy-groups.js')); } catch { return { groups: [], checks: () => [] }; } })();
 
 const GROUPS = [
   {
