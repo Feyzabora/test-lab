@@ -119,6 +119,12 @@ module.exports = (win, app) => {
       await click('[data-s=filter][data-i=""]'); await wait(200);
       log('8d sprint tab:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
+      // 8d without a coordinator, the console tab follows the project's run: its live log, and text sent to its agent
+      const conTab = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; await refreshFlight(); await setMode('console'); await new Promise((r) => setTimeout(r, 1200)); const log = document.querySelector('#run-con-log')?.innerText ?? ''; const flight = document.querySelector('.co-line')?.innerText ?? ''; document.querySelector('#run-con-in').value = 'Use the staging environment.'; await sendToRun(); await new Promise((r) => setTimeout(r, 300)); const note = runCon.note; return JSON.stringify({ handed: /Handing SHOP-101/.test(log), waiting: /waiting for you/.test(log), flight: flight.slice(0, 90), note }); })()`);
+      await shot('8d-run-console');
+      await js(`(() => { clearTimeout(runCon.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
+      log('8d console follows the project run:', conTab);
+      if (!/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab) || !/is testing SHOP-101/.test(conTab)) throw new Error(`the console does not follow the project run: ${conTab}`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);

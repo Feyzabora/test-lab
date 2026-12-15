@@ -352,6 +352,9 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .ev .md > :first-child { margin-top: 2px; } .ev .md > :last-child { margin-bottom: 2px; }
 .ev pre.res { margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; max-height: 160px; overflow: auto; color: var(--dim); }
 .c-log.con { padding: 0; }
+.c-log.run-con { gap: 4px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.run-con .rl { white-space: pre-wrap; word-break: break-word; } .run-con .who { color: var(--dim); }
+.run-con .k-say .who { color: var(--pass, #6cc070); } .run-con .k-permission, .run-con .k-question { color: var(--warn, #e0b45b); } .run-con .k-error { color: var(--fail, #e06c5b); }
 #chat-console { position: fixed; z-index: 21; display: flex; flex-direction: column; background: #0b0d10; }
 #chat-console .bar { display: flex; gap: 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 34px; }
 #chat-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; }
