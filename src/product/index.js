@@ -161,6 +161,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-filter', P(async (pid, index) => { const p = projects.get(pid); const f = p.filters[Number(index)]; if (!f) return { ok: false, error: 'No such filter' }; return { ok: true, name: f.name, tickets: await jiraFor(p).search(f.jql, 50) }; }));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
+  ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
 
   return { projects, pipeline, close: () => pipeline.close() };

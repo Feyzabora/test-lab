@@ -130,7 +130,7 @@ function rowHtml(it) {
     <span>${laneChip(it.lane, it.predicted && it.likely)}</span>
     <span class="keys">${itemKeys(it)}</span>
     <span class="title ${title ? '' : 'none'}" title="${esc(title ?? '')}">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(title ?? 'no title yet')}</span>
-    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open the loop to answer">ACTION NEEDED</button>' : ''}${itemMeta(it)}</span>
+    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open the loop to answer">ACTION NEEDED</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
   </div>`;
 }
 

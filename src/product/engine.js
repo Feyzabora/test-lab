@@ -71,7 +71,7 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, onEvent, onTurnEnd }) {
     const input = queue();
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
@@ -93,6 +93,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
         prompt: input,
         options: {
           cwd, model, maxBudgetUsd: budgetUsd, plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
+          ...(resume ? { resume } : {}), // a resumed run continues its own Claude Code session, with its conversation
           settingSources: [], strictMcpConfig: true,
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
           permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
@@ -126,7 +127,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
       emit({ kind: 'you', text: clip(prompt, 4000), system: true });
       for await (const m of q) {
         if (m.type === 'system') {
-          if (m.subtype === 'init') emit({ kind: 'status', text: `Session started · ${m.model} · ${claudePath ? `Claude Code ${m.claude_code_version ?? ''}`.trim() : 'API key'}`, keySource: m.apiKeySource ?? null, plugin: (m.plugins ?? []).some((p) => p.name === 'achilles'), plugins: (m.plugins ?? []).map((p) => p.name), skills: (m.skills ?? []).length, foreign: (m.skills ?? []).filter((s) => !s.startsWith('achilles:') && s.includes(':')).slice(0, 10) });
+          if (m.subtype === 'init') emit({ kind: 'status', sessionId: m.session_id ?? null, text: `Session started · ${m.model} · ${claudePath ? `Claude Code ${m.claude_code_version ?? ''}`.trim() : 'API key'}`, keySource: m.apiKeySource ?? null, plugin: (m.plugins ?? []).some((p) => p.name === 'achilles'), plugins: (m.plugins ?? []).map((p) => p.name), skills: (m.skills ?? []).length, foreign: (m.skills ?? []).filter((s) => !s.startsWith('achilles:') && s.includes(':')).slice(0, 10) });
           else if (m.subtype === 'task_started') { agents.set(m.tool_use_id, m.subagent_type ? String(m.subagent_type).replace(/^achilles:achilles-/, '') : 'expert'); emit({ kind: 'task', state: 'started', task: m.task_id, agent: agents.get(m.tool_use_id), text: clip(m.description, 300) }); }
           else if (m.subtype === 'task_progress') emit({ kind: 'task', state: 'progress', task: m.task_id, agent: agents.get(m.tool_use_id) ?? null, text: clip(m.description ?? m.summary ?? '', 300) });
           else if (m.subtype === 'task_notification' || m.subtype === 'task_updated') { const st = m.status ?? m.patch?.status; if (st && st !== 'running') emit({ kind: 'task', state: st, task: m.task_id, agent: agents.get(m.tool_use_id) ?? null, text: clip(m.summary ?? '', 300) }); }
@@ -170,7 +171,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
-  function start({ prompt, autonomy, env = {}, onEvent, onTurnEnd }) {
+  let sessions = 0;
+  function start({ prompt, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -181,7 +183,7 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
     const leak = /\[fake:leak\]/.test(prompt); // a careless agent: prints its environment and quotes a secret in the comment
     const done = (async () => {
       emit({ kind: 'you', text: prompt.slice(0, 4000), system: true });
-      emit({ kind: 'status', text: 'Session started · demo engine', plugin: true });
+      emit({ kind: 'status', text: resume ? `Session resumed · demo engine (${resume})` : 'Session started · demo engine', plugin: true, sessionId: resume ?? `demo-session-${++sessions}` });
       await wait(150); emit({ kind: 'say', agent: null, text: `Handing ${key} to the Achilles orchestrator.` });
       emit({ kind: 'tool', agent: null, tool: 'mcp__achilles__delegate_qa', text: `Verify ${key}`, id: 't1' });
       emit({ kind: 'task', state: 'started', task: 'a1', agent: 'orchestrator', text: `achilles ${key}` });
