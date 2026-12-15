@@ -71,6 +71,16 @@ module.exports = (win, app) => {
       // 8d the assistant's "test KEY" button queues the ticket in the project that covers its key (one runs at a time)
       const runBtn = await js(`(async () => { chat.open = true; chat.mode = 'assistant'; chat.msgs.push({ role: 'bot', text: 'Use the button. [[run:SHOP-102]]' }); renderChat(); const b = [...document.querySelectorAll('[data-chat="act"]')].find((x) => x.dataset.what === 'run'); const label = b?.innerText; b?.click(); await new Promise((r) => setTimeout(r, 1500)); const note = chat.msgs.filter((m) => m.role === 'note').pop()?.text; const sel = studio.sel; chat.msgs = []; chat.open = false; renderChat(); studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); return JSON.stringify({ label, note, sel }); })()`);
       log('8d assistant run button:', runBtn);
+      // 8e the sprint tab and the search box list tickets with + queue / run now
+      await click('[data-s=filter][data-i=sprint]'); await until(`studio.filterResult && studio.filterResult.ok`);
+      const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group')?.innerText, rows: document.querySelectorAll('.s-list [data-s="run-key"], .s-list .s-ticket').length })`);
+      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '102'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await until(`studio.filter === 'search' && studio.filterResult && studio.filterResult.ok`);
+      const found = await js(`JSON.stringify(studio.filterResult.tickets.map((t) => t.key))`);
+      await shot('8e-search');
+      await click('[data-s=filter][data-i=""]'); await wait(200);
+      log('8e sprint tab:', sprint, '| search "102":', found);
+      if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
       if (!/"label":"test SHOP-102/.test(runBtn) || !/queued in .*SHOP-101 is running/.test(runBtn) || !/"sel":"SHOP-102"/.test(runBtn)) throw new Error(`the assistant's run button did not queue the ticket: ${runBtn}`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));

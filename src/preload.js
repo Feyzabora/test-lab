@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld('lab', {
     requeue: (...a) => ipcRenderer.invoke('studio-requeue', ...a),
     jqlTest: (...a) => ipcRenderer.invoke('studio-jql-test', ...a),
     filter: (...a) => ipcRenderer.invoke('studio-filter', ...a),
+    find: (...a) => ipcRenderer.invoke('studio-find', ...a),
     enqueue: (...a) => ipcRenderer.invoke('studio-enqueue', ...a),
     achillesAuto: (...a) => ipcRenderer.invoke('studio-achilles-auto', ...a),
     saveQueries: (...a) => ipcRenderer.invoke('studio-save-queries', ...a),
