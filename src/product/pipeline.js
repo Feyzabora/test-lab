@@ -157,7 +157,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         // it left the stage's status and came back: it is work again
         // a posted ticket counts as back only when Jira moved it since the post, not when a query edit brings it into view
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
-        if (t.away && moved && ['posted', 'rejected', 'failed', 'skipped', 'interrupted'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.draft = null; t.error = null; }
+        if (t.away && moved && ['posted', 'rejected', 'failed', 'skipped', 'interrupted', 'paused', 'stopped'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.draft = null; t.error = null; }
         t.away = false;
       }
       for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; if (t.state === 'queued' && !t.manual) t.state = 'skipped'; }
@@ -179,7 +179,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { out, refused };
   }
 
-  function finishRun(pid, key, runId, outFile, cost, failure) {
+  function finishRun(pid, key, runId, outFile, cost, failure, paused = false) {
     let v = null;
     try { v = JSON.parse(fs.readFileSync(outFile, 'utf8')); } catch { v = null; }
     const valid = v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim();
@@ -187,7 +187,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; }
-      if (!valid || !project) { t.state = 'failed'; t.error = failure || 'The run ended without a verdict.'; return; }
+      if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.'; return; }
       const mask = masker(secretsOf(project));
       v = maskDeep(mask, v);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
@@ -272,11 +272,11 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
     try {
       const prompt = before
-        ? `Test Lab was closed while you were verifying ${key}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
+        ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : runPrompt({ project, issue, outFile, stage, history, prs });
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
     } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
-    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false ? r.error : slot.stopped ? 'Stopped by you.' : null); });
+    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause'); });
     return { ok: true, runId };
   }
 
@@ -374,7 +374,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
     send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },
     answer(pid, id, payload) { const slot = live.get(pid); return slot?.handle?.answer(id, payload) ? { ok: true } : { ok: false, error: 'That request is no longer open' }; },
-    async stop(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = true; await slot.handle.stop(); return { ok: true }; },
+    async stop(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'stop'; await slot.handle.stop(); return { ok: true }; },
+    // pause: the same as stop for the engine, but the ticket stays resumable in the run's session
+    async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
     dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; d.defects.splice(i, 1); return true; }); },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },

@@ -67,6 +67,20 @@ module.exports = (win, app) => {
       log('7 board after creation:', await js(`JSON.stringify({ bar: document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 110), tickets: [...document.querySelectorAll('.s-ticket')].map(b => b.querySelector('b').textContent) })`));
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
       await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
+      // 8g run controls: a running ticket shows pause (grey) and stop (red) as bare icons (no box), and no play
+      const ctl = await js(`JSON.stringify([...document.querySelectorAll('.s-thead .runctl button')].map(b => b.className.replace('runbtn ', '') + ':' + getComputedStyle(b).color + ':' + getComputedStyle(b).backgroundColor + ':' + getComputedStyle(b).borderTopWidth))`);
+      log('8g run controls:', ctl);
+      if (!/"pause:[^"]+","stop:rgb\(242, 104, 95\):rgba\(0, 0, 0, 0\):0px"/.test(ctl) || /play|replay/.test(ctl) || await js(`[...document.querySelectorAll('.runctl button')].some(b => b.innerText.trim() || !b.querySelector('svg') || !b.getAttribute('aria-label'))`)) throw new Error(`a running ticket should show pause and a red stop only: ${ctl}`);
+      // 8i the board's ticket pane has the same controls for the project that owns the ticket, aimed at that ticket
+      // even when the Projects view has another one selected; a ticket no project owns gets none
+      const board = await js(`(async () => { const keep = studio.sel; studio.sel = 'SHOP-102'; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const own = runCtlHtml(); state.ticket = 'NOPE-1'; await refreshRunCtl('NOPE-1'); const none = runCtlHtml(); state.ticket = null; state.runCtl = null; studio.sel = keep; const d = document.createElement('div'); d.innerHTML = own; return JSON.stringify({ own: [...d.querySelectorAll('button')].map((b) => b.dataset.do + '@' + b.dataset.key + (b.dataset.s ? ' data-s' : '')), none }); })()`);
+      log('8i board run controls:', board);
+      if (board !== JSON.stringify({ own: ['pause@SHOP-101', 'stop@SHOP-101'], none: '' })) throw new Error(`the board's ticket pane does not carry the owning project's run controls: ${board}`);
+      // ...and a click on the board's stop reaches the board's handler with that project and ticket (runCtl swapped for
+      // a recorder so the demo run keeps going for the next steps)
+      const clicked = await js(`(async () => { studio.sel = 'SHOP-102'; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const real = runCtl; let got = null; runCtl = (el) => { got = { ...el.dataset }; }; const host = document.createElement('div'); host.innerHTML = runCtlHtml(); document.body.appendChild(host); host.querySelector('[data-do=stop]').dispatchEvent(new MouseEvent('click', { bubbles: true })); runCtl = real; host.remove(); state.ticket = null; state.runCtl = null; return JSON.stringify({ ...got, pid: got?.pid === studio.data.projects.find((p) => p.name === 'SHOP')?.id ? 'SHOP' : got?.pid, stillRunning: studio.status.active?.key ?? null }); })()`);
+      log('8i board stop click:', clicked);
+      if (clicked !== JSON.stringify({ act: 'runctl', do: 'stop', pid: 'SHOP', key: 'SHOP-101', stillRunning: 'SHOP-101' })) throw new Error(`a board stop click does not reach the board handler for SHOP-101: ${clicked}`);
       log('8 run asks permission:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 130)`)); await shot('8-permission');
       // 8b the QA LOOP panel reports the project's run waiting for the person, not "loop not running"
       const lh = await js(`window.lab.loopStatus().then((h) => JSON.stringify({ status: h.status, key: h.product?.key, q: h.questions?.[0]?.question }))`);

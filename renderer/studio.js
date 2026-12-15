@@ -15,8 +15,8 @@ const defaultPractices = () => ({ defects: { mode: 'comment', issueType: '', lin
 const copy = (o) => JSON.parse(JSON.stringify(o));
 const newStage = (tpl = {}) => ({ id: `s${Math.random().toString(36).slice(2, 8)}`, name: tpl.name ?? '', purpose: tpl.purpose ?? 'custom', statuses: [...(tpl.statuses ?? [])], types: [], subtasks: false, jql: '', onPass: '', onFail: '',
   posts: { comment: tpl.purpose !== 'prepare', defects: tpl.purpose !== 'prepare', move: false, pr: tpl.purpose === 'pre-merge' }, here: true, environment: '', instructions: '' });
-const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready for approval', running: 'running', posting: 'posting', queued: 'queued', failed: 'did not finish', interrupted: 'interrupted', posted: 'posted', rejected: 'rejected', skipped: 'left the status' };
-const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', posted: 'pass', rejected: 'idle', skipped: 'idle' };
+const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready for approval', running: 'running', posting: 'posting', queued: 'queued', failed: 'did not finish', interrupted: 'interrupted', paused: 'paused', stopped: 'stopped', posted: 'posted', rejected: 'rejected', skipped: 'left the status' };
+const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', paused: 'idle', stopped: 'idle', posted: 'pass', rejected: 'idle', skipped: 'idle' };
 
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
@@ -411,6 +411,27 @@ function eventHtml(e) {
   const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
   return `<div class="ev ${cls}"><span class="who">${esc(name)}</span><span class="faint">${esc(ago(e.at))}</span>${body}</div>`;
 }
+// Run controls, media-player style. While the ticket's run is going: pause (grey; the run keeps its session) and
+// stop (red; the run ends for good). Otherwise: play (green) continues a paused, interrupted or failed run in its own
+// session, or starts the first run; replay (yellow) starts a fresh run once the ticket has run before.
+// Media-player icons, drawn in currentColor so each button's colour is its own.
+const RUN_ICON = {
+  play: '<path d="M8 5.5v13a1 1 0 0 0 1.52.85l10.4-6.5a1 1 0 0 0 0-1.7L9.52 4.65A1 1 0 0 0 8 5.5z"/>',
+  pause: '<rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  replay: '<path d="M12 5a7 7 0 1 1-6.62 4.72" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M4.2 4.6v5.6h5.6z"/>',
+};
+// `attrs(act)` gives a button its action attributes: the Projects view's data-s by default; the board passes its own.
+function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
+  const btn = (cls, act, label) => `<button class="runbtn ${cls}" ${attrs(act)} title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${RUN_ICON[cls]}</svg></button>`;
+  if (active) return `<span class="runctl">${btn('pause', 'pause', 'Pause: the run keeps its session, so play continues where it stopped')}${btn('stop', 'stop', 'Stop the run for good')}</span>`;
+  if (!canRun) return '';
+  const resumable = ['paused', 'interrupted', 'failed'].includes(t.state) && t.runs?.some((r) => r.sessionId);
+  const play = resumable ? btn('play', 'resume', 'Continue the last run in its own session, where it stopped')
+    : !t.runs?.length ? btn('play', 'run', 'Run this ticket now') : '';
+  const replay = t.runs?.length ? btn('replay', 'run', 'Replay: start a fresh run, ignoring the earlier one') : '';
+  return `<span class="runctl">${play}${replay}</span>`;
+}
 function ticketPane() {
   const t = ticket(); const p = project();
   if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while the loop is on; "check Jira now" looks at once.`}</div>`;
@@ -419,7 +440,7 @@ function ticketPane() {
   const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
       <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}</div>
-      <div class="frow2">${canRun && ['interrupted', 'failed'].includes(t.state) && t.runs?.some((r) => r.sessionId) ? '<button class="btn primary" data-s="resume" title="Continue the interrupted run in its own session, where it stopped">resume</button>' : ''}${canRun ? `<button class="btn ${t.state === 'queued' ? 'primary' : ''}" data-s="run">${t.runs?.length ? 'run again' : 'run now'}</button>` : ''}${active ? '<button class="btn" data-s="stop">stop the run</button>' : ''}<button class="btn" data-s="open-evidence">scenarios and evidence</button></div>
+      <div class="frow2">${playHtml(t, active, canRun)}<button class="btn" data-s="open-evidence">scenarios and evidence</button></div>
       ${t.error ? `<div class="g ${t.state === 'posted' ? 'warn' : 'fail'} s-msg">${esc(t.error)}</div>` : ''}</div>
     ${(active?.requests ?? []).map(requestHtml).join('')}
     ${d && t.state === 'awaiting-approval' ? draftHtml(t, d) : ''}
@@ -456,7 +477,7 @@ function filterList() {
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
-  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY FOR APPROVAL'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['queued', 'QUEUED'], ['failed', 'DID NOT FINISH'], ['interrupted', 'DID NOT FINISH'], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'LEFT THE STATUS']];
+  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY FOR APPROVAL'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', 'DID NOT FINISH'], ['interrupted', 'DID NOT FINISH'], ['stopped', 'STOPPED'], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'LEFT THE STATUS']];
   let lastTitle = null; let list = '';
   for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state)) {
     if (title !== lastTitle) { list += `<div class="s-group">${title}</div>`; lastTitle = title; }
@@ -560,6 +581,7 @@ document.addEventListener('click', async (e) => {
   if (!t) return;
   if (a === 'run') { const r = await act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') return act('stop', () => S().stop(pid));
+  if (a === 'pause') return act('pause', () => S().pause(pid));
   if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }));
   if (a === 'choose' || a === 'answer-text') {
