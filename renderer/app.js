@@ -236,11 +236,25 @@ function runBox(r, live) {
   return det(`run:${r.id}`, `box ${live ? 'live' : ''}`, head, inner, live);
 }
 
+// A subtask's row opens its parent's panel (the testing history and evidence live there), focused on the subtask.
+function focusSub(d) {
+  const hit = state.model.items.find((i) => i.id === state.hit);
+  return hit && hit.ticket === d.key && hit.subtask && hit.subtask !== d.key ? { key: hit.subtask, hit, tk: state.model.tickets[hit.subtask] ?? null } : null;
+}
+function subFocusHtml(d, f) {
+  const rows = state.model.items.filter((i) => i.subtask === f.key).sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+  const label = (i) => (i.status === 'upcoming' ? `queued ${ago(i.at)}${i.why ? ` · ${i.why}` : ''}` : i.status === 'active' ? `in progress since ${ago(i.at)}` : `${glyph(i).label} · ${ago(i.at)}`);
+  return `<div class="sec">THIS SUBTASK</div><div class="box sub-focus">
+      ${rows.map((i) => `<div class="sf-row">${laneChip(i.lane, i.predicted && i.likely)} <span class="g ${glyph(i).cls}">${glyph(i).ch}</span> <span>${esc(label(i))}</span></div>`).join('') || '<div class="dim">Nothing recorded for this subtask yet.</div>'}
+      <div class="dim" style="margin-top:8px">The rest of this panel is the parent, ${keyLink(d.key, 'span')}: the testing history, scenarios and evidence are kept there. <button class="more" style="margin-left:0" data-act="parent-only">show ${esc(d.key)} alone</button></div>
+    </div>`;
+}
 function tabOverview(d) {
   const tk = d.ticket;
+  const focus = focusSub(d);
   const liveItems = state.model.items.filter((i) => i.ticket === d.key && i.status === 'active');
   const liveRuns = new Set(liveItems.map((i) => i.runId));
-  let html = '';
+  let html = focus ? subFocusHtml(d, focus) : '';
   if (liveItems.length) {
     html += '<div class="sec">IN PROGRESS NOW</div>';
     for (const it of liveItems) {
@@ -531,6 +545,24 @@ function renderDetail() {
     bugs: Math.max(d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source').length, d.reworks.length), docs: docs.ticket.length + docs.reports.length, posts: d.writes.length,
   };
   const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts }[state.tab](d);
+  const focus = focusSub(d);
+  if (focus) {
+    const ft = focus.tk;
+    el.innerHTML = `<div class="d-head">
+      <div class="d-top"><span class="d-key">${keyLink(focus.key, 'span')}</span>
+        ${ft?.jiraStatus ? `<span class="chip info">${esc(ft.jiraStatus)}</span>` : ''}
+        <span class="dim">subtask of ${keyLink(d.key, 'span')}</span>
+        ${ft?.url ? `<a data-ext="${esc(ft.url)}">open in Jira ↗</a>` : ''}
+        <button class="x" data-act="close">esc ✕</button></div>
+      <div class="d-title">${esc(ft?.title ?? (focus.hit.titleInherited ? null : focus.hit.title) ?? 'No title yet for this subtask')}</div>
+      <div class="d-parent dim">${esc(tk.title ?? '')}</div>
+      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
+    </div>
+    <div class="d-body" data-tab="${state.tab}">${content}</div>`;
+    $('.d-body', el).scrollTop = top;
+    hydrateSteps();
+    return;
+  }
   el.innerHTML = `<div class="d-head">
       <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span>
         ${tk.jiraStatus ? `<span class="chip info">${esc(tk.jiraStatus)}</span>` : ''}
@@ -624,6 +656,7 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-act]'))) {
     const act = el.dataset.act;
     if (act === 'close') closeDetail();
+    else if (act === 'parent-only') { state.hit = null; state.scope = null; renderMain(); renderDetail(); }
     else if (act === 'close-viewer') { state.viewer = null; showViewer(); }
     else if (act === 'prev') stepViewer(-1);
     else if (act === 'next') stepViewer(1);

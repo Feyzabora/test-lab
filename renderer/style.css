@@ -433,3 +433,8 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 /* the terminal measures its own box: the padding sits outside it, so its columns are the visible ones */
 #chat-console .term { position: relative; overflow: hidden; }
 #chat-console .term-in { width: 100%; height: 100%; }
+
+/* a subtask's row opens its parent's panel focused on the subtask */
+#detail .d-parent { font-size: 12px; margin: -2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#detail .sub-focus .sf-row { display: flex; gap: 8px; align-items: center; margin: 3px 0; }
+#detail .sub-focus [data-act="parent-only"] { color: var(--accent); }
