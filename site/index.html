@@ -191,8 +191,6 @@
     th { font: 600 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); background: #0e1217; }
     td:first-child { font-family: var(--mono); color: var(--bright); white-space: nowrap; font-size: 13.5px; }
     td { color: var(--dim); }
-    .limits { columns: 2; column-gap: 40px; margin-top: 18px; }
-    .limits li { break-inside: avoid; }
 
     /* getting started */
     .start { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
@@ -257,7 +255,6 @@
       .hero { padding: 116px 0 50px; }
       .nav-cta .btn.ghost { display: none; }
       .cards { grid-template-columns: 1fr; }
-      .limits { columns: 1; }
       thead { display: none; }
       table, tbody, tr, td { display: block; }
       tr { border-bottom: 1px solid var(--line); }
@@ -589,19 +586,6 @@
       </table>
     </div>
 
-    <div class="reveal" style="margin-top:48px">
-      <h3>Limits, honestly</h3>
-      <ul class="list limits">
-        <li>Only the macOS (Apple silicon) build has been made, and it is unsigned. Windows and Linux are configured but unbuilt.</li>
-        <li>Jira Cloud only.</li>
-        <li>One ticket runs at a time. A run in flight when the app quits is marked interrupted, not resumed.</li>
-        <li>Supervised mode can mean many prompts on a real ticket; there is no “allow for the rest of this run” yet.</li>
-        <li>Runs need Node.js and npm; Playwright downloads its browsers into the project on first use.</li>
-        <li>Video evidence needs <code>ffmpeg</code> on the computer.</li>
-        <li>Claude Code mode needs Claude Code 2.1.326 or newer; your own Claude Code settings, plugins and skills are not loaded into runs.</li>
-        <li>The spending limit per ticket is the run's estimated cost.</li>
-      </ul>
-    </div>
   </div>
 </section>
 

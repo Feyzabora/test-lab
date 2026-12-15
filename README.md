@@ -38,7 +38,6 @@ SHOP-101  Checkout with a saved card                      ready for approval
 - [Onboarding: the workflow builder](#onboarding-the-workflow-builder)
 - [The board](#the-board)
 - [Safety](#safety)
-- [Limits, honestly](#limits-honestly)
 - [Attach to an existing QA loop](#attach-to-an-existing-qa-loop)
 - [Configuration](#configuration)
 - [Development](#development)
@@ -149,17 +148,6 @@ The projects header shows the Achilles version in use and an **auto-update** swi
 **Secrets.** Passwords, secret properties, the Jira token, the GitHub token and the Claude key are encrypted with the operating system's keychain and never shown again. They reach a run as environment variables, not in the prompt; any of them appearing in the agent's output is replaced with `••••••` before it is written to the run log, shown in the window or put in a draft.
 
 **Publish refusal.** Commands that publish (git push in any spelling Test Lab recognises, GitHub CLI pull requests, issues, releases and API calls, package publishing, direct writes to Jira) are refused in both supervised and autonomous mode. Reading a pull request with the GitHub CLI is allowed, since that is how a pre-merge stage finds the change. This is a pattern check on the command line, not a sandbox: a determined script could still reach the network, so run Test Lab with credentials that cannot push to protected branches.
-
-## Limits, honestly
-
-- Only the macOS (Apple silicon) build has been made and it is unsigned. Windows and Linux are configured but unbuilt.
-- Jira Cloud only.
-- Runs need Node.js and npm on the computer; Playwright downloads its browsers into the project on first use.
-- Supervised mode (the default) asks before every command that changes something, which on a real ticket can be many prompts; there is no "allow for the rest of this run" yet. Read-only commands run without asking.
-- One ticket runs at a time. A run in flight when the app quits is marked interrupted, not resumed.
-- Claude Code mode needs Claude Code 2.1.326 or newer on the computer. Runs use its built-in plugins and the Achilles copy Test Lab provides; your own Claude Code settings, plugins and skills are not loaded into runs.
-- The spending limit per ticket is the run's estimated cost, not a charge.
-- Video evidence needs `ffmpeg` on the computer; the GPL-licensed bundled copy Achilles would otherwise use is left out of the build.
 
 ## Attach to an existing QA loop
 
