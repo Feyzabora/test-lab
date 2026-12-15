@@ -69,7 +69,7 @@ function clean(p, old = {}) {
     environments: list(p.environments, 10).map((e) => ({ name: str(e?.name, 40), url: str(e?.url, 300), envFile: /^\.env[\w.-]*$/.test(str(e?.envFile, 80)) ? str(e.envFile, 80) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
     accounts: list(p.accounts, 20).map((a) => ({ label: str(a?.label, 60), username: str(a?.username, 200), env: str(a?.env, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
     team: list(p.team, 200).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
-    agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Math.max(1, Math.min(200, Number(p.agent?.budgetUsd) || 15)), autonomy: p.agent?.autonomy === 'autonomous' ? 'autonomous' : 'supervised' },
+    agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Math.max(1, Math.min(200, Number(p.agent?.budgetUsd) || 15)), autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
     notes: str(p.notes, 4000),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
     properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
