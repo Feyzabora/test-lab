@@ -56,13 +56,14 @@ async function discoverJira(client, project) {
   const subCands = types.filter((t) => t.subtask && /rework|defect|bug|fix|issue found/i.test(t.type)).map((t) => t.type);
   const stdCands = types.filter((t) => !t.subtask && /^(bug|defect)s?$/i.test(t.type)).map((t) => t.type);
   const counts = {};
+  const many = (n) => (n >= 100 ? '100 or more' : String(n)); // the search reads at most 100
   for (const ty of [...subCands, ...stdCands]) counts[ty] = await recentOf(ty);
   const linkTypes = client.linkTypes ? await client.linkTypes().catch(() => []) : [];
   const linkType = linkTypes.find((l) => /^relates?$/i.test(l.name))?.name ?? linkTypes.find((l) => /block/i.test(l.name))?.name ?? linkTypes[0]?.name ?? 'Relates';
   const bestSub = subCands.sort((a, b) => counts[b] - counts[a])[0] ?? null; const bestStd = stdCands.sort((a, b) => counts[b] - counts[a])[0] ?? null;
   let defects;
-  if (bestSub && counts[bestSub] >= (bestStd ? counts[bestStd] : 0) && counts[bestSub] > 0) defects = { mode: 'subtask', issueType: bestSub, linkType, reason: `${counts[bestSub]} "${bestSub}" sub-task${counts[bestSub] === 1 ? ' was' : 's were'} created in the last 90 days${bestStd ? `, against ${counts[bestStd]} "${bestStd}" issue${counts[bestStd] === 1 ? '' : 's'}` : ''}, so defects look like they are filed as sub-tasks of the ticket.` };
-  else if (bestStd && counts[bestStd] > 0) defects = { mode: 'issue', issueType: bestStd, linkType, reason: `${counts[bestStd]} "${bestStd}" issue${counts[bestStd] === 1 ? ' was' : 's were'} created in the last 90 days${bestSub ? ` and ${counts[bestSub]} "${bestSub}" sub-tasks` : ''}, so defects look like their own issues, linked to the ticket.` };
+  if (bestSub && counts[bestSub] >= (bestStd ? counts[bestStd] : 0) && counts[bestSub] > 0) defects = { mode: 'subtask', issueType: bestSub, linkType, reason: `${many(counts[bestSub])} "${bestSub}" sub-task${counts[bestSub] === 1 ? ' was' : 's were'} created in the last 90 days${bestStd ? `, against ${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? '' : 's'}` : ''}, so defects look like they are filed as sub-tasks of the ticket.` };
+  else if (bestStd && counts[bestStd] > 0) defects = { mode: 'issue', issueType: bestStd, linkType, reason: `${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? ' was' : 's were'} created in the last 90 days${bestSub ? ` and ${many(counts[bestSub])} "${bestSub}" sub-tasks` : ''}, so defects look like their own issues, linked to the ticket.` };
   else defects = { mode: 'comment', issueType: bestSub ?? bestStd ?? '', linkType, reason: 'No defect type was used lately, so defects are proposed to go in the comment. Choose how your team reports them.' };
   // statuses a ticket has left the team's hands in: never picked up, commented on or moved, except where a pass goes
   const never = done.filter((x) => x !== pass);
@@ -91,7 +92,7 @@ async function discoverJira(client, project) {
     reasons: {
       trigger: trigger ? `"${trigger}" reads like the status where work waits for testing${statuses.find((s) => s.name === trigger)?.count ? ` (${statuses.find((s) => s.name === trigger).count} of the last ${recent.length} updated tickets are in it)` : ''}.` : 'No status name mentions testing or QA, so choose where tickets wait for a tester.',
       onPass: pass ? `"${pass}" looks like where a ticket goes once it is tested.` : 'Choose where a passed ticket should go, or leave it where it is.',
-      onFail: fail ? `"${fail}" looks like where a ticket goes back to when something is wrong.` : reworkSubtask ? `The project has a "${reworkSubtask}" sub-task type, so failures are probably filed as sub-tasks and the ticket stays where it is. Test Lab lists the defects in its comment; it does not file sub-tasks yet.` : 'Choose where a failed ticket should go, or leave it where it is.',
+      onFail: fail ? `"${fail}" looks like where a ticket goes back to when something is wrong.` : reworkSubtask ? `The project has a "${reworkSubtask}" sub-task type, so failures are probably filed as sub-tasks and the ticket stays where it is. Test Lab files them that way (set on the "How you work" step).` : 'Choose where a failed ticket should go, or leave it where it is.',
       types: Object.keys(typeCounts).length ? `In "${trigger}" now: ${Object.entries(typeCounts).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${t} ${n}`).join(', ')}.` : '',
       never: never.length ? `"${never.join('", "')}" ${never.length === 1 ? 'is' : 'are'} in Jira's done category: work there has left the team's hands, so Test Lab is proposed to leave it alone.` : '',
       assignedTo: testerField ? `Tickets in "${trigger}" have a "${testerField.name}" field (${testerField.used} set), so it is proposed to pick up only tickets where you are the ${testerField.name}.` : '',
