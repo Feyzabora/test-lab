@@ -564,7 +564,7 @@ function renderDetail() {
     return;
   }
   el.innerHTML = `<div class="d-head">
-      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${runCtlHtml()}</span>
+      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span>
         ${tk.jiraStatus ? `<span class="chip info">${esc(tk.jiraStatus)}</span>` : ''}
         ${tk.signedOff ? '<span class="chip ok">signed off</span>' : ''}
         ${tk.filed.total ? `<span class="chip ${tk.filed.notFixed ? 'fail' : tk.filed.fixed === tk.filed.total ? 'ok' : 'warn'}">${tk.filed.total} filed · ${tk.filed.fixed} fixed</span>` : ''}
@@ -590,12 +590,17 @@ async function refreshRunCtl(key = state.ticket) {
     const t = s?.tickets?.find((x) => x.key === key);
     if (!t) continue;
     const active = s.active?.key === key ? s.active : null;
-    found = { key, pid: p.id, t, active, canRun: !s.active && !['running', 'needs-you', 'posting'].includes(t.state) };
+    // the first project that has the ticket, unless a later one is running it
+    if (!found || active) found = { key, pid: p.id, t, active, canRun: !s.active && !['running', 'needs-you', 'posting'].includes(t.state) };
     if (active) break;
   }
   if (state.ticket !== key) return;
   state.runCtl = found;
-  const el = $('#d-runctl'); if (el) el.innerHTML = runCtlHtml();
+  // replace the buttons only when they change: a run sends many events, and swapping a button between mousedown and
+  // mouseup swallows the click
+  const html = runCtlHtml(); const el = $('#d-runctl');
+  if (el && html !== state.runCtlHtml) el.innerHTML = html;
+  state.runCtlHtml = html;
 }
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
@@ -609,7 +614,9 @@ async function runCtl(el) {
   state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
   await refreshRunCtl(key);
 }
-window.lab.studio.onChanged(() => { if (state.ticket) refreshRunCtl(); });
+// project events arrive one per run event: refresh at most every 300 ms, after the burst
+let runCtlTimer = null;
+window.lab.studio.onChanged(() => { clearTimeout(runCtlTimer); if (state.ticket) runCtlTimer = setTimeout(() => refreshRunCtl(), 300); });
 
 async function openTicket(key, hit = null) {
   if (state.ticket !== key) { state.detail = null; state.tab = 'overview'; state.kind = 'all'; }
