@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          ROOT="$PWD"; W="$RUNNER_TEMP/npx-check"; mkdir -p "$W/src" "$W/install"
+          ROOT="$PWD"; W="$(cygpath -u "$RUNNER_TEMP")/npx-check"; mkdir -p "$W/src" "$W/install"
           git archive HEAD | tar -x -C "$W/src"
           cd "$W/src" && node scripts/npm-package.js && npm pack --ignore-scripts --silent > ../tarball.txt
           cd "$W/install" && npm init -y > /dev/null && npm install "$W/src/$(tail -1 ../tarball.txt)" --no-audit --no-fund
