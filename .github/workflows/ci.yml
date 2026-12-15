@@ -28,6 +28,20 @@ jobs:
       - name: Window tests
         run: npm run test:window
 
+      - name: Launcher .dmg builds, and the launcher installs the latest Test Lab
+        if: runner.os == 'macOS'
+        run: |
+          set -e
+          bash -n launcher/launch.sh
+          npm run dist:launcher
+          hdiutil verify dist/Test-Lab-Launcher-*.dmg
+          M=$(mktemp -d); hdiutil attach -nobrowse -readonly -mountpoint "$M" dist/Test-Lab-Launcher-*.dmg
+          test -x "$M/Test Lab Launcher.app/Contents/MacOS/launch" && test -L "$M/Applications"
+          codesign --verify "$M/Test Lab Launcher.app"
+          TEST_LAB_LAUNCHER_DIR="$RUNNER_TEMP/launcher" "$M/Test Lab Launcher.app/Contents/MacOS/launch" --no-open
+          ls "$RUNNER_TEMP/launcher"/*/node_modules/.bin/test-lab
+          hdiutil detach "$M"
+
       - name: Claude Code installed with npm is found (Windows .cmd shim)
         if: runner.os == 'Windows'
         shell: bash

@@ -23,6 +23,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal((await client.myself()).name, 'Tess Tester');
   await assert.rejects(() => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'wrong', baseUrl: jira.url }).myself(), /refused the sign-in/);
   assert.throws(() => createJiraClient({ site: 'not a site', email: 'a', token: 'b' }), /Jira site/);
+  const listed = await client.projects();
+  assert.equal(listed.length, 150, 'every page of projects'); assert(listed.some((x) => x.key === 'SHOP'), 'a project past the first 100 is listed');
+  assert.equal((await client.team('BIG')).length, 450, 'every page of assignable people');
+  console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included; all 450 assignable people over three pages');
   // a project whose hand-over status is "Ready to deploy" and whose only other done status is "Done"
   const fakeJira = (names) => ({ statuses: async () => [{ type: 'Task', subtask: false, statuses: names.map(([name, category]) => ({ name, category })) }], team: async () => [], search: async () => [], userFields: async () => [], linkTypes: async () => [] });
   const rtd = await discoverJira(fakeJira([['Backlog', 'new'], ['In Progress', 'indeterminate'], ['Testing', 'indeterminate'], ['Ready to deploy', 'indeterminate'], ['Done', 'done']]), 'PAY');
@@ -50,6 +54,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   for (const bad of ['ANTHROPIC_API_KEY', 'PATH', 'ADMIN_PASSWORD', 'NODE_OPTIONS']) assert.equal(projects.save({ ...saved.project, properties: [{ name: bad, value: 'x' }] }).ok, false, bad);
   assert.equal(projects.save({ ...saved.project, properties: [{ name: 'A_KEY', value: '1' }, { name: 'a-key', value: '2' }] }).ok, false, 'duplicate');
   console.log('3b properties: names normalised, secret value not kept in the project, reserved and duplicate names refused');
+  const withPreview = (previewUrl) => projects.save({ ...saved.project, practices: { ...saved.project.practices, preMerge: { where: 'preview', previewUrl } } });
+  const noUrl = withPreview(''); assert.equal(noUrl.ok, false); assert(noUrl.problems.some((m) => /Give the address pattern/.test(m)), 'empty: asks for the address');
+  const spaced = withPreview('https://{branch}.feature.example.test (IE: https://{branch}.feature.example.ie)');
+  assert.equal(spaced.ok, false); assert(spaced.problems.some((m) => /no spaces/.test(m) && m.includes('(IE:')), 'invalid: says why and quotes what was typed');
+  assert(!spaced.problems.some((m) => /Give the address pattern/.test(m)), 'invalid is not reported as missing');
+  const good = withPreview(' https://{branch}.feature.example.test '); assert(good.ok); assert.equal(good.project.practices.preMerge.previewUrl, 'https://{branch}.feature.example.test');
+  const back = projects.save(saved.project); assert(back.ok); Object.assign(saved, back);
+  console.log('3c preview address: a missing one and a malformed one get different messages; a valid one is kept trimmed');
   assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
   const notes = []; let started = null;
   const fake = createFakeEngine();

@@ -152,7 +152,7 @@ function builderStep() {
       ${field('Check Jira every', `${select('wf.pollMinutes', [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']])}`)}
       <h3>Team <span class="faint">${b.team.length} people who can be assigned</span></h3>
       <p class="dim">Roles are a reading of who holds tickets in which status. They tell the agent who to address; correct what is wrong.</p>
-      <div class="s-team">${b.team.slice(0, 40).map((u, i) => `<div><span>${esc(u.name)}</span>${select(`team.${i}.role`, [['tester', 'tester'], ['developer', 'developer'], ['other', 'other']])}</div>`).join('')}</div>`;
+      <div class="s-team">${b.team.map((u, i) => [u, i]).sort((x, y) => (x[0].role === 'other') - (y[0].role === 'other')).map(([u, i]) => `<div><span>${esc(u.name)}</span>${select(`team.${i}.role`, [['tester', 'tester'], ['developer', 'developer'], ['other', 'other']])}</div>`).join('')}</div>`;
   }
   if (step === 'project') {
     const R = b.repoInfo;
@@ -300,7 +300,7 @@ function practicesStep() {
     <p class="dim">Only for a stage that tests the change before it merges: where that change can be reached.</p>
     ${radio('practices.preMerge.where', 'none', 'Nowhere before the merge')}
     ${radio('practices.preMerge.where', 'preview', 'A preview environment per pull request')}
-    ${pr.preMerge.where === 'preview' ? field('Preview address', `<input type="text" data-b="practices.preMerge.previewUrl" value="${esc(pr.preMerge.previewUrl)}" placeholder="https://pr-{number}.preview.example.com">`, '{number} becomes the pull request number, {branch} its branch.') : ''}
+    ${pr.preMerge.where === 'preview' ? field('Preview address', `<input type="text" data-b="practices.preMerge.previewUrl" value="${esc(pr.preMerge.previewUrl)}" placeholder="https://pr-{number}.preview.example.com">`, 'One web address, no spaces. {number} becomes the pull request number, {branch} its branch.') : ''}
     ${radio('practices.preMerge.where', 'local', 'This computer, from the code repositories')}
     ${pr.preMerge.where === 'local' ? `${field('Code repositories', `<textarea data-b="codeReposText" rows="2" placeholder="/path/to/frontend\n/path/to/backend">${esc(b.codeReposText)}</textarea>`, 'One folder per line. The agent checks the branch out in a worktree of its own and never changes your checkouts.')}
       ${field('Start command', `<input type="text" data-b="practices.preMerge.start" value="${esc(pr.preMerge.start)}" placeholder="docker compose up -d && npm run dev">`)}` : ''}
@@ -365,6 +365,9 @@ function canLeave() {
   if (step === 'practices') {
     if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type defects are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
+    const pm = b.practices.preMerge; const url = String(pm.previewUrl ?? '').trim();
+    if (pm.where === 'preview' && !url) return 'Give the preview address under Before merge, such as https://pr-{number}.preview.example.com.';
+    if (pm.where === 'preview' && !/^https?:\/\/\S+$/.test(url)) return 'The preview address must be one web address starting with http:// or https://, with no spaces. Put notes about other environments in "Anything the agent should know" on the Application step.';
     for (const st of allBuilderStages(b)) for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`;
   }
   return null;

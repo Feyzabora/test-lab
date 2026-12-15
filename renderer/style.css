@@ -330,6 +330,9 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 /* projects: workflow builder and board */
 #studio { position: fixed; inset: 0; z-index: 25; background: var(--bg); display: flex; flex-direction: column; }
 #studio input, #studio select, #studio textarea { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font: inherit; min-width: 0; }
+#studio select { appearance: none; -webkit-appearance: none; padding-right: 28px; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
 #studio input:focus, #studio select:focus, #studio textarea:focus { border-color: var(--accent); outline: none; }
 .s-head { display: flex; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); letter-spacing: .08em; }
 .s-head select { letter-spacing: 0; }
