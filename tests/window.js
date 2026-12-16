@@ -25,7 +25,13 @@ fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.
   const fakeHome = path.join(T, 'home'); const job = 'c0ffee12';
   fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
-  const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: path.join(__dirname, 'fake-claude-tui.js'), TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log') } };
+  // Windows runs programs through npm-style .cmd shims, which the app resolves to node and the script they name
+  let tuiBin = path.join(__dirname, 'fake-claude-tui.js');
+  if (process.platform === 'win32') {
+    const dir = path.join(T, 'bin'); fs.mkdirSync(dir); fs.copyFileSync(tuiBin, path.join(dir, 'fake-claude-tui.js'));
+    tuiBin = path.join(dir, 'claude.cmd'); fs.writeFileSync(tuiBin, '@node "%~dp0\\fake-claude-tui.js" %*\r\n');
+  }
+  const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log') } };
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   for (const step of ['studio', 'jql', 'settings', 'console'].filter((x) => !only.length || only.includes(x))) {
     const r = await new Promise((resolve) => {
