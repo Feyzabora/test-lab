@@ -89,10 +89,6 @@ module.exports = (win, app) => {
       const banner = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; renderChat(); const b = document.querySelector('[data-chat="open-project"]'); const t = document.querySelector('.c-banner')?.innerText.replace(/\\n/g, ' ').slice(0, 160); studio.sel = null; b?.click(); await new Promise((r) => setTimeout(r, 600)); chat.open = false; renderChat(); return JSON.stringify({ t, button: b?.innerText, sel: studio.sel }); })()`);
       log('8c loop panel banner:', banner);
       if (!/open SHOP-101/.test(banner) || !/"sel":"SHOP-101"/.test(banner)) throw new Error(`the loop panel banner does not lead to the ticket: ${banner}`);
-      // 8d the assistant's "test KEY" button queues the ticket in the project that covers its key (one runs at a time)
-      const runBtn = await js(`(async () => { chat.open = true; chat.mode = 'assistant'; chat.msgs.push({ role: 'bot', text: 'Use the button. [[run:SHOP-102]]' }); renderChat(); const b = [...document.querySelectorAll('[data-chat="act"]')].find((x) => x.dataset.what === 'run'); const label = b?.innerText; b?.click(); await new Promise((r) => setTimeout(r, 1500)); const note = chat.msgs.filter((m) => m.role === 'note').pop()?.text; const sel = studio.sel; chat.msgs = []; chat.open = false; renderChat(); studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); return JSON.stringify({ label, note, sel }); })()`);
-      log('8d assistant run button:', runBtn);
-      if (!/"label":"test SHOP-102/.test(runBtn) || !/queued in .*SHOP-101 is running/.test(runBtn) || !/"sel":"SHOP-102"/.test(runBtn)) throw new Error(`the assistant's run button did not queue the ticket: ${runBtn}`);
       // 8d the sprint tab and the search box list tickets with + queue / run now
       await click('[data-s=filter][data-i=sprint]'); await until(`studio.filterResult && studio.filterResult.ok`);
       const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group')?.innerText, rows: document.querySelectorAll('.s-list [data-s="run-key"], .s-list .s-ticket').length })`);
@@ -119,18 +115,31 @@ module.exports = (win, app) => {
       await click('[data-s=filter][data-i=""]'); await wait(200);
       log('8d sprint tab:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
-      // 8d without a coordinator, the console tab follows the project's run: its live log, and text sent to its agent
-      const conTab = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; await refreshFlight(); await setMode('console'); await new Promise((r) => setTimeout(r, 1200)); const log = document.querySelector('#run-con-log')?.innerText ?? ''; const flight = document.querySelector('.co-line')?.innerText ?? ''; document.querySelector('#run-con-in').value = 'Use the staging environment.'; await sendToRun(); await new Promise((r) => setTimeout(r, 300)); const note = runCon.note; return JSON.stringify({ handed: /Handing SHOP-101/.test(log), waiting: /waiting for you/.test(log), flight: flight.slice(0, 90), note }); })()`);
-      await shot('8d-run-console');
-      await js(`(() => { clearTimeout(runCon.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
-      log('8d console follows the project run:', conTab);
-      if (!/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab) || !/is testing SHOP-101/.test(conTab)) throw new Error(`the console does not follow the project run: ${conTab}`);
-      // 8h without a coordinator, the activity tab shows the project's run (not an empty "coordinator" chip)
-      const actTab = await js(`(async () => { chat.open = true; await refreshFlight(); await setMode('activity'); await new Promise((r) => setTimeout(r, 1200)); const el = document.querySelector('#chat .c-log.act'); const txt = el?.innerText ?? ''; const chip = [...el.querySelectorAll('[data-chat=agent]')].map((b) => b.textContent); return JSON.stringify({ head: el.querySelector('.filters')?.innerText.replace(/\\n/g, ' '), coordinatorChip: chip.length, delegated: /delegated/i.test(txt), waiting: /waiting for you/.test(txt) }); })()`);
-      await shot('8h-run-activity');
-      await js(`(() => { clearTimeout(runAct.timer); chat.open = false; chat.mode = 'assistant'; renderChat(); })()`);
-      log('8h activity follows the project run:', actTab);
-      if (!/SHOP · SHOP-101/.test(actTab) || !/"coordinatorChip":0/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the activity tab does not follow the project run: ${actTab}`);
+      // 8d without a coordinator, the console follows the project's run: its live log, and text sent to its agent; the
+      // top bar's button is now "console" and opens only that (no assistant, no activity tabs)
+      const conTab = await js(`(async () => { const btn = document.querySelector('#top [data-act=console]'); const chatBtn = !!document.querySelector('#top [data-act=chat]'); btn.click(); await new Promise((r) => setTimeout(r, 1500)); const log = document.querySelector('#run-con-log')?.innerText ?? ''; const head = document.querySelector('#chat .c-head')?.innerText.replace(/\\n/g, ' ') ?? ''; const tabs = document.querySelectorAll('#chat [data-chat=mode]').length; document.querySelector('#run-con-in').value = 'Use the staging environment.'; await sendToRun(); await new Promise((r) => setTimeout(r, 300)); const note = runCon.note; return JSON.stringify({ button: btn.innerText.trim(), chatBtn, head: head.slice(0, 60), tabs, handed: /Handing SHOP-101/.test(log), waiting: /waiting for you/.test(log), note }); })()`);
+      await js(`(() => { studio.open = false; renderStudio(); placeConsole(); })()`); await wait(300); await shot('8d-run-console'); await js(`(() => { studio.open = true; renderStudio(); })()`);
+      await js(`(() => { closeChat(); })()`);
+      log('8d console button and console:', conTab);
+      if (!/"button":"▸_ console","chatBtn":false/.test(conTab) || !/"head":"CONSOLE/.test(conTab) || !/"tabs":0/.test(conTab) || !/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab)) throw new Error(`the console button does not open the run's console: ${conTab}`);
+      // 8h the ticket's own Activity tab shows that ticket's project run (the agent's messages and its Achilles delegation)
+      const actTab = await js(`(async () => { await openTicket('SHOP-101'); document.querySelector('#detail .tabs [data-tab=activity]').click(); await new Promise((r) => setTimeout(r, 1500)); const el = document.querySelector('#t-actlog'); const txt = el?.innerText ?? ''; return JSON.stringify({ tabs: [...document.querySelectorAll('#detail .tabs [data-tab]')].map((b) => b.dataset.tab).join(','), head: document.querySelector('.t-act > .faint')?.innerText, runs: document.querySelectorAll('.t-act [data-tc=run]').length, delegated: /delegated/i.test(txt), waiting: /asked you/.test(txt) }); })()`);
+      await js(`(() => { studio.open = false; renderStudio(); })()`); await wait(300); await shot('8h-ticket-activity');
+      await js(`(async () => { document.querySelector('#detail .tabs [data-tab=assistant]').click(); await askTicket('SHOP-101', 'Why is the run waiting?'); })()`); await wait(300); await shot('8h-board-assistant'); await js(`(() => { studio.open = true; renderStudio(); })()`);
+      log('8h ticket activity follows its run:', actTab);
+      if (!/assistant,activity"/.test(actTab) || !/SHOP · the runs of SHOP-101/.test(actTab) || !/"runs":1/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the ticket's activity tab does not follow its run: ${actTab}`);
+      await js(`closeDetail()`);
+      // 8j the ticket's assistant (Projects pane): it answers from the ticket's context (here, the fixture Achilles
+      // report, with the account password masked) through a claude without tools, and its message for the testing
+      // agent goes to the running run only after a yes
+      const asst = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=assistant]').click(); await new Promise((r) => setTimeout(r, 800)); const ctx = paneOf('SHOP-101')?.querySelector('.t-ctx')?.innerText.replace(/\\n/g, ' ') ?? ''; await askTicket('SHOP-101', 'What did the testing find?'); const box = paneOf('SHOP-101'); const text = box.querySelector('.t-log').innerText; const btn = box.querySelector('[data-tc=send-agent]'); return JSON.stringify({ ctx: ctx.slice(0, 220), report: /qa-fixture1\\/reports\\/repro-f1.md: The basket total drops the delivery fee/.test(text), masked: !text.includes('hunter2-fixture') && /signed in with ••••••/.test(text), tools: /Tools: none/.test(text), state: (/State: ([^.]*)/.exec(text) ?? [])[1], button: btn?.innerText }); })()`);
+      await shot('8j-ticket-assistant');
+      log('8j ticket assistant:', asst);
+      if (!/"report":true,"masked":true,"tools":true/.test(asst) || !/"button":"send to the running agent →"/.test(asst) || !/Achilles run folder/.test(asst)) throw new Error(`the ticket assistant does not answer from the ticket's context: ${asst}`);
+      const sent = await js(`(async () => { paneOf('SHOP-101').querySelector('[data-tc=send-agent]').click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' ').slice(0, 80); paneOf('SHOP-101').querySelector('[data-tc=yes]').click(); await new Promise((r) => setTimeout(r, 1200)); const ev = await window.lab.studio.events(studio.pid, studio.status.active.runId); return JSON.stringify({ confirm, note: chatOf('SHOP-101').msgs.at(-1).text, reached: ev.events.some((e) => e.kind === 'you' && /Re-test step 3/.test(e.text ?? '')) }); })()`);
+      log('8j message for the running agent:', sent);
+      if (!/"confirm":"Send this to the running agent\?/.test(sent) || !/"reached":true/.test(sent)) throw new Error(`the assistant's message does not reach the running agent after a yes: ${sent}`);
+      await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
@@ -141,6 +150,11 @@ module.exports = (win, app) => {
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('.s-pane .s-note').innerText.replace(/\\n/g, ' ')`));
       await shot('10-posted');
+      // 8k after the run, the same message offers to continue the finished run in its own session, behind a yes that
+      // says the new draft still waits for approval (cancelled here, so the steps below keep their state)
+      const follow = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=assistant]').click(); await new Promise((r) => setTimeout(r, 600)); await askTicket('SHOP-101', 'Have it re-test step 3.'); const box = paneOf('SHOP-101'); const btn = [...box.querySelectorAll('[data-tc=send-agent]')].at(-1); const label = btn?.innerText; btn?.click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' '); paneOf('SHOP-101').querySelector('[data-tc=no]').click(); studio.pane = 'activity'; renderStudio(); return JSON.stringify({ label, confirm: confirm?.slice(0, 400), state: studio.status.tickets.find((t) => t.key === 'SHOP-101').state }); })()`);
+      log('8k follow-up on a finished run:', follow);
+      if (!/"label":"continue the run with this →"/.test(follow) || !/Nothing reaches Jira until you approve that draft/.test(follow) || !/"state":"posted"/.test(follow)) throw new Error(`a finished run is not offered a follow-up behind approval: ${follow}`);
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));
       // secrets never reach the window or sit readable on disk
       const leak = await js(`(async () => { const all = document.documentElement.outerHTML + JSON.stringify(await window.lab.studio.state()) + JSON.stringify(await window.lab.studio.status(studio.pid)) + JSON.stringify(studio); return ['stub-token', 'hunter2-fixture', 'sk-ant-fixture', 'bs-window-secret', 'window-env-secret', 'gh-window-secret'].filter(s => all.includes(s)); })()`);

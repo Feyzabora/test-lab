@@ -61,6 +61,7 @@ module.exports = function startJira() {
       if (m && issues[m[1]]) {
         const i = issues[m[1]];
         if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i });
+        if (m[2] === '/comment' && req.method === 'GET') return send(200, { comments: [...writes.filter((w) => w.kind === 'comment' && w.key === m[1]).map((w) => ({ author: { displayName: 'Test Lab' }, created: '2026-12-01T10:00:00.000Z', body: w.body })), { author: { displayName: 'Dev Person' }, created: '2026-11-30T09:00:00.000Z', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fixed in build 412, please retest the coupon path.' }] }] } }].reverse() });
         if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body }); return send(201, { id: String(9000 + writes.length) }); }
         if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested' } }, { id: '41', name: 'Send back', to: { name: 'Rework' } }, { id: '51', name: 'Close', to: { name: 'Done' } }, { id: '61', name: 'To test', to: { name: 'Ready for QA' } }] });
         if (m[2] === '/transitions' && req.method === 'POST') { const b = JSON.parse(body); const to = { 31: 'Tested', 41: 'Rework', 51: 'Done', 61: 'Ready for QA' }[b.transition.id] ?? 'Rework'; i.fields.status.name = to; writes.push({ kind: 'move', key: m[1], to }); return send(204); }

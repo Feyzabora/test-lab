@@ -13,7 +13,8 @@ const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
 const { coordination, forceCoordinator, rememberIn } = require('./coordination');
-const { createAssistant, sendToCoordinator } = require('./assistant');
+const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
+const { ticketContext } = require('./product/ticket');
 const os = require('node:os');
 const loop = require('./loop');
 
@@ -44,7 +45,7 @@ let product = null;
 let model = null;
 let digest = '';
 let jira = null;
-let assistant = null;
+const assistants = new Map(); // ticket key -> its assistant
 
 // A window started from the Finder or Start menu gets a short PATH, so the usual install places are checked too.
 function findBin(name, override) {
@@ -100,17 +101,6 @@ function loopStatus() {
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
   return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null };
 }
-// The projects the assistant may offer a run in: names and keys, what runs and what waits. No settings, no secrets.
-function projectBrief() {
-  if (!product) return [];
-  try {
-    return (product.projects.all().projects ?? []).map((p) => {
-      const st = product.pipeline.status(p.id);
-      return { name: p.name, jiraKey: p.jira?.projectKey, watching: !!st.on, running: st.active?.key ?? null, waitingForYou: !!st.active?.requests?.length,
-        queued: st.tickets.filter((t) => t.state === 'queued').slice(0, 10).map((t) => t.key) };
-    });
-  } catch { return []; }
-}
 function productHealth() {
   if (!product) return null;
   const all = product.projects.all().projects ?? [];
@@ -149,20 +139,19 @@ async function watchHealth() {
 }
 
 // What the assistant is told each turn: only what the window already shows. No file contents, no secret values.
-function assistantState() {
-  const co = coordination(model);
-  const pub = publicModel(model);
-  const brief = (i) => ({ key: i.subtask ?? i.ticket, parent: i.subtask ? i.ticket : undefined, lane: i.lane, title: i.title ?? undefined, outcome: i.outcome ?? undefined, at: i.at ?? undefined, jiraStatus: i.event?.status, why: i.why ?? undefined, elsewhere: i.elsewhere ?? undefined });
-  const set = describeSettings();
+// The board's reading of a ticket, cut down for the ticket assistant: results, defects, writes, criteria.
+function boardBrief(d) {
+  const clip = (v, n) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
   return {
-    now: new Date().toISOString(), workspace: model.workspace, lanes: pub.lanes,
-    coordinator: co.coordinator ? { name: co.coordinator.name, state: co.coordinator.state, detail: co.coordinator.detail, updatedAt: co.coordinator.updatedAt, needs: co.coordinator.needs } : null,
-    inFlight: co.tickets, verifyChangeSteps: co.workflowSteps,
-    loop: pub.loop,
-    upcoming: pub.items.filter((i) => i.status === 'upcoming' && i.lane !== 'unrouted').slice(0, 15).map(brief),
-    recentlyDone: pub.items.filter((i) => i.status === 'done').slice(0, 12).map(brief),
-    projects: projectBrief(),
-    setup: { needsOnboarding: set.needsOnboarding, checks: set.checks.map((c) => ({ what: c.label, ok: c.ok })), missing: set.groups.map((g) => ({ section: g.id, fields: g.fields.filter((f) => !f.set && !f.optional).map((f) => f.label) })).filter((g) => g.fields.length), jira: set.jira.state },
+    title: d.ticket?.title ?? null, jiraStatus: d.ticket?.jiraStatus ?? null,
+    criteria: d.criteria ?? null,
+    stages: (d.stages ?? []).slice(-10).map((x) => ({ stage: x.stage ?? x.name ?? null, outcome: x.outcome ?? null, at: x.at ?? null, runId: x.runId ?? null })),
+    scenarios: (d.scenarios ?? []).slice(0, 60).map((x) => ({ id: x.id, title: x.title ?? null, result: x.result ?? x.status ?? null })),
+    defects: (d.bugs ?? []).map((b) => ({ id: b.id, verdict: b.verdict, severity: b.severity, title: b.title, steps: b.steps, expected: b.expected, actual: b.actual, rootCause: b.rootCause, nextAction: b.nextAction, filed: b.filed })),
+    writes: (d.writes ?? []).slice(0, 20), reworks: (d.reworks ?? []).map((r) => ({ key: r.key, title: r.title ?? null, status: r.status ?? null })),
+    verification: d.verification ?? null,
+    runs: (d.runs ?? []).slice(-6).map((r) => ({ id: r.id ?? r.run ?? null, workflow: r.workflow ?? null, outcome: r.outcome ?? r.status ?? null, dir: r.dir })),
+    answered: clip(JSON.stringify(d.answered ?? []), 3000),
   };
 }
 
@@ -344,15 +333,40 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('jira-test', (_e, creds) => jira.test(creds ?? {}));
   ipcMain.handle('jira-refresh', async () => { const n = await fetchTitles(true); return { updated: n, ...jira.status() }; });
-  assistant = createAssistant({ dir: path.join(app.getPath('userData'), 'assistant'), bin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN) });
   ipcMain.handle('coordination', () => coordination(model));
-  ipcMain.handle('chat-ask', async (e, text) => {
-    const body = String(text ?? '').trim().slice(0, 8000);
-    if (!body) return { ok: false, error: 'Nothing to send' };
-    return assistant.ask(body, assistantState(), (ev) => { if (!e.sender.isDestroyed()) e.sender.send('chat-event', ev); });
+  // The ticket assistant: one conversation per ticket, fed everything Test Lab knows about that ticket on every message.
+  const ticketChat = (key) => {
+    if (!assistants.has(key)) {
+      if (assistants.size >= 12) { const [old, a] = assistants.entries().next().value; a.stop(); assistants.delete(old); }
+      assistants.set(key, createAssistant({ dir: path.join(app.getPath('userData'), 'assistant'), bin: process.env.TEST_LAB_ASSISTANT_BIN || findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), system: TICKET_SYSTEM, tag: 'ticket' }));
+    }
+    return assistants.get(key);
+  };
+  const KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/;
+  const readTicket = async (key) => {
+    let board = null;
+    try { const d = ticketDetail(model, key); if (d) board = boardBrief(d); } catch { board = null; }
+    const co = coordination(model);
+    const flight = co.tickets.find((t) => t.ticket === key || t.subtask === key);
+    const coordinator = co.coordinator || flight ? { running: !!co.coordinator, name: co.coordinator?.name ?? null, state: co.coordinator?.state ?? null, inFlight: flight ?? null } : null;
+    return ticketContext({ key, projects: product.projects, pipeline: product.pipeline, jiraFor: product.jiraFor, board, coordinator, workspace: model?.workspace ?? null });
+  };
+  ipcMain.handle('ticket-context', async (_e, key) => {
+    if (!KEY_RE.test(String(key)) || !product) return { ok: false, error: 'That is not a ticket key' };
+    const { context, reach } = await readTicket(String(key));
+    return { ok: true, sources: context.sources, jiraError: context.jira?.error ?? null, reach, size: JSON.stringify(context).length };
   });
-  ipcMain.handle('chat-stop', () => { assistant.stop(); return true; });
-  ipcMain.handle('chat-reset', () => { assistant.reset(); return true; });
+  ipcMain.handle('ticket-ask', async (e, key, text) => {
+    const k = String(key); const body = String(text ?? '').trim().slice(0, 8000);
+    if (!KEY_RE.test(k) || !product) return { ok: false, error: 'That is not a ticket key' };
+    if (!body) return { ok: false, error: 'Nothing to send' };
+    const a = ticketChat(k);
+    if (a.busy()) return { ok: false, error: 'Still answering the previous message' };
+    const { context } = await readTicket(k);
+    return a.ask(body, context, (ev) => { if (!e.sender.isDestroyed()) e.sender.send('ticket-chat-event', { key: k, ...ev }); });
+  });
+  ipcMain.handle('ticket-stop', (_e, key) => { assistants.get(String(key))?.stop(); return true; });
+  ipcMain.handle('ticket-reset', (_e, key) => { assistants.get(String(key))?.reset(); assistants.delete(String(key)); return true; });
   ipcMain.handle('coordinator-send', (_e, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), sessionId: coordination(model).coordinator?.sessionId ?? null, text }));
   setInterval(watchHealth, 20_000); watchHealth();
   ipcMain.handle('loop-status', () => loopStatus());
@@ -390,5 +404,5 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('before-quit', () => { assistant?.stop(); closeConsole(); product?.close(); });
+app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

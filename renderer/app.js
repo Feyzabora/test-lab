@@ -11,7 +11,7 @@ const state = {
   ticket: null, hit: null, tab: 'overview', detail: null, detailSig: '', kind: 'all',
   open: new Set(), lazy: {}, lists: {}, viewer: null, showWorking: false, stepInfo: {}, stepsCache: new Map(), onboarded: false,
 };
-const TABS = ['overview', 'scenarios', 'evidence', 'bugs', 'docs', 'posts'];
+const TABS = ['overview', 'scenarios', 'evidence', 'bugs', 'docs', 'posts', 'assistant', 'activity'];
 
 // ---------- formatting ----------
 function ago(iso) {
@@ -535,6 +535,19 @@ function renderDetail() {
   el.hidden = false;
   const d = state.detail;
   const tk = state.model.tickets[state.ticket];
+  if (d?.projectOnly) {
+    // a ticket a project tested that has no folders on the board: only its assistant and its runs
+    if (!['assistant', 'activity'].includes(state.tab)) state.tab = 'assistant';
+    const only = ['assistant', 'activity'];
+    el.innerHTML = `<div class="d-head">
+      <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span><span class="dim">${esc(d.project ?? '')}</span>
+        <button class="x" data-act="close">esc ✕</button></div>
+      <div class="d-title">${esc(d.summary ?? '')}</div>
+      <div class="tabs">${only.map((t) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${TABS.indexOf(t) + 1}</span> ${t}</button>`).join('')}</div>
+    </div>
+    <div class="d-body" data-tab="${state.tab}">${state.tab === 'assistant' ? tabAssistant() : tabActivity()}</div>`;
+    return;
+  }
   if (!d || !tk) { el.innerHTML = `<div class="d-head"><div class="d-top"><span class="d-key">${esc(state.ticket)}</span><button class="x" data-act="close">esc ✕</button></div><div class="d-title dim">reading files…</div></div>`; return; }
   const body = $('.d-body', el);
   const top = body?.dataset.tab === state.tab ? body.scrollTop : 0;
@@ -544,7 +557,7 @@ function renderDetail() {
     scenarios: d.scenarios.length, evidence: scopedFiles(d).filter((f) => !f.working && (f.kind === 'image' || f.kind === 'video')).length,
     bugs: Math.max(d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source').length, d.reworks.length), docs: docs.ticket.length + docs.reports.length, posts: d.writes.length,
   };
-  const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts }[state.tab](d);
+  const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts, assistant: tabAssistant, activity: tabActivity }[state.tab](d);
   const focus = focusSub(d);
   if (focus) {
     const ft = focus.tk;
@@ -631,11 +644,17 @@ async function loadDetail(force = false) {
   const key = state.ticket;
   const sig = JSON.stringify([state.model.tickets[key], state.model.items.filter((i) => i.ticket === key)]);
   if (!force && sig === state.detailSig && state.detail) return;
-  const d = await window.lab.ticket(key);
+  let d = await window.lab.ticket(key);
+  if (!d && !state.model.tickets[key]) {
+    // not on the board: a project's ticket still opens, with its assistant and activity
+    const c = await window.lab.ticketContext(key);
+    if (c?.ok && c.reach?.pid) { tk.ctx.set(key, c); d = { key, projectOnly: true, project: c.reach.project, summary: c.reach.summary ?? '' }; }
+  }
   if (state.ticket !== key) return;
   state.detailSig = sig; state.detail = d;
   if (!d) { state.ticket = null; }
   renderDetail();
+  if (d?.projectOnly) onTicketTab();
 }
 function closeDetail() { state.ticket = null; state.hit = null; state.detail = null; renderDetail(); renderMain(); }
 
@@ -706,13 +725,13 @@ document.addEventListener('click', (e) => {
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
     else if (act === 'settings') openSettings();
     else if (act === 'studio') openStudio();
-    else if (act === 'chat') { if (chat.open) closeChat(); else openChat(); }
-    else if (act === 'health') openChat(chat.health?.status === 'needs-you' ? 'console' : chat.health?.status === 'down' ? 'assistant' : 'activity');
+    else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
+    else if (act === 'health') openChat();
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
     else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
     return;
   }
-  if ((el = at('.tabs [data-tab]'))) { state.tab = el.dataset.tab; renderDetail(); return; }
+  if ((el = at('.tabs [data-tab]'))) { state.tab = el.dataset.tab; renderDetail(); onTicketTab(); return; }
   if ((el = at('button[data-scope]'))) { state.scope = el.dataset.scope; renderDetail(); return; }
   if ((el = at('button[data-kind]'))) { state.kind = el.dataset.kind; renderDetail(); return; }
   if ((el = at('[data-status]'))) { state.status = el.dataset.status; renderSide(); renderMain(); return; }
@@ -765,7 +784,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') openStudio();
   else if (e.key === 'c') { e.preventDefault(); openChat(); }
-  else if (state.ticket && /^[1-6]$/.test(e.key)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); }
+  else if (state.ticket && /^[1-8]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) > 6)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
 
 async function load() {
@@ -777,8 +796,7 @@ async function load() {
   if (state.model.needsOnboarding && !state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
-window.lab.onChanged(() => { load(); refreshFlight(); });
-setInterval(() => refreshFlight(), 10_000);
+window.lab.onChanged(() => { load(); if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
 window.lab.onOpenOnboarding(() => openOnboarding());

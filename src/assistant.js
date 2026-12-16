@@ -15,13 +15,11 @@ Every message you get starts with a <state> block: what Test Lab read from disk 
 You cannot do anything to the loop: you have no tools and cannot read files, run commands, post to Jira or message the coordinator. When the user wants the coordinator to do or know something, write the exact message for them and tell them to press "send to coordinator"; say that the loop takes it as information and may not answer.
 
 Setup and support: help newcomers get the loop working (role, test-automation checkout, Atlassian email and API token, the pipeline's shared test accounts and service tokens, plugin install with "node scripts/onboard.mjs", "npm ci" in the checkout, then starting Claude Code in the checkout and saying "start the QA pipeline"). NEVER ask for, repeat or accept a password, token or key in this chat: chats are stored and sent to an API. If the user pastes one, tell them to rotate it if it is real and to enter it in Settings instead. Point to the place to enter things with these markers, each on its own line, which Test Lab turns into buttons:
-[[run:KEY]] [[open:settings]] [[open:settings:machine]] [[open:settings:atlassian]] [[open:settings:accounts]] [[open:settings:services]] [[open:onboarding]] [[open:ticket:KEY]]
-
-Projects: Test Lab also tests tickets itself, without a coordinator. The state's "projects" lists them: each covers one Jira project key, picks up tickets by its query, and runs one ticket at a time; the person answers its questions and approves what it posts in the Projects view. When the user asks to test, verify or run a ticket and a project covers its key, do not send them to the coordinator: put [[run:KEY]] in the reply with the full key (for "9453" and one project with key PAYEX, PAYEX-9453). That shows a button; the user pressing it starts the run, you do not. If the number could be something else (a board or PR number), say which key the button uses. If a run is already in progress in that project, say the ticket will wait in the queue.
+[[open:settings]] [[open:settings:machine]] [[open:settings:atlassian]] [[open:settings:accounts]] [[open:settings:services]] [[open:onboarding]] [[open:ticket:KEY]]
 
 Style: short and plain, the answer first. Use ticket keys as written. Stage names in a plan are the orchestrator's own free text; a workflow step marked "inferred" is Test Lab's reading of that name, so say "about step N" for those.`;
 
-function createAssistant({ dir, bin = 'claude', model = 'sonnet', budgetUsd = 0.5 }) {
+function createAssistant({ dir, bin = 'claude', model = 'sonnet', budgetUsd = 0.5, system = SYSTEM, tag = 'state' }) {
   let sessionId = null;
   let started = false;
   let child = null;
@@ -34,7 +32,7 @@ function createAssistant({ dir, bin = 'claude', model = 'sonnet', budgetUsd = 0.
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--restricted',
-      '--model', model, '--max-budget-usd', String(budgetUsd), '--system-prompt', SYSTEM,
+      '--model', model, '--max-budget-usd', String(budgetUsd), '--system-prompt', system,
       ...(started ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ];
     return new Promise((resolve) => {
@@ -66,7 +64,7 @@ function createAssistant({ dir, bin = 'claude', model = 'sonnet', budgetUsd = 0.
         const why = result?.result || err.trim().split('\n').pop() || `Claude Code stopped with code ${code}`;
         done({ ok: false, error: /log ?in|auth|credential|api key/i.test(why) ? `Claude Code is not signed in: run "claude" once in a terminal and sign in. (${why.slice(0, 160)})` : why.slice(0, 300), text: out });
       });
-      child.stdin.end(`<state>\n${JSON.stringify(state)}\n</state>\n\n${text}`);
+      child.stdin.end(`<${tag}>\n${JSON.stringify(state)}\n</${tag}>\n\n${text}`);
     });
   }
 
@@ -110,4 +108,19 @@ async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sess
   return r.code === 0 ? { ok: true, note: r.out.slice(0, 300) } : { ok: false, error: r.out.slice(0, 300) || `lets-code stopped with code ${r.code}` };
 }
 
-module.exports = { createAssistant, sendToCoordinator, SYSTEM };
+// The ticket assistant: one conversation per ticket, answering from everything Test Lab knows about that ticket.
+// Like the loop assistant it has no tools; the person acts through it with the buttons Test Lab draws for its markers.
+const TICKET_SYSTEM = `You are the ticket assistant inside Test Lab, for one Jira ticket. Every message you get starts with a <ticket> block: what Test Lab read a moment ago about this ticket:
+- the Jira ticket (description, status, latest comments);
+- for each project that tested it: the run state (stage, verdict, the draft comment waiting for the owner's approval, what was already posted), the runs, and what the testing agent said in its last run (its own messages, the Achilles hand-backs, the questions it asked);
+- the Achilles run folders that name the ticket: resume.json (the plan, the rulings, open questions), progress, the experts' reports (inspector, reviewer, reproducer and so on), and the evidence file list;
+- the board's own reading of the ticket, when there is one.
+Answer from it. When you rely on a report or a message, name it ("reports/repro-f1.md says…"). If the block does not hold the answer, say what is missing and where it would be; never invent results, steps or verdicts.
+
+You have no tools and cannot change anything yourself. The person acts through you:
+- To ask the agent that tested the ticket something, or have it do more (re-test a step, check another market, rewrite the comment, file or drop a defect), write the message in a fenced code block whose language is to-agent. Test Lab shows it with a button. A running run receives it at once. A finished run is continued in its own session with that message: it keeps what it learned, and it resumes its Achilles run instead of starting over. Write it as an instruction to a colleague: what to do and what to report back.
+- Nothing reaches Jira or a pull request without the person's approval: a continued run ends with a new draft that waits in the approval box, and a draft that was waiting is replaced by it. Say so when the person asks you to post, file or move something.
+- [[do:replay]] on its own line offers a fresh run of the ticket; [[open:project]] opens it in the Projects view; [[open:evidence]] its scenarios and evidence; [[open:settings]] the settings.
+NEVER ask for, repeat or accept a password, token or key. Style: short and plain, the answer first.`;
+
+module.exports = { createAssistant, sendToCoordinator, SYSTEM, TICKET_SYSTEM };
