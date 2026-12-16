@@ -12,7 +12,7 @@ const { buildModel, ticketDetail, publicModel, loadSettings } = require('./index
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
-const { coordination, forceCoordinator, rememberIn } = require('./coordination');
+const { coordination, forceCoordinator, rememberIn, sessionsHome } = require('./coordination');
 const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
 const { ticketContext } = require('./product/ticket');
 const os = require('node:os');
@@ -131,7 +131,7 @@ async function watchHealth() {
   if (h.status !== 'needs-you') { needSince = 0; needTold = false; } else if (!needSince) needSince = Date.now();
   const tellNeed = h.status === 'needs-you' && !needTold && Date.now() - needSince >= 55_000;
   if (tellNeed) needTold = true;
-  if (!h.product && (tellNeed || (was && was !== 'down' && h.status === 'down')) && Notification.isSupported()) {
+  if (!HARNESS && !h.product && (tellNeed || (was && was !== 'down' && h.status === 'down')) && Notification.isSupported()) {
     const n = new Notification({ title: h.status === 'down' ? 'The QA loop stopped' : 'The QA loop is waiting for you', body: (h.questions?.[0]?.question ?? h.reason ?? '').slice(0, 220) });
     n.on('click', () => { if (win) { win.show(); win.focus(); win.webContents.send('open-loop'); } });
     n.show();
@@ -261,24 +261,31 @@ function menu() {
   ]));
 }
 
+// A test run opens its window behind the person's own windows: no Dock icon, no focus taken, no notifications.
+const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
+if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
+
 function createWindow() {
   win = new BrowserWindow({
+    show: !HARNESS,
     width: 1480, height: 940, minWidth: 900, minHeight: 560,
     backgroundColor: '#0b0d10', title: 'Test Lab',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
+  if (HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
-  if (!app.isPackaged && process.env.TEST_LAB_HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app);
+  if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app);
 }
 
 app.whenReady().then(() => {
   // From source, show the app icon in the Dock; a built app carries it in its bundle.
-  if (process.platform === 'darwin' && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
+  if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
+  if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   product = setupProduct({ app, ipcMain, safeStorage, Notification, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);

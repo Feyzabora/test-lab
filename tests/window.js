@@ -20,9 +20,16 @@ fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.
 (async () => {
   const jira = await require('./jira-stub.js')();
   let failed = false;
-  for (const step of ['studio', 'jql', 'settings']) {
+  // the console check reads sessions from a throwaway folder with one stand-in coordinator, never the real ~/.claude/jobs
+  // (HOME itself stays: a changed HOME sends the keychain looking in the wrong place)
+  const fakeHome = path.join(T, 'home'); const job = 'c0ffee12';
+  fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
+  const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: path.join(__dirname, 'fake-claude-tui.js'), TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log') } };
+  const only = process.argv.slice(2); // e.g. node tests/window.js console
+  for (const step of ['studio', 'jql', 'settings', 'console'].filter((x) => !only.length || only.includes(x))) {
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: path.join(__dirname, 'fake-claude.js') } });
+      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: path.join(__dirname, 'fake-claude.js'), ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
