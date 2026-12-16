@@ -139,12 +139,35 @@ module.exports = (win, app) => {
       const sent = await js(`(async () => { paneOf('SHOP-101').querySelector('[data-tc=send-agent]').click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' ').slice(0, 80); paneOf('SHOP-101').querySelector('[data-tc=yes]').click(); await new Promise((r) => setTimeout(r, 1200)); const ev = await window.lab.studio.events(studio.pid, studio.status.active.runId); return JSON.stringify({ confirm, note: chatOf('SHOP-101').msgs.at(-1).text, reached: ev.events.some((e) => e.kind === 'you' && /Re-test step 3/.test(e.text ?? '')) }); })()`);
       log('8j message for the running agent:', sent);
       if (!/"confirm":"Send this to the running agent\?/.test(sent) || !/"reached":true/.test(sent)) throw new Error(`the assistant's message does not reach the running agent after a yes: ${sent}`);
+      // 8l typing in the assistant while the Projects view re-renders (a live run updates it every few seconds) and
+      // while the assistant repaints: the cursor stays where it was, so the next letter lands there and not at the start
+      const caret = await js(`(async () => {
+        const box = () => document.querySelector('#studio .t-chat[data-key="SHOP-101"] #ticket-in');
+        const type = (ch) => { const t = box(); const at = t.selectionStart; t.value = t.value.slice(0, at) + ch + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = at + ch.length; t.dispatchEvent(new Event('input', { bubbles: true })); };
+        const t = box(); t.focus(); t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true }));
+        for (const ch of 'are you screen recording') type(ch);
+        renderStudio(); type('?');
+        const end = box().value;
+        box().setSelectionRange(4, 7); renderStudio(); type('they');
+        const mid = box().value;
+        box().setSelectionRange(3, 3); paintAssistant('SHOP-101'); type(',');
+        const paint = box().value;
+        const r = { end, mid, paint, focused: document.activeElement === box() };
+        box().value = ''; box().dispatchEvent(new Event('input', { bubbles: true }));
+        return JSON.stringify(r);
+      })()`);
+      log('8l typing through re-renders:', caret);
+      if (caret !== JSON.stringify({ end: 'are you screen recording?', mid: 'are they screen recording?', paint: 'are, they screen recording?', focused: true })) throw new Error(`re-renders move the cursor in the assistant box: ${caret}`);
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
       log('9 draft waits:', await js(`document.querySelector('.s-draft').innerText.replace(/\\n/g, ' ').slice(0, 170)`), '| Jira writes so far:', JSON.stringify(await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()));
       await shot('9-draft');
+      // 9a the same for the draft: a re-render while editing in the middle keeps the cursor there
+      const draftCaret = await js(`(() => { const t = document.querySelector('[data-draft]'); t.focus(); const was = t.value; t.setSelectionRange(5, 5); renderStudio(); const n = document.querySelector('[data-draft]'); return JSON.stringify({ at: n.selectionStart, focused: document.activeElement === n, same: n.value === was }); })()`);
+      log('9a draft cursor through a re-render:', draftCaret);
+      if (draftCaret !== JSON.stringify({ at: 5, focused: true, same: true })) throw new Error(`a re-render moves the cursor in the draft: ${draftCaret}`);
       await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
       await click('[data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();

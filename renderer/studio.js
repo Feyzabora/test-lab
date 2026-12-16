@@ -499,13 +499,22 @@ function boardHtml() {
     <div class="s-cols"><div class="s-list"><div class="filters" style="padding:6px 16px 0"><button class="${studio.filter == null ? 'on' : ''}" data-s="filter" data-i="">queue</button><button class="${studio.filter === 'sprint' ? 'on' : ''}" data-s="filter" data-i="sprint" title="Every ticket in ${esc(p.jira.projectKey)}'s open sprint">sprint</button>${(p.filters ?? []).map((f, i) => `<button class="${studio.filter === i ? 'on' : ''}" data-s="filter" data-i="${i}" title="${esc(f.jql)}">${esc(f.name)}</button>`).join('')}<input id="s-find" class="${studio.filter === 'search' ? 'on' : ''}" type="search" placeholder="find a ticket: key, number or words ↵" title="Find a ticket: a key, a number or words, then Enter" value="${esc(studio.findText ?? '')}" spellcheck="false"></div>${studio.filter != null ? filterList() : list || '<div class="dim" style="padding:12px">Nothing yet.</div>'}</div><div class="s-pane">${ticketPane()}</div></div>`;
 }
 
+// A re-render replaces a text box the person may be typing in. Focus alone puts the cursor at the start (or the end),
+// so the next letters land in the wrong place: keep the cursor, the selection and the box's scroll as well.
+function caretOf(el) { return el && /^(TEXTAREA|INPUT)$/.test(el.tagName) ? { start: el.selectionStart, end: el.selectionEnd, dir: el.selectionDirection, top: el.scrollTop } : null; }
+function restoreCaret(el, c) {
+  if (!el) return;
+  el.focus();
+  if (c) { try { el.setSelectionRange(c.start, c.end, c.dir ?? 'none'); } catch { /* not a text box */ } el.scrollTop = c.top; }
+}
+
 function renderStudio() {
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) return;
   const log = $('#studio .s-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null;
-  const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement);
+  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
+  const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
@@ -517,9 +526,9 @@ function renderStudio() {
     ${studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   const l = $('#studio .s-log'); if (l && stick) l.scrollTop = l.scrollHeight;
-  if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; n.focus(); } }
+  if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
   const tl = $('#studio .t-log'); if (tl) tl.scrollTop = tl.scrollHeight;
-  if (asking) $('#studio #ticket-in')?.focus();
+  if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
 }
 
 /* ---------- events ---------- */

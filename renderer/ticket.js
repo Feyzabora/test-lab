@@ -12,6 +12,7 @@ const chatOf = (key) => { if (!tk.chats.has(key)) tk.chats.set(key, { msgs: [], 
 // the ticket an assistant control belongs to: its own pane (board or Projects view), else the board's open ticket
 const tkey = (el) => el?.closest?.('.t-chat')?.dataset.key ?? state.ticket;
 const paneOf = (key) => document.querySelector(`.t-chat[data-key="${CSS.escape(key)}"]`);
+const panesOf = (key) => [...document.querySelectorAll(`.t-chat[data-key="${CSS.escape(key)}"]`)];
 const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] });
 
 // ── assistant ──
@@ -70,20 +71,24 @@ function assistantHtml(key) {
       <div class="c-btns"><button class="btn primary" data-tc="${c.busy ? 'stop' : 'ask'}">${c.busy ? 'stop' : 'ask'}</button><button class="btn" data-tc="reset" title="Forget this conversation">new conversation</button></div></div></div>`;
 }
 // redraws only the assistant's own box, wherever it is shown
+// The same ticket's assistant can be on screen twice (the board's ticket pane and the Projects view): repaint each,
+// keeping its scroll and, where the person is typing, the cursor.
 function paintAssistant(key, { stick = true } = {}) {
-  const box = paneOf(key); if (!box) return;
-  const log = box.querySelector('.t-log');
-  const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  const focused = box.contains(document.activeElement) && document.activeElement.id === 'ticket-in';
-  box.outerHTML = assistantHtml(key);
-  const nb = paneOf(key); const l2 = nb?.querySelector('.t-log'); if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
-  if (focused) nb?.querySelector('#ticket-in')?.focus();
+  for (const box of panesOf(key)) {
+    const log = box.querySelector('.t-log');
+    const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    const input = box.querySelector('#ticket-in');
+    const caret = input && document.activeElement === input ? caretOf(input) : null;
+    const tpl = document.createElement('template'); tpl.innerHTML = assistantHtml(key).trim();
+    const nb = tpl.content.firstElementChild; box.replaceWith(nb);
+    const l2 = nb.querySelector('.t-log'); if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
+    if (caret) restoreCaret(nb.querySelector('#ticket-in'), caret);
+  }
 }
 async function loadCtx(key) {
   const r = await window.lab.ticketContext(key);
   if (r?.ok) tk.ctx.set(key, r);
-  const el = paneOf(key)?.querySelector('.t-ctx');
-  if (el) el.innerHTML = reachLine(tk.ctx.get(key));
+  for (const box of panesOf(key)) { const el = box.querySelector('.t-ctx'); if (el) el.innerHTML = reachLine(tk.ctx.get(key)); }
 }
 async function askTicket(key, text) {
   const c = chatOf(key);
@@ -99,15 +104,19 @@ async function askTicket(key, text) {
   else if (r.ok) { if (!bot.text) bot.text = r.text; }
   else { if (!bot.text) c.msgs.splice(c.msgs.indexOf(bot), 1); c.msgs.push({ role: 'note', bad: true, text: r.error }); }
   await loadCtx(key);
-  paintAssistant(key); paneOf(key)?.querySelector('#ticket-in')?.focus();
+  paintAssistant(key);
+  // back to the box for the next question, unless the person is already typing somewhere
+  if (!document.activeElement || document.activeElement === document.body) paneOf(key)?.querySelector('#ticket-in')?.focus();
 }
 window.lab.onTicketChat((ev) => {
   if (ev.type !== 'delta') return;
   const c = tk.chats.get(ev.key); const bot = c?.msgs.findLast((m) => m.role === 'bot' && m.streaming);
   if (!bot) return;
   bot.text += ev.text;
-  const log = paneOf(ev.key)?.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
-  if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
+  for (const box of panesOf(ev.key)) {
+    const log = box.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
+    if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
+  }
 });
 
 async function confirmYes(key) {
