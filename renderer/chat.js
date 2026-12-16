@@ -5,23 +5,32 @@
 const chat = { mode: 'console', health: null, act: null, acting: false, startInfo: null, open: false, co: null };
 
 // The loop's own terminal. Everything typed here goes to the coordinator as you; nothing is sent on open or close.
-const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null };
+const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null, moved: false, repaint: false, shown: false, drew: null, backTimer: null, nudges: [] };
 // Tell the session the terminal's size once the size has settled (a drag would otherwise send dozens), then nudge
 // it by a column and back: Claude Code repaints the whole screen on a size change, which clears anything drawn at
 // another width. Nothing is typed into the session.
-function sendSize({ repaint = false } = {}) {
+// A local resize rewraps what the terminal already shows, even when it ends at the size the session has (hidden and
+// shown again, a banner coming and going): con.moved remembers it, so the session still repaints over the rewrapped text.
+function sendSize({ repaint = false, wait = null, why = 'size' } = {}) {
   clearTimeout(con.sizeTimer);
+  con.why = why;
+  if (repaint) con.repaint = true; // a later call that reschedules the timer must not drop an asked-for repaint
   con.sizeTimer = setTimeout(() => {
     if (!con.attached || !con.term) return;
     const cols = con.term.cols; const rows = con.term.rows;
     const same = con.sent && con.sent.cols === cols && con.sent.rows === rows;
-    if (same && !repaint) return;
-    con.sent = { cols, rows };
-    if (repaint || !same) {
-      window.lab.consoleResize({ cols: Math.max(40, cols - 1), rows });
-      setTimeout(() => { if (con.attached) window.lab.consoleResize({ cols, rows }); }, 120);
-    }
-  }, repaint ? 0 : 180);
+    if (same && !con.repaint && !con.moved) return;
+    con.sent = { cols, rows }; con.moved = false; con.repaint = false;
+    con.nudges.push({ at: Date.now(), cols, rows, why: con.why });
+    if (con.nudges.length > 20) con.nudges.shift();
+    // One column narrower, and back only once the session has drawn at that width (its next output, or after a
+    // second): a busy session that read both sizes at once would see no change and repaint nothing.
+    window.lab.consoleResize({ cols: Math.max(40, cols - 1), rows });
+    clearTimeout(con.backTimer);
+    const back = () => { clearTimeout(con.backTimer); con.drew = null; if (con.attached && con.sent?.cols === cols && con.sent?.rows === rows) window.lab.consoleResize({ cols, rows }); };
+    con.drew = () => setTimeout(back, 30);
+    con.backTimer = setTimeout(back, 1000);
+  }, wait ?? (repaint ? 0 : 180));
 }
 function redrawConsole() { if (!con.term) return; try { con.fit.fit(); } catch { /* not laid out */ } con.term.clear(); sendSize({ repaint: true }); con.term.focus(); }
 function placeConsole() {
@@ -29,6 +38,7 @@ function placeConsole() {
   const slot = $('#chat .c-log.con');
   const show = chat.open && !!slot;
   host.hidden = !show;
+  const back = show && !con.shown; con.shown = show;
   if (!show) return;
   const r = slot.getBoundingClientRect();
   Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
@@ -38,15 +48,27 @@ function placeConsole() {
     con.term.loadAddon(con.fit);
     con.term.open($('#chat-console .term-in'));
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
-    con.term.onResize(() => sendSize());
-    window.lab.onConsoleData((d) => con.term.write(d));
+    con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
+    window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
     window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
   consoleBar();
-  if (con.attached) con.term.focus();
+  if (con.attached) { con.term.focus(); if (back) sendSize({ repaint: true, wait: 150, why: 'shown' }); }
 }
+// Back to the window after at least a second away, or to the console after it was hidden: have the session repaint
+// what it shows. A quick click elsewhere and back repaints nothing.
+let awaySince = 0;
+const away = () => { if (!awaySince) awaySince = Date.now(); };
+const repaintShown = () => {
+  if (document.hidden) { away(); return; }
+  const was = awaySince; awaySince = 0;
+  if (was && Date.now() - was >= 1000 && con.attached && con.shown) sendSize({ repaint: true, wait: 150, why: 'back' });
+};
+window.addEventListener('blur', away);
+window.addEventListener('focus', repaintShown);
+document.addEventListener('visibilitychange', repaintShown);
 function consoleBar() {
   const bar = $('#chat-console .bar');
   if (!bar) return;

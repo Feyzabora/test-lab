@@ -64,7 +64,7 @@ function stageState(status) {
 
 const expertRole = (t) => String(t ?? '').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
 
-function sessions(home = os.homedir()) {
+function sessions(home = jobsHome ?? os.homedir()) {
   const dir = path.join(home, '.claude', 'jobs');
   const out = [];
   let names = [];
@@ -143,6 +143,8 @@ function describeRun(roots, id, coordinator) {
 
 let forcedJob = null; // tests point the app at a throwaway session instead of the real loop
 function forceCoordinator(job) { forcedJob = job || null; }
+let jobsHome = null; // and read sessions from a throwaway folder, so the real ~/.claude/jobs is never seen
+function sessionsHome(dir) { jobsHome = dir || null; }
 
 // Which session was the loop last time. A stopped session no longer runs the watcher, so without this note a
 // stopped loop would look like no loop at all, and a new one would be started beside it.
@@ -164,7 +166,7 @@ function remember(c) {
   try { fs.writeFileSync(memoryFile, JSON.stringify({ job: c.job, name: c.name, at: new Date().toISOString() })); } catch { /* next time */ }
 }
 
-function coordination(model, { home = os.homedir() } = {}) {
+function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   const active = (model.items ?? []).filter((i) => i.status === 'active');
   const runIds = active.map((i) => i.runId).filter(Boolean);
   let c = null;
@@ -182,4 +184,4 @@ function coordination(model, { home = os.homedir() } = {}) {
   };
 }
 
-module.exports = { forceCoordinator, rememberIn, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessionsHome, forceCoordinator, rememberIn, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
