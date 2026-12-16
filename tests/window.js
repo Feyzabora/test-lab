@@ -17,6 +17,16 @@ fs.writeFileSync(path.join(qa, 'progress.json'), JSON.stringify({ step: 'review'
 fs.writeFileSync(path.join(qa, 'reports', 'repro-f1.md'), 'The basket total drops the delivery fee after a coupon (reproduced twice, signed in with hunter2-fixture).\n\nSteps: add item, apply SAVE10, open checkout.\n');
 fs.writeFileSync(path.join(qa, 'evidence', 'checkout.webm'), 'x');
 fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.example.test\nADMIN_EMAIL=\nADMIN_PASSWORD=\n');
+// A stand-in program for the app to start. Windows cannot start a .js file, so there it gets an npm-style .cmd shim,
+// which the app resolves to node and the script it names, like any npm-installed program.
+function standIn(script) {
+  const file = path.join(__dirname, script);
+  if (process.platform !== 'win32') return file;
+  const dir = path.join(T, 'bin', path.basename(script, '.js')); fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(file, path.join(dir, script));
+  const shim = path.join(dir, 'claude.cmd'); fs.writeFileSync(shim, `@node "%~dp0\\${script}" %*\r\n`);
+  return shim;
+}
 (async () => {
   const jira = await require('./jira-stub.js')();
   let failed = false;
@@ -25,17 +35,12 @@ fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.
   const fakeHome = path.join(T, 'home'); const job = 'c0ffee12';
   fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
-  // Windows runs programs through npm-style .cmd shims, which the app resolves to node and the script they name
-  let tuiBin = path.join(__dirname, 'fake-claude-tui.js');
-  if (process.platform === 'win32') {
-    const dir = path.join(T, 'bin'); fs.mkdirSync(dir); fs.copyFileSync(tuiBin, path.join(dir, 'fake-claude-tui.js'));
-    tuiBin = path.join(dir, 'claude.cmd'); fs.writeFileSync(tuiBin, '@node "%~dp0\\fake-claude-tui.js" %*\r\n');
-  }
+  const tuiBin = standIn('fake-claude-tui.js');
   const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log') } };
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   for (const step of ['studio', 'jql', 'settings', 'console'].filter((x) => !only.length || only.includes(x))) {
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: path.join(__dirname, 'fake-claude.js'), ...extra[step] } });
+      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
