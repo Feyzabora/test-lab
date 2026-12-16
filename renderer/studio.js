@@ -39,7 +39,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 15, autonomy: 'auto' }, problems: null,
+    notes: from?.notes ?? '', agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
 
@@ -189,7 +189,7 @@ function builderStep() {
       <h3>How the agent works</h3>
       ${field('Model', select('agent.model', [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (cheaper)'], ['claude-fable-5-2', 'Claude Fable 5.2 (most capable)']]))}
       ${field('Supervision', select('agent.autonomy', [['auto', 'auto: Claude Code approves safe commands and asks me about the rest'], ['supervised', 'ask me before every command and change outside the project'], ['autonomous', 'run commands in the project folder without asking']]), 'Auto is Claude Code\'s auto mode: reading files and routine commands (listing files, git log, running the tests) go ahead, and anything it is unsure of waits for you. Supervised asks before every command. In every mode, pushing, pull requests, issues and publishing are refused; Test Lab posts to Jira itself after your approval.')}
-      ${field('Spending limit per ticket', `${select('agent.budgetUsd', [[5, '$5'], [15, '$15'], [30, '$30'], [60, '$60']])}`, 'A run stops when its estimated cost reaches this. On a Claude plan this is an estimate of usage, not a charge.')}
+      ${field('Spending limit per ticket', `${select('agent.budgetUsd', [[0, 'No limit'], [5, '$5'], [15, '$15'], [30, '$30'], [60, '$60']])}`, 'A run stops when its estimated cost reaches this; with no limit it runs until the work is done. On a Claude plan this is an estimate of usage, not a charge.')}
       ${field('Anything the agent should know', `<input type="text" data-b="notes" value="${esc(b.notes)}" placeholder="e.g. Feature flags are toggled in the admin panel; staging resets nightly">`)}`;
   }
   if (step === 'practices') return practicesStep();
