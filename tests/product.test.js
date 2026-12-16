@@ -400,5 +400,26 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['TCPX-000201', 'TCPX-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
     console.log('18 scenarios: device specs under tests/platform (flat or in the ticket\'s folder) count, not only tests/e2e');
   }
+  {
+    const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
+    assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
+    assert.equal(buildId('PR head CI build consumer-11.43.0.1610011667-appUk-debug.apk (~/Caches/e45ef2a3.../)'), '1610011667');
+    assert.equal(buildId('vc1610011667 / e45ef2a3'), '1610011667');
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
+    const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
+      fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
+    run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/consumer-DEV.apk, versionCode 1610004286');
+    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build consumer-11.43.0.1610011667-appUk-debug.apk');
+    const dc = path.join(A, 'defect-confirmations', 'DEMO-5'); fs.mkdirSync(dc, { recursive: true });
+    const rec = (n, r) => fs.writeFileSync(path.join(dc, `DEMO-5-${n}.json`), JSON.stringify({ ticket: 'DEMO-5', 'defect-id': `DEMO-5-${n}`, verdict: 'bug', severity: { level: 'medium' }, summary: n, recordedBy: { run: r }, recordedAt: '2026-12-16T11:00:00Z' }));
+    rec('D1', 'qa-new'); rec('D2', 'qa-old');
+    const model = buildModel({ workspace: W, extraRoots: [], configPath: null }, {});
+    const det = ticketDetail(model, 'DEMO-5'); assert(det, 'ticket detail');
+    const by = Object.fromEntries(det.bugs.map((b) => [b.id, b.build]));
+    assert.equal(by['DEMO-5-D1'].same, true, 'confirmed on the build under test');
+    assert.equal(by['DEMO-5-D2'].same, false, 'confirmed on an older, different build'); assert.equal(by['DEMO-5-D2'].run, 'qa-old'); assert.equal(by['DEMO-5-D2'].currentRun, 'qa-new');
+    console.log('19 bugs: each bug carries the build it was confirmed on; one confirmed on another build than the latest run\'s is flagged');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

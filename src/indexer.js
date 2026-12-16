@@ -209,6 +209,7 @@ function readRuns(roots, { home } = {}) {
         resumeParent: isKey(resume?.parent) ? resume.parent : null,
         prs: Array.isArray(resume?.prs) ? resume.prs.filter((p) => typeof p === 'string') : [],
         rulings: Array.isArray(resume?.rulings) ? resume.rulings.filter((r) => typeof r === 'string') : [],
+        build: typeof resume?.build === 'string' ? resume.build.slice(0, 400) : null,
         keys,
       };
       const prev = runs.get(name);
@@ -216,6 +217,16 @@ function readRuns(roots, { home } = {}) {
     }
   }
   return runs;
+}
+
+// What identifies a build in free text: a version code (7+ digits) first, else a commit
+// sha, else the text itself. Two builds are the same when their ids match.
+function buildId(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const digits = text.match(/(?<![\w.])vc?(\d{7,})|(?<!\d)(\d{7,})(?!\d)/i);
+  if (digits) return digits[1] ?? digits[2];
+  const sha = text.match(/\b[0-9a-f]{7,40}\b/i);
+  return sha ? sha[0].slice(0, 7).toLowerCase() : text.trim().toLowerCase();
 }
 
 function severityLevel(sev) {
@@ -243,6 +254,8 @@ function readDefects(roots) {
           severity: severityLevel(j.severity),
           title: String(j.summary ?? j.question ?? j.actual ?? id).slice(0, 400),
           recordedAt: j.recordedAt ?? stat(file)?.mtime?.toISOString() ?? null,
+          build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
+          run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
           file,
           root,
         };
@@ -712,8 +725,17 @@ function ticketDetail(model, key) {
     const hit = tries.find((p) => stat(p)?.isFile());
     return hit ? { path: hit, name: path.basename(hit), kind: kindOf(hit), size: stat(hit).size, ref } : { path: null, name: path.basename(clean), kind: 'missing', ref };
   };
+  // the build under test is the one the ticket's latest run names; a bug confirmed on
+  // another build is flagged, since it may not hold for the change under review
+  const current = myRuns.find((r) => r.build) ?? null;
   const bugs = [...defects.values()].filter((d) => d.ticket === key).map((d) => {
     const j = readJson(d.file) ?? {};
+    const foundOn = d.build ?? (d.run ? runs.get(d.run)?.build ?? null : null);
+    const build = {
+      foundOn, run: d.run,
+      current: current?.build ?? null, currentRun: current?.id ?? null,
+      same: foundOn && current?.build ? buildId(foundOn) === buildId(current.build) : null,
+    };
     const asList = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
     const refs = [...asList(j.video), ...(Array.isArray(j.evidence) ? j.evidence.filter((e) => typeof e === 'string') : [])];
     return {
@@ -728,6 +750,7 @@ function ticketDetail(model, key) {
       evidence: refs.map((r) => resolveRef(r, d.root)).filter(Boolean),
       report: resolveRef(j.report, d.root),
       filed: d.filed,
+      build,
     };
   }).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
@@ -765,7 +788,7 @@ function ticketDetail(model, key) {
 
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { readRuns, specScenarios, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();
