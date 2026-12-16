@@ -42,7 +42,8 @@ function botHtml(m, i) {
   html = html.replace(/(<p>)?@@AGENT(\d+)@@(<\/p>)?/g, (_x, _a, j) => `<div class="t-agent"><div class="faint">for the testing agent</div><pre>${esc(blocks[Number(j)])}</pre>${m.streaming ? '' : how ? `<button class="btn primary" data-tc="send-agent" data-i="${i}" data-j="${j}">${how} →</button>` : '<span class="faint">no agent to send it to right now</span>'}</div>`);
   const label = ([kind, what, arg]) => (kind === 'do' ? (what === 'replay' ? 'start a fresh run' : what) : what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : `open ${what === 'project' ? 'in Projects' : what}`);
   const think = m.streaming ? `<div class="c-think" role="status"><span class="spin" aria-hidden="true">…</span><span class="lbl">${html ? '' : 'reading the ticket'}</span></div>` : '';
-  return `<div class="msg bot">${html ? `<div class="md">${html}</div>` : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
+  const steps = (m.steps ?? []).length ? `<div class="t-steps faint">${m.steps.slice(-8).map((x) => `<div>› ${esc(x)}</div>`).join('')}${m.steps.length > 8 ? `<div>… ${m.steps.length - 8} earlier</div>` : ''}</div>` : '';
+  return `<div class="msg bot">${steps}${html ? `<div class="md">${html}</div>` : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
 }
 function msgHtml2(m, i) {
   if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
@@ -60,12 +61,20 @@ function confirmHtml(key, c) {
         : `<b>Send this to the coordinator session as a note?</b><div class="dim">It receives it between steps as information, not as an instruction.</div>`;
   return `<div class="c-confirm">${what}${q.text ? `<pre>${esc(q.text)}</pre>` : ''}<div class="frow2"><button class="btn primary" data-tc="yes" ${c.acting ? 'disabled' : ''}>${c.acting ? 'working…' : q.kind === 'replay' ? 'start it' : 'send it'}</button><button class="btn" data-tc="no">cancel</button></div></div>`;
 }
+// a permission or a question from the assistant's session waits here for the owner
+function ticketRequestHtml(c) {
+  const q = c.request; if (!q) return '';
+  if (q.kind === 'permission') return `<div class="c-confirm"><b>The assistant asks to run ${esc(q.tool ?? 'a tool')}</b><pre>${esc(q.text ?? '')}</pre><div class="frow2"><button class="btn primary" data-tc="req-allow">allow</button><button class="btn" data-tc="req-deny">deny</button></div></div>`;
+  const picked = c.picked ?? {};
+  return `<div class="c-confirm">${(q.questions ?? []).map((x, i) => `<div style="margin-bottom:8px"><b>${esc(x.question)}</b><div class="frow2">${(x.options ?? []).map((o) => `<button class="btn ${picked[x.question] === o.label ? 'primary' : ''}" data-tc="req-opt" data-q="${i}" data-o="${esc(o.label)}" title="${esc(o.description ?? '')}">${esc(o.label)}</button>`).join('')}</div></div>`).join('')}</div>`;
+}
 function tabAssistant() { return assistantHtml(state.ticket); }
 function assistantHtml(key) {
   const c = chatOf(key);
   return `<div class="t-chat" data-key="${esc(key)}">
     <div class="t-ctx" id="t-ctx">${reachLine(tk.ctx.get(key))}</div>
     <div class="c-log t-log" id="t-log">${c.msgs.length ? c.msgs.map(msgHtml2).join('') : `<div class="c-empty"><p class="dim">Ask about ${esc(key)}: what the run found, why it stopped, what a report says. The assistant reads the ticket, its runs and the Achilles reports each time you ask. To have the testing agent do more, ask the assistant to write it a message.</p>${['What did the testing find?', 'Why did the run stop?', 'What would you ask the agent to check next?'].map((x) => `<button class="btn" data-tc="hint">${esc(x)}</button>`).join('')}</div>`}</div>
+    ${ticketRequestHtml(c)}
     ${confirmHtml(key, c)}
     <div class="c-input"><textarea id="ticket-in" rows="2" placeholder="Ask about ${esc(key)}…  (Enter to send, Shift+Enter for a new line)" spellcheck="false">${esc(c.draft)}</textarea>
       <div class="c-btns"><button class="btn primary" data-tc="${c.busy ? 'stop' : 'ask'}">${c.busy ? 'stop' : 'ask'}</button><button class="btn" data-tc="reset" title="Forget this conversation">new conversation</button></div></div></div>`;
@@ -109,10 +118,17 @@ async function askTicket(key, text) {
   if (!document.activeElement || document.activeElement === document.body) paneOf(key)?.querySelector('#ticket-in')?.focus();
 }
 window.lab.onTicketChat((ev) => {
-  if (ev.type !== 'delta') return;
-  const c = tk.chats.get(ev.key); const bot = c?.msgs.findLast((m) => m.role === 'bot' && m.streaming);
+  const c = tk.chats.get(ev.key); if (!c) return;
+  // the agent session (a project has the ticket): requests, its own words and what it runs
+  if (ev.kind === 'question' || ev.kind === 'permission') { c.request = ev; c.picked = {}; paintAssistant(ev.key); return; }
+  if (ev.kind === 'request-closed') { if (c.request?.id === ev.id) { c.request = null; paintAssistant(ev.key); } return; }
+  const bot = c.msgs.findLast((m) => m.role === 'bot' && m.streaming);
   if (!bot) return;
-  bot.text += ev.text;
+  if (ev.type === 'delta') bot.text += ev.text;
+  else if (ev.kind === 'say' && !ev.agent) bot.text += `${bot.text ? '\n\n' : ''}${ev.text}`;
+  else if (ev.kind === 'tool' && !ev.agent && ev.tool !== 'AskUserQuestion') (bot.steps ??= []).push(`${String(ev.tool).replace(/^mcp__achilles__/, '')}${ev.text ? `: ${ev.text}` : ''}`.slice(0, 200));
+  else if (ev.kind === 'task' && ev.state === 'started') (bot.steps ??= []).push(`expert ${ev.agent ?? ''}: ${ev.text ?? ''}`.slice(0, 200));
+  else return;
   for (const box of panesOf(ev.key)) {
     const log = box.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
     if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
@@ -223,6 +239,12 @@ document.addEventListener('click', async (e) => {
   else if (a === 'reset') { await window.lab.ticketReset(key); Object.assign(c, { msgs: [], busy: false, confirm: null }); paintAssistant(key); }
   else if (a === 'send-agent') { const m = c.msgs[Number(b.dataset.i)]; const blocks = [...(m?.text ?? '').matchAll(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g)].map((x) => x[1].trim()); const text = blocks[Number(b.dataset.j)]; if (text) { c.confirm = { kind: 'message', text }; paintAssistant(key); } }
   else if (a === 'yes') confirmYes(key);
+  else if (a === 'req-allow' || a === 'req-deny') { const q = c.request; if (q) { c.request = null; paintAssistant(key); await window.lab.ticketAnswer(key, q.id, { allow: a === 'req-allow' }); } }
+  else if (a === 'req-opt') {
+    const q = c.request; if (!q) return;
+    const x = q.questions[Number(b.dataset.q)]; c.picked = { ...(c.picked ?? {}), [x.question]: b.dataset.o };
+    if (q.questions.every((y) => c.picked[y.question])) { const answers = c.picked; c.request = null; c.picked = {}; paintAssistant(key); await window.lab.ticketAnswer(key, q.id, answers); } else paintAssistant(key);
+  }
   else if (a === 'no') { c.confirm = null; paintAssistant(key); }
   else if (a === 'act') {
     const { kind, what, arg } = b.dataset;

@@ -229,6 +229,7 @@ function runBox(r, live) {
       ${r.workflow ? `<dt>workflow</dt><dd>${esc(r.workflow)}</dd>` : ''}
       ${r.prs.length ? `<dt>pull requests</dt><dd>${r.prs.map((p) => { const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(p); return m ? `<a data-ext="https://github.com/${esc(m[1])}/pull/${esc(m[2])}">${esc(p)}</a>` : esc(p); }).join(', ')}</dd>` : ''}
       <dt>last activity</dt><dd>${esc(when(r.activityAt))} (${esc(ago(r.activityAt))})</dd>
+      ${(r.experts ?? []).length ? `<dt>working now</dt><dd>${r.experts.map((x) => `${esc(x.role)} <b>${esc(x.slug)}</b> <span class="dim">since ${esc(ago(x.since))}${x.lastAt ? ` · active ${esc(ago(x.lastAt))}` : ''}</span>`).join('<br>')}</dd>` : ''}
       <dt>folder</dt><dd><a data-reveal="${esc(r.dir)}" class="path">${esc(r.dir)}</a></dd>
     </dl>
     ${steps ? `<ul class="steps">${steps}</ul>` : ''}
