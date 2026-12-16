@@ -456,3 +456,16 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 #detail .d-parent { font-size: 12px; margin: -2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #detail .sub-focus .sf-row { display: flex; gap: 8px; align-items: center; margin: 3px 0; }
 #detail .sub-focus [data-act="parent-only"] { color: var(--accent); }
+
+/* the ticket's own assistant and activity (board ticket pane and Projects ticket pane) */
+.t-chat { display: flex; flex-direction: column; min-height: 420px; height: calc(100vh - 260px); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+#studio .t-chat { height: auto; min-height: 380px; max-height: 70vh; margin-top: 6px; }
+.t-ctx { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; }
+.t-ctx .chip { margin: 0 2px; font-size: 10.5px; }
+.t-log { padding: 10px 14px; }
+.t-agent { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--blue); border-radius: 5px; background: color-mix(in srgb, var(--blue) 7%, transparent); }
+.t-agent pre { margin: 4px 0 8px; white-space: pre-wrap; font-size: 12px; }
+.msg.bot > .btn { margin: 6px 6px 0 0; }
+.t-act { display: flex; flex-direction: column; gap: 6px; }
+.t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
+.t-act .filters { margin-bottom: 0; }

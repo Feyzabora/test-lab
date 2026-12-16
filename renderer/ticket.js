@@ -1,0 +1,228 @@
+/* The ticket's own Assistant and Activity tabs, in the ticket pane.
+   Assistant: a conversation about this ticket. Every question is answered from everything Test Lab knows about it
+   (the Jira ticket, the project's runs and drafts, what the testing agent said, the Achilles reports), and the person
+   acts through it: a message for the testing agent goes to the running run, or continues the finished run in its own
+   session; a fresh run can be started. Each of those waits for a yes here, and anything for Jira still waits for the
+   approval of the draft the run ends with.
+   Activity: what the agents that tested this ticket said and did, run by run. */
+'use strict';
+
+const tk = { chats: new Map(), ctx: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
+const chatOf = (key) => { if (!tk.chats.has(key)) tk.chats.set(key, { msgs: [], busy: false, draft: '', confirm: null, acting: false }); return tk.chats.get(key); };
+// the ticket an assistant control belongs to: its own pane (board or Projects view), else the board's open ticket
+const tkey = (el) => el?.closest?.('.t-chat')?.dataset.key ?? state.ticket;
+const paneOf = (key) => document.querySelector(`.t-chat[data-key="${CSS.escape(key)}"]`);
+const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] });
+
+// ── assistant ──
+
+function reachLine(x) {
+  const r = x?.reach;
+  if (!x) return '<span class="dim">reading what Test Lab knows about this ticket…</span>';
+  const src = (x.sources ?? []).length ? `Reads: ${x.sources.map((s) => `<span class="chip">${esc(s)}</span>`).join(' ')}` : '<span class="dim">Test Lab has nothing on this ticket yet beyond its key.</span>';
+  const jira = x.jiraError ? `<div class="faint">${esc(x.jiraError)}</div>` : '';
+  const talk = !r ? '' : r.pid
+    ? r.running ? `Messages for the testing agent go to <b>${esc(r.project)}</b>'s run, which is going now.`
+      : r.resumable ? `Messages for the testing agent continue <b>${esc(r.project)}</b>'s last run in its own session.`
+        : r.busyWith ? `${esc(r.project)} is running another ticket; a message for this ticket's agent can be sent when it finishes.`
+          : `${esc(r.project)} has no run of this ticket to continue; a fresh run can be started.`
+    : r.coordinator ? 'Messages for the testing agent go to the coordinator session as a note.' : 'No project or coordinator tested this ticket on this computer, so there is no agent to message.';
+  return `<div>${src}</div>${jira}<div class="dim">${talk}</div>`;
+}
+
+// to-agent blocks become a card with one button; [[do:…]] and [[open:…]] markers become buttons
+function botHtml(m, i) {
+  const blocks = []; const acts = [];
+  let body = (m.text || '').replace(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g, (_x, inner) => { blocks.push(inner.trim()); return `\n\n@@AGENT${blocks.length - 1}@@\n\n`; });
+  body = body.replace(/\[\[(do|open):([a-z]+)(?::([A-Za-z0-9-]+))?\]\]/g, (_x, kind, what, arg) => { acts.push([kind, what, arg ?? '']); return ''; });
+  let html = body.trim() ? MD(body) : '';
+  const r = tk.ctx.get(m.key)?.reach;
+  const how = !r ? null : r.pid ? (r.running ? 'send to the running agent' : r.resumable ? 'continue the run with this' : null) : r.coordinator ? 'send as a note to the coordinator' : null;
+  html = html.replace(/(<p>)?@@AGENT(\d+)@@(<\/p>)?/g, (_x, _a, j) => `<div class="t-agent"><div class="faint">for the testing agent</div><pre>${esc(blocks[Number(j)])}</pre>${m.streaming ? '' : how ? `<button class="btn primary" data-tc="send-agent" data-i="${i}" data-j="${j}">${how} →</button>` : '<span class="faint">no agent to send it to right now</span>'}</div>`);
+  const label = ([kind, what, arg]) => (kind === 'do' ? (what === 'replay' ? 'start a fresh run' : what) : what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : `open ${what === 'project' ? 'in Projects' : what}`);
+  const think = m.streaming ? `<div class="c-think" role="status"><span class="spin" aria-hidden="true">…</span><span class="lbl">${html ? '' : 'reading the ticket'}</span></div>` : '';
+  return `<div class="msg bot">${html ? `<div class="md">${html}</div>` : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
+}
+function msgHtml2(m, i) {
+  if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
+  if (m.role === 'note') return `<div class="msg note ${m.bad ? 'bad' : ''}">${esc(m.text)}</div>`;
+  if (m.role === 'sent') return `<div class="msg sent"><span class="faint">${esc(m.how ?? 'sent to the testing agent')}</span>${esc(m.text)}</div>`;
+  return botHtml(m, i);
+}
+function confirmHtml(key, c) {
+  const q = c.confirm; if (!q) return '';
+  const r = tk.ctx.get(key)?.reach ?? {};
+  const what = q.kind === 'replay'
+    ? `<b>Start a fresh run of ${esc(key)} in ${esc(r.project ?? 'its project')}?</b><div class="dim">A new session tests the ticket from the start, with the project's brief. It ends with a draft that waits for your approval${r.hasDraft ? '; the draft waiting now is replaced' : ''}.</div>`
+    : r.pid && r.running ? `<b>Send this to the running agent?</b><div class="dim">It reads it between its steps, as from you.</div>`
+      : r.pid ? `<b>Continue ${esc(r.project)}'s last run of ${esc(key)} with this?</b><div class="dim">The run's own Claude Code session picks up with your message, knowing everything it did, and resumes its Achilles run rather than starting over. It ends with a new verdict and draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. Nothing reaches Jira until you approve that draft.</div>`
+        : `<b>Send this to the coordinator session as a note?</b><div class="dim">It receives it between steps as information, not as an instruction.</div>`;
+  return `<div class="c-confirm">${what}${q.text ? `<pre>${esc(q.text)}</pre>` : ''}<div class="frow2"><button class="btn primary" data-tc="yes" ${c.acting ? 'disabled' : ''}>${c.acting ? 'working…' : q.kind === 'replay' ? 'start it' : 'send it'}</button><button class="btn" data-tc="no">cancel</button></div></div>`;
+}
+function tabAssistant() { return assistantHtml(state.ticket); }
+function assistantHtml(key) {
+  const c = chatOf(key);
+  return `<div class="t-chat" data-key="${esc(key)}">
+    <div class="t-ctx" id="t-ctx">${reachLine(tk.ctx.get(key))}</div>
+    <div class="c-log t-log" id="t-log">${c.msgs.length ? c.msgs.map(msgHtml2).join('') : `<div class="c-empty"><p class="dim">Ask about ${esc(key)}: what the run found, why it stopped, what a report says. The assistant reads the ticket, its runs and the Achilles reports each time you ask. To have the testing agent do more, ask the assistant to write it a message.</p>${['What did the testing find?', 'Why did the run stop?', 'What would you ask the agent to check next?'].map((x) => `<button class="btn" data-tc="hint">${esc(x)}</button>`).join('')}</div>`}</div>
+    ${confirmHtml(key, c)}
+    <div class="c-input"><textarea id="ticket-in" rows="2" placeholder="Ask about ${esc(key)}…  (Enter to send, Shift+Enter for a new line)" spellcheck="false">${esc(c.draft)}</textarea>
+      <div class="c-btns"><button class="btn primary" data-tc="${c.busy ? 'stop' : 'ask'}">${c.busy ? 'stop' : 'ask'}</button><button class="btn" data-tc="reset" title="Forget this conversation">new conversation</button></div></div></div>`;
+}
+// redraws only the assistant's own box, wherever it is shown
+function paintAssistant(key, { stick = true } = {}) {
+  const box = paneOf(key); if (!box) return;
+  const log = box.querySelector('.t-log');
+  const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const focused = box.contains(document.activeElement) && document.activeElement.id === 'ticket-in';
+  box.outerHTML = assistantHtml(key);
+  const nb = paneOf(key); const l2 = nb?.querySelector('.t-log'); if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
+  if (focused) nb?.querySelector('#ticket-in')?.focus();
+}
+async function loadCtx(key) {
+  const r = await window.lab.ticketContext(key);
+  if (r?.ok) tk.ctx.set(key, r);
+  const el = paneOf(key)?.querySelector('.t-ctx');
+  if (el) el.innerHTML = reachLine(tk.ctx.get(key));
+}
+async function askTicket(key, text) {
+  const c = chatOf(key);
+  const body = (text ?? c.draft).trim();
+  if (!body || c.busy) return;
+  c.draft = ''; c.busy = true;
+  c.msgs.push({ role: 'user', text: body }, { role: 'bot', key, text: '', streaming: true });
+  paintAssistant(key);
+  const r = await window.lab.ticketAsk(key, body);
+  const bot = c.msgs.findLast((m) => m.role === 'bot');
+  bot.streaming = false; c.busy = false;
+  if (r.ok && r.stopped) { if (!bot.text) c.msgs.splice(c.msgs.indexOf(bot), 1); c.msgs.push({ role: 'note', text: 'Stopped.' }); }
+  else if (r.ok) { if (!bot.text) bot.text = r.text; }
+  else { if (!bot.text) c.msgs.splice(c.msgs.indexOf(bot), 1); c.msgs.push({ role: 'note', bad: true, text: r.error }); }
+  await loadCtx(key);
+  paintAssistant(key); paneOf(key)?.querySelector('#ticket-in')?.focus();
+}
+window.lab.onTicketChat((ev) => {
+  if (ev.type !== 'delta') return;
+  const c = tk.chats.get(ev.key); const bot = c?.msgs.findLast((m) => m.role === 'bot' && m.streaming);
+  if (!bot) return;
+  bot.text += ev.text;
+  const log = paneOf(ev.key)?.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
+  if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
+});
+
+async function confirmYes(key) {
+  const c = chatOf(key); const q = c.confirm; if (!q) return;
+  const r = tk.ctx.get(key)?.reach ?? {};
+  const S = window.lab.studio;
+  c.acting = true; paintAssistant(key);
+  let res; let how;
+  if (q.kind === 'replay') { if (r.pid) { await S.requeue(r.pid, key); res = await S.run(r.pid, key); how = 'started a fresh run'; } else res = { ok: false, error: 'No project has this ticket.' }; }
+  else if (r.pid && r.running) { res = await S.send(r.pid, q.text); how = 'sent to the running agent'; }
+  else if (r.pid) { res = await S.followUp(r.pid, key, q.text); how = 'continued the run with this'; }
+  else { res = await window.lab.sendToCoordinator(q.text); how = 'sent to the coordinator as a note'; }
+  c.acting = false; c.confirm = null;
+  if (res?.ok) { if (q.text) c.msgs.push({ role: 'sent', text: q.text, how }); c.msgs.push({ role: 'note', text: q.kind === 'replay' ? 'The run started. The Activity tab follows it.' : r.pid && !r.running ? 'The run continues in its own session; the Activity tab follows it. Its new draft waits for your approval.' : 'Delivered. It reads it between its steps.' }); }
+  else c.msgs.push({ role: 'note', bad: true, text: `Not done: ${res?.error ?? 'that did not work'}` });
+  await loadCtx(key);
+  if (typeof refreshRunCtl === 'function') refreshRunCtl(key);
+  paintAssistant(key);
+}
+
+// ── activity ──
+
+const ACT_LINE = { say: ['say', (e) => e.agent ?? 'agent'], note: ['peer', () => 'hand-back'], you: ['you', (e) => (e.system ? 'test lab' : 'you')], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'asked you'], question: ['peer', () => 'asked you'], error: ['bad', () => 'error'], peer: ['peer', (e) => e.from ?? 'session'], plugin: ['peer', () => 'achilles'] };
+function actEventHtml(e) {
+  const f = ACT_LINE[e.kind]; if (!f) return '';
+  if (e.kind === 'tool' && !tk.showTools && e.tool !== 'mcp__achilles__delegate_qa' && e.tool !== 'AskUserQuestion') return '';
+  if (e.kind === 'task' && e.state === 'progress' && !tk.showTools) return '';
+  const [cls, who] = f;
+  const text = e.kind === 'question' ? (e.questions ?? []).map((q) => q.question).join(' / ') : e.kind === 'permission' ? `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}` : e.kind === 'you' && e.system && !tk.showTools ? 'Started the run with the ticket, environments and accounts.' : e.text ?? '';
+  const h = `<span class="who">${esc(who(e))}</span><span class="faint">${esc(e.at ? ago(e.at) : '')}</span>`;
+  return e.kind === 'say' || e.kind === 'note' ? `<div class="ev ${cls}">${h}<div class="md">${MD(text)}</div></div>` : `<div class="ev ${cls}">${h}<div class="tx">${lk(text)}</div></div>`;
+}
+function tabActivity() {
+  const a = tk.act; const key = tkey();
+  if (a.key !== key) return '<div class="dim">reading this ticket\'s runs…</div>';
+  const tools = `<span class="grow"></span><button class="${tk.showTools ? 'on' : ''}" data-tc="tools">${tk.showTools ? 'hide' : 'show'} commands</button>`;
+  if (a.pid) {
+    const picks = `<div class="filters">${a.runs.map((r, n) => `<button class="${r.id === a.runId ? 'on' : ''}" data-tc="run" data-run="${esc(r.id)}" title="${esc(r.id)}">run ${n + 1}${r.resumedFrom ? ' (continued)' : ''} <span class="faint">${esc(ago(r.startedAt))}${r.verdict ? ` · ${esc(r.verdict)}` : ''}${!r.endedAt && a.live && r.id === a.runId ? ' · now' : ''}</span></button>`).join('')}${tools}</div>`;
+    const evs = a.events.map(actEventHtml).join('');
+    return `<div class="t-act"><div class="faint">${esc(a.project)} · the runs of ${esc(key)}</div>${picks}<div class="c-log act t-actlog" id="t-actlog">${evs || '<div class="dim">This run has not said anything yet.</div>'}</div></div>`;
+  }
+  if (a.coordinator) {
+    const picks = `<div class="filters"><button class="${a.agent ? '' : 'on'}" data-tc="agent" data-agent="">coordinator</button>${a.experts.map((x) => `<button class="${a.agent === x.agentId ? 'on' : ''}" data-tc="agent" data-agent="${esc(x.agentId)}" title="${esc(x.task ?? '')}">${esc(x.role ?? 'expert')}</button>`).join('')}${tools}</div>`;
+    return `<div class="t-act"><div class="faint">The coordinator's work on ${esc(key)}${a.agent ? '' : ' (its messages that name the ticket)'}</div>${picks}<div class="c-log act t-actlog" id="t-actlog">${a.events.map(actEventHtml).join('') || '<div class="dim">Nothing about this ticket in the part of the transcript that was read.</div>'}</div></div>`;
+  }
+  return `<div class="dim">No run of ${esc(key)} on this computer yet. A project that has the ticket can start one with ▶ above.</div>`;
+}
+async function refreshTicketActivity() {
+  clearTimeout(tk.act.timer);
+  const key = tkey(); if (!key || state.tab !== 'activity') return;
+  const a = tk.act; const fresh = a.key !== key; if (fresh) Object.assign(a, { key, runId: null, agent: null, events: [] });
+  if (!tk.ctx.get(key)) await loadCtx(key);
+  const r = tk.ctx.get(key)?.reach;
+  if (r?.pid) {
+    const st = await window.lab.studio.status(r.pid); const t = st?.tickets?.find((x) => x.key === key);
+    a.pid = r.pid; a.project = r.project; a.coordinator = null; a.runs = t?.runs ?? [];
+    a.live = st?.active?.key === key; if (a.live) a.runId = st.active.runId; else if (!a.runId || !a.runs.some((x) => x.id === a.runId)) a.runId = a.runs.at(-1)?.id ?? null;
+    const ev = a.runId ? await window.lab.studio.events(r.pid, a.runId) : null; a.events = ev?.ok ? ev.events : [];
+  } else {
+    a.pid = null;
+    const tr = await window.lab.loopTranscript(a.agent);
+    a.experts = (tr?.experts ?? []).filter((x) => x.ticket === key);
+    a.coordinator = !!(tr && !tr.missing && (a.experts.length || tk.ctx.get(key)?.reach?.coordinator));
+    a.events = (tr?.events ?? []).filter((e) => a.agent || JSON.stringify(e).includes(key));
+  }
+  if (tkey() !== key || state.tab !== 'activity') return;
+  const log = $('#t-actlog'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  renderDetail();
+  const l2 = $('#t-actlog'); if (l2 && (stick || fresh)) l2.scrollTop = l2.scrollHeight;
+  if (!a.pid && a.coordinator) a.timer = setTimeout(refreshTicketActivity, 8000);
+}
+// a project run's events arrive one by one: the ticket's Activity tab appends the ones of the run it shows
+window.lab.studio.onChanged(({ pid, runId, event }) => {
+  const a = tk.act;
+  if (!event || state.tab !== 'activity' || a.key !== tkey() || pid !== a.pid) return;
+  if (runId !== a.runId) { if (!a.runs.some((r) => r.id === runId)) setTimeout(refreshTicketActivity, 300); return; }
+  a.events.push(event);
+  const log = $('#t-actlog'); const html = actEventHtml(event);
+  if (log && html) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80; if (a.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; }
+});
+
+// called by the ticket pane when a tab is chosen
+function onTicketTab() {
+  const key = tkey(); if (!key) return;
+  if (state.tab === 'assistant') { loadCtx(key); const l = paneOf(key)?.querySelector('.t-log'); if (l) l.scrollTop = l.scrollHeight; paneOf(key)?.querySelector('#ticket-in')?.focus(); }
+  if (state.tab === 'activity') refreshTicketActivity();
+}
+
+document.addEventListener('input', (e) => { if (e.target.id === 'ticket-in' && tkey(e.target)) chatOf(tkey(e.target)).draft = e.target.value; });
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'ticket-in') return;
+  const key = tkey(e.target);
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopPropagation(); askTicket(key); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); const c = chatOf(key); if (c.confirm) { c.confirm = null; paintAssistant(key); } else e.target.blur(); }
+}, true);
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-tc]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const key = tkey(b); if (!key) return;
+  const c = chatOf(key); const a = b.dataset.tc;
+  if (a === 'ask') askTicket(key);
+  else if (a === 'hint') askTicket(key, b.textContent);
+  else if (a === 'stop') window.lab.ticketStop(key);
+  else if (a === 'reset') { await window.lab.ticketReset(key); Object.assign(c, { msgs: [], busy: false, confirm: null }); paintAssistant(key); }
+  else if (a === 'send-agent') { const m = c.msgs[Number(b.dataset.i)]; const blocks = [...(m?.text ?? '').matchAll(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g)].map((x) => x[1].trim()); const text = blocks[Number(b.dataset.j)]; if (text) { c.confirm = { kind: 'message', text }; paintAssistant(key); } }
+  else if (a === 'yes') confirmYes(key);
+  else if (a === 'no') { c.confirm = null; paintAssistant(key); }
+  else if (a === 'act') {
+    const { kind, what, arg } = b.dataset;
+    if (kind === 'do' && what === 'replay') { c.confirm = { kind: 'replay', text: '' }; paintAssistant(key); }
+    else if (what === 'project') { const r = tk.ctx.get(key)?.reach; if (r?.pid && typeof openProjectTicket === 'function') openProjectTicket(r.pid, key); }
+    else if (what === 'evidence') { if (b.closest('#studio')) $('#studio [data-s="open-evidence"]')?.click(); else { state.tab = 'evidence'; renderDetail(); } }
+    else if (what === 'settings') { await openSettings(); if (arg) document.querySelector(`#sheet [data-group="${CSS.escape(arg)}"]`)?.scrollIntoView({ block: 'start' }); }
+  }
+  else if (a === 'tools') { tk.showTools = !tk.showTools; renderDetail(); }
+  else if (a === 'run') { tk.act.runId = b.dataset.run; tk.act.events = []; renderDetail(); refreshTicketActivity(); }
+  else if (a === 'agent') { tk.act.agent = b.dataset.agent || null; tk.act.events = []; renderDetail(); refreshTicketActivity(); }
+});

@@ -10,13 +10,19 @@ fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-sh
 // an untracked per-environment file: discovery may read its address, never its other values
 fs.writeFileSync(path.join(repo, '.env.staging'), 'STAGING_URL=https://staging.shop.example.test\nADMIN_PASSWORD=window-env-secret\n');
 fs.writeFileSync(path.join(repo, 'playwright.config.ts'), "export default { use: { baseURL: 'https://staging.shop.example.test' } }");
+// an Achilles run folder for SHOP-101, as the orchestrator leaves it: the ticket assistant must read its report
+const qa = path.join(repo, '.achilles', 'runs', 'qa-fixture1'); fs.mkdirSync(path.join(qa, 'reports'), { recursive: true }); fs.mkdirSync(path.join(qa, 'evidence'), { recursive: true });
+fs.writeFileSync(path.join(qa, 'resume.json'), JSON.stringify({ run: 'qa-fixture1', workflow: 'verify-change', ticket: 'SHOP-101', plan: ['reproduce', 'review'], next: 'hand back', open_questions: [] }));
+fs.writeFileSync(path.join(qa, 'progress.json'), JSON.stringify({ step: 'review', done: ['reproduce'] }));
+fs.writeFileSync(path.join(qa, 'reports', 'repro-f1.md'), 'The basket total drops the delivery fee after a coupon (reproduced twice, signed in with hunter2-fixture).\n\nSteps: add item, apply SAVE10, open checkout.\n');
+fs.writeFileSync(path.join(qa, 'evidence', 'checkout.webm'), 'x');
 fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.example.test\nADMIN_EMAIL=\nADMIN_PASSWORD=\n');
 (async () => {
   const jira = await require('./jira-stub.js')();
   let failed = false;
   for (const step of ['studio', 'jql', 'settings']) {
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9' } });
+      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: path.join(__dirname, 'fake-claude.js') } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
