@@ -285,6 +285,46 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await pC.stop(pid); pC.close();
     console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
   }
+  // 13d the ticket assistant's context: the Jira ticket and its comments, the run state and draft, what the agent said,
+  // and the Achilles run folders that name the ticket (not another ticket's), masked. Then the follow-up path: an
+  // owner's message continues the finished run in its own session and ends with a new draft that waits for approval.
+  {
+    const { ticketContext } = require(`${APP}/src/product/ticket.js`);
+    let started = null; const fake9 = createFakeEngine();
+    const spy9 = { start: (o) => { started = o; return fake9.start(o); } };
+    const pD = createPipeline({ dir: `${dir}/state9`, projects, vault, engine: spy9, jiraFor: () => client, onChange: () => {} });
+    const tk9 = () => pD.status(pid).tickets.find((t) => t.key === 'SHOP-104');
+    const answer9 = () => { const a = pD.status(pid).active; for (const q of a?.requests ?? []) pD.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tk9().state === 'awaiting-approval'; };
+    const writesBefore = jira.writes.length;
+    pD.requeue(pid, 'SHOP-104'); await pD.poll(pid); assert((await pD.run(pid, 'SHOP-104')).ok);
+    await until(answer9, 8000);
+    const first = tk9().runs.at(-1);
+    const runsDir = path.join(projects.get(pid).repo, '.achilles', 'runs');
+    for (const [run, ticket, line] of [['qa-ctx104', 'SHOP-104', 'Coupon stacking reproduced with hunter2-fixture on staging.'], ['qa-other', 'SHOP-999', 'Unrelated finding about search.']]) {
+      fs.mkdirSync(path.join(runsDir, run, 'reports'), { recursive: true });
+      fs.writeFileSync(path.join(runsDir, run, 'resume.json'), JSON.stringify({ run, ticket, plan: ['reproduce'] }));
+      fs.writeFileSync(path.join(runsDir, run, 'reports', 'repro.md'), `${line}\n`);
+    }
+    const { context, reach } = await ticketContext({ key: 'SHOP-104', projects, pipeline: pD, jiraFor: () => client });
+    const all = JSON.stringify(context);
+    assert(all.includes('Coupon stacking reproduced with ••••••'), 'the Achilles report, masked');
+    assert(!all.includes('hunter2-fixture') && !all.includes('Unrelated finding'), 'no secret, no other ticket\'s run');
+    assert(/Fixed in build 412/.test(all) && context.jira.summary, 'the Jira ticket and its comments');
+    assert.equal(context.projects[0].state, 'awaiting-approval'); assert(context.projects[0].draft.comment, 'the draft waiting for approval');
+    assert(context.projects[0].lastRun.said.length > 0, 'what the agent said in its run');
+    assert.deepEqual({ pid: reach.pid, running: reach.running, resumable: reach.resumable, hasDraft: reach.hasDraft }, { pid, running: false, resumable: true, hasDraft: true });
+    assert.equal((await ticketContext({ key: 'not a key', projects, pipeline: pD, jiraFor: () => client })).context, null);
+    // the follow-up: refused empty, then the run's own session continues with the message; posting stays behind approval
+    assert.equal((await pD.followUp(pid, 'SHOP-104', '  ')).ok, false);
+    const r9 = await pD.followUp(pid, 'SHOP-104', 'Re-test step 3 on IE and report the total.'); assert(r9.ok, JSON.stringify(r9));
+    assert.equal(started.resume, first.sessionId, 'continued in the run\'s own session');
+    assert(started.prompt.includes('Re-test step 3 on IE and report the total.') && /never post it yourself/.test(started.prompt) && /delegate_qa/.test(started.prompt));
+    await until(answer9, 8000);
+    assert.equal(tk9().runs.at(-1).resumedFrom, first.id); assert.equal(tk9().state, 'awaiting-approval', 'a new draft, not posted');
+    assert.equal(jira.writes.length, writesBefore, 'nothing reached Jira without approval');
+    console.log('13d ticket context:', context.sources.join(', '), `(${all.length} chars); follow-up continued session`, first.sessionId, 'and waits for approval');
+    pD.close();
+  }
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
   {
     const { launcher } = require('../src/winbin');

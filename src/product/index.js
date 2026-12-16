@@ -184,8 +184,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
+  // the ticket assistant's "continue the run with this": the run's own session takes the message; posting still waits for approval
+  ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
-  return { projects, pipeline, close: () => pipeline.close() };
+  return { projects, pipeline, jiraFor, close: () => pipeline.close() };
 }
 
 module.exports = { setupProduct, tokenName };

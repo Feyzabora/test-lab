@@ -226,7 +226,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     starting.set(pid, key);
     try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
-  async function startRun(pid, key, { resume = false } = {}) {
+  async function startRun(pid, key, { resume = false, note = null } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const jira = jiraFor(project);
@@ -271,7 +271,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const pm = project.practices.preMerge;
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
     try {
-      const prompt = before
+      const prompt = before && note
+        ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, which the owner reads and approves before Test Lab sends it; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
+        : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : runPrompt({ project, issue, outFile, stage, history, prs });
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
@@ -363,6 +365,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   return {
     poll, run, post, tick,
     resume: (pid, key) => run(pid, key, { resume: true }),
+    // a message from the owner for a finished run: the run's own session continues with it and ends with a new draft
+    followUp: (pid, key, note) => { const body = String(note ?? '').trim(); if (!body) return Promise.resolve({ ok: false, error: 'The message is empty' }); return run(pid, key, { resume: true, note: body }); },
+    // masks the project's secrets in text Test Lab passes on (the ticket assistant's context)
+    maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
