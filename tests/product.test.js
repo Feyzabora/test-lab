@@ -389,8 +389,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const a1 = await agents.ask('DEMO-9', 'why did it restart?', { projects: [] }, () => {});
     assert.equal(a1.text, 'answer to why did it restart?');
     assert.equal(starts[0].resume, 'run-b', 'forks the latest run'); assert.equal(starts[0].forkSession, true); assert.equal(starts[0].cwd, '/tmp/repo');
-    assert.deepEqual(starts[0].readDirs, [path.join('/tmp/tl', 'projects', 'p1'), path.join('/tmp/home', '.claude', 'projects', '-tmp-repo')], 'reads this project\'s Test Lab folder and its own transcripts, not every project\'s');
-    assert(starts[0].allowedTools.includes('Read(//tmp/repo/**)') && !starts[0].allowedTools.includes('Read'), 'reads are approved only inside those folders');
+    const { readRule } = require(`${APP}/src/product/ticket-agent.js`);
+    assert.deepEqual(starts[0].readDirs, [path.join('/tmp/tl', 'projects', 'p1'), path.join('/tmp/home', '.claude', 'projects', path.resolve('/tmp/repo').replace(/[^A-Za-z0-9]/g, '-'))], 'reads this project\'s Test Lab folder and its own transcripts, not every project\'s');
+    assert(starts[0].allowedTools.includes(readRule('Read', '/tmp/repo')) && !starts[0].allowedTools.includes('Read'), 'reads are approved only inside those folders');
+    assert.equal(readRule('Read', '/tmp/repo'), process.platform === 'win32' ? `Read(//${path.resolve('/tmp/repo')[0].toLowerCase()}/tmp/repo/**)` : 'Read(//tmp/repo/**)', 'rule paths are POSIX, a Windows drive as /c/…');
     assert(['SendMessage', 'ListAgents'].every((t) => starts[0].deny.includes(t)), 'cannot message other sessions');
     assert.equal(starts[0].budgetUsd, 10, 'a conversation is capped even when the project has no limit');
     assert(/<ticket>/.test(starts[0].prompt));

@@ -45,8 +45,9 @@ const transcriptDirs = (claudeHome, repo) => {
   const own = names.filter((n) => n === prefix || n.startsWith(`${prefix}-`)).map((n) => path.join(base, n));
   return own.length ? own : [path.join(base, prefix)];
 };
-// Permission rules take an absolute path with a leading "//".
-const readRule = (tool, dir) => `${tool}(/${path.resolve(dir).split(path.sep).join('/')}/**)`;
+// Permission rules take an absolute path with a leading "//", in POSIX form: on Windows C:\\Users\\x is /c/Users/x.
+const posix = (dir) => { const f = path.resolve(dir).split(path.sep).join('/'); const m = /^([A-Za-z]):(\/.*)?$/.exec(f); return m ? `/${m[1].toLowerCase()}${m[2] ?? ''}` : f; };
+const readRule = (tool, dir) => `${tool}(/${posix(dir)}/**)`;
 
 function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir() }) {
   const sessions = new Map(); // ticket key -> session
