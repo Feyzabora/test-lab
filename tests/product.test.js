@@ -389,7 +389,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const a1 = await agents.ask('DEMO-9', 'why did it restart?', { projects: [] }, () => {});
     assert.equal(a1.text, 'answer to why did it restart?');
     assert.equal(starts[0].resume, 'run-b', 'forks the latest run'); assert.equal(starts[0].forkSession, true); assert.equal(starts[0].cwd, '/tmp/repo');
-    assert(starts[0].readDirs.includes(path.join('/tmp/home', '.claude', 'projects')), 'reads the experts\' transcripts');
+    assert.deepEqual(starts[0].readDirs, [path.join('/tmp/tl', 'projects', 'p1'), path.join('/tmp/home', '.claude', 'projects', '-tmp-repo')], 'reads this project\'s Test Lab folder and its own transcripts, not every project\'s');
+    assert(starts[0].allowedTools.includes('Read(//tmp/repo/**)') && !starts[0].allowedTools.includes('Read'), 'reads are approved only inside those folders');
+    assert(['SendMessage', 'ListAgents'].every((t) => starts[0].deny.includes(t)), 'cannot message other sessions');
+    assert.equal(starts[0].budgetUsd, 10, 'a conversation is capped even when the project has no limit');
     assert(/<ticket>/.test(starts[0].prompt));
     const a2 = await agents.ask('DEMO-9', 'and now?', { projects: [] }, () => {});
     assert.equal(a2.text, 'answer to and now?'); assert.equal(starts.length, 1, 'the next message goes to the live session'); assert(/<ticket-now>/.test(sent[0]));
@@ -397,7 +400,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await agents.reset('DEMO-9');
     await agents.ask('DEMO-9', 'fresh', null, () => {});
     assert.equal(starts.at(-1).resume, 'run-b', 'a new conversation forks the run again');
-    console.log('17 ticket assistant: an agent session forked from the latest run, with the run\'s repo and the experts\' transcripts; follow-ups stay in it');
+    const blocked = createTicketAgents({ engine, pipeline, projects: { all: () => ({ projects: [proj] }) }, authFor: () => ({}), dataDir: '/tmp/tl', home: '/tmp/home', canRun: () => false, whyNot: () => 'Claude Code is not signed in' });
+    assert.deepEqual(await blocked.ask('DEMO-9', 'x', null, () => {}), { ok: false, error: 'Claude Code is not signed in' }, 'no session when runs cannot start');
+    // the engine: no limit on an API key still stops at $100; on a Claude plan it is no limit
+    const seen = []; const { createEngine } = require(`${APP}/src/product/engine.js`);
+    const fakeSdk = () => ({ query: (q) => { seen.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
+    const eng = createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk });
+    for (const o of [{ apiKey: 'k', budgetUsd: 0 }, { claudePath: '/bin/claude', budgetUsd: 0 }, { apiKey: 'k', budgetUsd: 30 }]) { const h = eng.start({ cwd: '/tmp/repo', prompt: 'x', ...o, onEvent: () => {}, onTurnEnd: async () => null }); h.stop?.(); }
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen.map((o) => o.maxBudgetUsd ?? null), [100, null, 30], 'API key: no limit stops at $100; Claude plan: none; a set limit is kept');
+    console.log('17 ticket assistant: an agent session forked from the latest run; reads only its project\'s folders, cannot message other sessions, capped at $10; follow-ups stay in it');
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
