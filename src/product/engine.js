@@ -71,7 +71,7 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, onEvent, onTurnEnd }) {
     const input = queue();
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
@@ -93,11 +93,11 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
         prompt: input,
         options: {
           cwd, model, ...(budgetUsd > 0 ? { maxBudgetUsd: budgetUsd } : {}), plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
-          ...(resume ? { resume } : {}), // a resumed run continues its own Claude Code session, with its conversation
+          ...(resume ? { resume, ...(forkSession ? { forkSession: true } : {}) } : {}), // a resumed run continues its own Claude Code session, with its conversation; a fork copies it into a new session and leaves the original alone
           settingSources: [], strictMcpConfig: true,
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
           permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
-          allowedTools: ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: NEVER,
+          allowedTools: allowedTools ?? ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: NEVER,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend },
           env: runEnv({ claudePath, apiKey, env }),
           // on Windows an npm-installed Claude Code is a .cmd shim: hand the SDK the .exe or .js it wraps

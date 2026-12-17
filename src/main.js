@@ -367,13 +367,23 @@ app.whenReady().then(() => {
     const k = String(key); const body = String(text ?? '').trim().slice(0, 8000);
     if (!KEY_RE.test(k) || !product) return { ok: false, error: 'That is not a ticket key' };
     if (!body) return { ok: false, error: 'Nothing to send' };
+    const toWindow = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('ticket-chat-event', { key: k, ...ev }); };
+    // a ticket a project on this computer has: an agent session forked from its run, with the run's own access
+    const agents = product.ticketAgents;
+    // TEST_LAB_ASSISTANT_BIN names a stand-in for the answer-only assistant (the window checks): it keeps that path
+    if (agents?.covers(k) && !process.env.TEST_LAB_ASSISTANT_BIN) {
+      if (agents.busy(k)) return { ok: false, error: 'Still answering the previous message' };
+      const { context } = await readTicket(k);
+      return agents.ask(k, body, context, toWindow);
+    }
     const a = ticketChat(k);
     if (a.busy()) return { ok: false, error: 'Still answering the previous message' };
     const { context } = await readTicket(k);
-    return a.ask(body, context, (ev) => { if (!e.sender.isDestroyed()) e.sender.send('ticket-chat-event', { key: k, ...ev }); });
+    return a.ask(body, context, toWindow);
   });
-  ipcMain.handle('ticket-stop', (_e, key) => { assistants.get(String(key))?.stop(); return true; });
-  ipcMain.handle('ticket-reset', (_e, key) => { assistants.get(String(key))?.reset(); assistants.delete(String(key)); return true; });
+  ipcMain.handle('ticket-answer', (_e, key, id, payload) => product?.ticketAgents?.answer(String(key), String(id), payload) ?? { ok: false, error: 'No assistant session' });
+  ipcMain.handle('ticket-stop', (_e, key) => { assistants.get(String(key))?.stop(); product?.ticketAgents?.stop(String(key)); return true; });
+  ipcMain.handle('ticket-reset', (_e, key) => { assistants.get(String(key))?.reset(); assistants.delete(String(key)); product?.ticketAgents?.reset(String(key)); return true; });
   ipcMain.handle('coordinator-send', (_e, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), sessionId: coordination(model).coordinator?.sessionId ?? null, text }));
   setInterval(watchHealth, 20_000); watchHealth();
   ipcMain.handle('loop-status', () => loopStatus());

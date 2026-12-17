@@ -8,6 +8,7 @@ const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
 const { createPipeline } = require('./pipeline');
+const { createTicketAgents } = require('./ticket-agent');
 const { createGithub } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
@@ -187,7 +188,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // the ticket assistant's "continue the run with this": the run's own session takes the message; posting still waits for approval
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
-  return { projects, pipeline, jiraFor, close: () => pipeline.close() };
+  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data });
+  return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
 module.exports = { setupProduct, tokenName };
