@@ -72,6 +72,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .chip.pass, .chip.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
 .chip.fail, .chip.blocker, .chip.high { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
 .chip.warn, .chip.medium { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 40%, transparent); }
+.warnline { margin-top: 6px; color: var(--yellow); font-size: 12px; }
 .chip.info { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, transparent); }
 
 /* list */

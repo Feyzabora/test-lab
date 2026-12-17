@@ -348,5 +348,99 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const r5 = launcher('C:\\tools\\claude.exe', { platform: 'win32' }); assert.equal(r5.kind, 'direct');
     console.log('14 Windows: npm .cmd shims resolve to the .exe or to node + script; elsewhere nothing changes');
   }
+  {
+    const { clean } = require(`${APP}/src/product/projects.js`);
+    const b = (v) => clean({ name: 'x', agent: { budgetUsd: v } }).agent.budgetUsd;
+    assert.equal(b(0), 0); assert.equal(b('0'), 0); assert.equal(b(60), 60); assert.equal(b('30'), 30);
+    assert.equal(b(undefined), 0); assert.equal(b(''), 0); assert.equal(b(500), 200);
+    console.log('15 spending limit: no limit (0) by default and when chosen; a set limit clamps to $1..$200');
+  }
+  {
+    const { readRuns } = require(`${APP}/src/indexer.js`);
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-live-')); const home = path.join(W, 'home');
+    const run = path.join(W, 'ws', '.achilles', 'runs', 'qa-live1'); fs.mkdirSync(path.join(run, 'scratch', 'reuse-run'), { recursive: true });
+    const old = '2026-01-01T10:00:00.000Z';
+    fs.writeFileSync(path.join(run, 'progress.json'), JSON.stringify({ run: 'qa-live1', task: 'Verify DEMO-1', updatedAt: old, startedAt: old,
+      stages: [{ name: '1 intake', status: 'done' }, { name: '4 diff review (inspector diff-review)', status: 'pending' }, { name: '5 reuse (author reuse-run)', status: 'pending' }, { name: '6 companion', status: 'pending' }],
+      experts: [{ role: 'inspector', slug: 'diff-review', agentId: 'a1b2c3', since: old }, { role: 'author', slug: 'reuse-run', agentId: 'zz9', since: old }] }));
+    for (const f of ['progress.json', '.', 'scratch', 'scratch/reuse-run']) fs.utimesSync(path.join(run, f), new Date(old), new Date(old));
+    const log = path.join(home, '.claude', 'projects', '-ws', 'sess1', 'subagents', 'agent-a1b2c3.jsonl'); fs.mkdirSync(path.dirname(log), { recursive: true }); fs.writeFileSync(log, '{}\n');
+    const saved = process.env.CLAUDE_CONFIG_DIR; delete process.env.CLAUDE_CONFIG_DIR;
+    const r = readRuns([path.join(W, 'ws')], { home }).get('qa-live1');
+    if (saved !== undefined) process.env.CLAUDE_CONFIG_DIR = saved;
+    assert(Date.now() - Date.parse(r.activityAt) < 60e3, 'activity comes from the working expert\'s transcript');
+    assert.deepEqual(r.stages.map((x) => x.state), ['done', 'active', 'active', 'pending'], 'steps naming a working expert show as running');
+    assert.equal(r.experts.length, 2); assert(r.experts[0].lastAt > old); assert.equal(r.experts[1].lastAt, old, 'scratch folder counts when no transcript is found');
+    console.log('16 a running run: last activity and the running steps come from its experts, not only the status files');
+  }
+  {
+    const { createTicketAgents } = require(`${APP}/src/product/ticket-agent.js`);
+    const starts = []; const sent = [];
+    const engine = { start(o) {
+      starts.push(o); let end; const done = new Promise((r) => { end = r; });
+      const turn = (t) => setTimeout(async () => { o.onEvent({ kind: 'say', agent: null, text: `answer to ${t}` }); await o.onTurnEnd({ ok: true, text: '', cost: 0.1, background: 0 }); }, 5);
+      setTimeout(() => o.onEvent({ kind: 'status', sessionId: `own-${starts.length}` }), 1); turn(o.prompt.split('\n').pop());
+      return { done, send: (t) => { sent.push(t); turn(t.split('\n').pop()); return true; }, answer: () => true, pending: () => [], stop: () => end({ ok: true }) };
+    } };
+    const proj = { id: 'p1', repo: '/tmp/repo', agent: { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' } };
+    const pipeline = { status: () => ({ tickets: [{ key: 'DEMO-9', runs: [{ id: 'r1', sessionId: 'run-a' }, { id: 'r2', sessionId: 'run-b' }] }] }) };
+    const agents = createTicketAgents({ engine, pipeline, projects: { all: () => ({ projects: [proj] }) }, authFor: () => ({}), dataDir: '/tmp/tl', home: '/tmp/home' });
+    assert(agents.covers('DEMO-9')); assert(!agents.covers('OTHER-1'));
+    const a1 = await agents.ask('DEMO-9', 'why did it restart?', { projects: [] }, () => {});
+    assert.equal(a1.text, 'answer to why did it restart?');
+    assert.equal(starts[0].resume, 'run-b', 'forks the latest run'); assert.equal(starts[0].forkSession, true); assert.equal(starts[0].cwd, '/tmp/repo');
+    const { readRule } = require(`${APP}/src/product/ticket-agent.js`);
+    assert.deepEqual(starts[0].readDirs, [path.join('/tmp/tl', 'projects', 'p1'), path.join('/tmp/home', '.claude', 'projects', path.resolve('/tmp/repo').replace(/[^A-Za-z0-9]/g, '-'))], 'reads this project\'s Test Lab folder and its own transcripts, not every project\'s');
+    assert(starts[0].allowedTools.includes(readRule('Read', '/tmp/repo')) && !starts[0].allowedTools.includes('Read'), 'reads are approved only inside those folders');
+    assert.equal(readRule('Read', '/tmp/repo'), process.platform === 'win32' ? `Read(//${path.resolve('/tmp/repo')[0].toLowerCase()}/tmp/repo/**)` : 'Read(//tmp/repo/**)', 'rule paths are POSIX, a Windows drive as /c/…');
+    assert(['SendMessage', 'ListAgents'].every((t) => starts[0].deny.includes(t)), 'cannot message other sessions');
+    assert.equal(starts[0].budgetUsd, 10, 'a conversation is capped even when the project has no limit');
+    assert(/<ticket>/.test(starts[0].prompt));
+    const a2 = await agents.ask('DEMO-9', 'and now?', { projects: [] }, () => {});
+    assert.equal(a2.text, 'answer to and now?'); assert.equal(starts.length, 1, 'the next message goes to the live session'); assert(/<ticket-now>/.test(sent[0]));
+    agents.stop('DEMO-9'); await agents.ask('DEMO-9', 'x', null, () => {}); // a stop while idle keeps the session
+    await agents.reset('DEMO-9');
+    await agents.ask('DEMO-9', 'fresh', null, () => {});
+    assert.equal(starts.at(-1).resume, 'run-b', 'a new conversation forks the run again');
+    const blocked = createTicketAgents({ engine, pipeline, projects: { all: () => ({ projects: [proj] }) }, authFor: () => ({}), dataDir: '/tmp/tl', home: '/tmp/home', canRun: () => false, whyNot: () => 'Claude Code is not signed in' });
+    assert.deepEqual(await blocked.ask('DEMO-9', 'x', null, () => {}), { ok: false, error: 'Claude Code is not signed in' }, 'no session when runs cannot start');
+    // the engine: no limit on an API key still stops at $100; on a Claude plan it is no limit
+    const seen = []; const { createEngine } = require(`${APP}/src/product/engine.js`);
+    const fakeSdk = () => ({ query: (q) => { seen.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
+    const eng = createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk });
+    for (const o of [{ apiKey: 'k', budgetUsd: 0 }, { claudePath: '/bin/claude', budgetUsd: 0 }, { apiKey: 'k', budgetUsd: 30 }]) { const h = eng.start({ cwd: '/tmp/repo', prompt: 'x', ...o, onEvent: () => {}, onTurnEnd: async () => null }); h.stop?.(); }
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen.map((o) => o.maxBudgetUsd ?? null), [100, null, 30], 'API key: no limit stops at $100; Claude plan: none; a set limit is kept');
+    console.log('17 ticket assistant: an agent session forked from the latest run; reads only its project\'s folders, cannot message other sessions, capped at $10; follow-ups stay in it');
+  }
+  {
+    const { specScenarios } = require(`${APP}/src/indexer.js`);
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-spec-')); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'demo-7.spec.ts'), "| DEMO-7 | ticket |\ntest('TCPX-000201 · cancel returns to checkout', async () => {});\ntest('TCPX-000202 · back returns to checkout', async () => {});\n");
+    fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('TCPX-000999 · not this ticket', async () => {});\n");
+    assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['TCPX-000201', 'TCPX-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
+    console.log('18 scenarios: device specs under tests/platform (flat or in the ticket\'s folder) count, not only tests/e2e');
+  }
+  {
+    const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
+    assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
+    assert.equal(buildId('PR head CI build consumer-11.43.0.1610011667-appUk-debug.apk (~/Caches/e45ef2a3.../)'), '1610011667');
+    assert.equal(buildId('vc1610011667 / e45ef2a3'), '1610011667');
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
+    const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
+      fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
+    run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/consumer-DEV.apk, versionCode 1610004286');
+    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build consumer-11.43.0.1610011667-appUk-debug.apk');
+    const dc = path.join(A, 'defect-confirmations', 'DEMO-5'); fs.mkdirSync(dc, { recursive: true });
+    const rec = (n, r) => fs.writeFileSync(path.join(dc, `DEMO-5-${n}.json`), JSON.stringify({ ticket: 'DEMO-5', 'defect-id': `DEMO-5-${n}`, verdict: 'bug', severity: { level: 'medium' }, summary: n, recordedBy: { run: r }, recordedAt: '2026-12-16T11:00:00Z' }));
+    rec('D1', 'qa-new'); rec('D2', 'qa-old');
+    const model = buildModel({ workspace: W, extraRoots: [], configPath: null }, {});
+    const det = ticketDetail(model, 'DEMO-5'); assert(det, 'ticket detail');
+    const by = Object.fromEntries(det.bugs.map((b) => [b.id, b.build]));
+    assert.equal(by['DEMO-5-D1'].same, true, 'confirmed on the build under test');
+    assert.equal(by['DEMO-5-D2'].same, false, 'confirmed on an older, different build'); assert.equal(by['DEMO-5-D2'].run, 'qa-old'); assert.equal(by['DEMO-5-D2'].currentRun, 'qa-new');
+    console.log('19 bugs: each bug carries the build it was confirmed on; one confirmed on another build than the latest run\'s is flagged');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

@@ -14,6 +14,7 @@ const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *
 
 // A second line behind NEVER: the patterns there miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an
 // alias in a subshell and the like. Anything that looks like publishing is refused here as well, before autonomy.
+const API_KEY_CAP_USD = 100;
 const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself after the person approves them.';
 function publishes(command) {
   const c = String(command ?? '');
@@ -71,7 +72,13 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, onEvent, onTurnEnd }) {
+    // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
+    const roots = readRoots?.map((d) => path.resolve(d)) ?? null;
+    const outside = (p) => { const f = path.resolve(cwd, String(p)); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
+    // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
+    // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.
+    const cap = budgetUsd > 0 ? budgetUsd : apiKey ? API_KEY_CAP_USD : 0;
     const input = queue();
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
@@ -92,12 +99,12 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
       q = query({
         prompt: input,
         options: {
-          cwd, model, maxBudgetUsd: budgetUsd, plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
-          ...(resume ? { resume } : {}), // a resumed run continues its own Claude Code session, with its conversation
+          cwd, model, ...(cap > 0 ? { maxBudgetUsd: cap } : {}), plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
+          ...(resume ? { resume, ...(forkSession ? { forkSession: true } : {}) } : {}), // a resumed run continues its own Claude Code session, with its conversation; a fork copies it into a new session and leaves the original alone
           settingSources: [], strictMcpConfig: true,
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
           permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
-          allowedTools: ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: NEVER,
+          allowedTools: allowedTools ?? ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: [...NEVER, ...deny],
           systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend },
           env: runEnv({ claudePath, apiKey, env }),
           // on Windows an npm-installed Claude Code is a .cmd shim: hand the SDK the .exe or .js it wraps
@@ -106,7 +113,11 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           // the publishing check runs on every Bash call, whoever approves it: in auto mode the classifier may
           // approve a call without canUseTool being asked
           hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
-            ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] }] },
+            ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] },
+          ...(roots ? [{ matcher: 'Read|Glob|Grep', failure: 'block', hooks: [async (h) => {
+            const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
+            return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
+          }] }] : [])] },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {
               const questions = (toolInput.questions ?? []).map((x) => ({ question: clip(x.question, 800), header: x.header ?? '', multi: !!x.multiSelect, options: (x.options ?? []).map((o) => ({ label: clip(o.label, 160), description: clip(o.description ?? '', 300) })) }));

@@ -8,7 +8,7 @@ const legacy = require('./legacy');
 //   .achilles/runs/qa-*/           progress.json, resume.json, reports/, briefs/, evidence
 //   .achilles/defect-confirmations/<KEY>/<KEY>-Dn.json
 //   .achilles/adversarial-verification/<KEY>.json
-//   docs/evidence/<KEY>/, tests/e2e/evidence/<bundle>/, tests/e2e/*<key>*.spec.ts
+//   docs/evidence/<KEY>/, tests/{e2e,platform}/evidence/<bundle>/, tests/{e2e,platform}/[<key>/]*.spec.ts
 // Sibling checkouts of the workspace are read too: runs often keep their evidence there.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -128,7 +128,47 @@ function stageState(status) {
   return { state, note: note === s ? '' : note };
 }
 
-function readRuns(roots) {
+// An expert of a run writes to its own transcript and scratch folder, not to the run's status files, which the
+// orchestrator touches only between dispatches. These are the live signals: the Claude Code subagent transcript
+// (<config>/projects/<project>/<session>/subagents/agent-<agentId>.jsonl) and .achilles/runs/<run>/scratch/<slug>.
+const agentLogs = new Map(); // agentId -> { file, missUntil }
+function agentLog(agentId, home = os.homedir()) {
+  if (!/^[\w-]+$/.test(String(agentId ?? ''))) return null;
+  const hit = agentLogs.get(agentId);
+  if (hit?.file && stat(hit.file)) return hit.file;
+  if (hit && !hit.file && Date.now() < hit.missUntil) return null;
+  const base = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects');
+  const name = `agent-${agentId}.jsonl`;
+  for (const proj of list(base)) {
+    for (const session of list(path.join(base, proj))) {
+      const f = path.join(base, proj, session, 'subagents', name);
+      if (stat(f)) { agentLogs.set(agentId, { file: f }); return f; }
+    }
+  }
+  agentLogs.set(agentId, { file: null, missUntil: Date.now() + 60e3 });
+  return null;
+}
+function expertsOf(rdir, progress, home) {
+  return (Array.isArray(progress?.experts) ? progress.experts : []).map((x) => {
+    const slug = String(x?.slug ?? '');
+    let lastAt = null;
+    for (const f of [agentLog(x?.agentId, home), slug && /^[\w.-]+$/.test(slug) ? path.join(rdir, 'scratch', slug) : null]) {
+      const m = f ? stat(f)?.mtime?.toISOString() : null;
+      if (m && (!lastAt || m > lastAt)) lastAt = m;
+    }
+    return { role: String(x?.role ?? ''), slug, since: typeof x?.since === 'string' ? x.since : null, lastAt };
+  }).filter((x) => x.slug || x.role);
+}
+// A plan step that names a working expert's slug (e.g. "... (author reuse-run)") is running, whatever the plan says yet.
+function markWorking(stages, experts) {
+  return stages.map((s) => {
+    if (s.state !== 'pending' && s.state !== 'other') return s;
+    const x = experts.find((e) => e.slug && new RegExp(`(^|[^\\w-])${e.slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(s.name));
+    return x ? { ...s, state: 'active', note: s.note || `${x.role} ${x.slug} working` } : s;
+  });
+}
+
+function readRuns(roots, { home } = {}) {
   const runs = new Map();
   const seenDirs = new Set();
   for (const root of roots) {
@@ -149,6 +189,8 @@ function readRuns(roots) {
         const m = stat(path.join(rdir, sub))?.mtime?.toISOString();
         if (m && (!activityAt || m > activityAt)) activityAt = m;
       }
+      const experts = progress?.ended ? [] : expertsOf(rdir, progress, home);
+      for (const x of experts) if (x.lastAt && (!activityAt || x.lastAt > activityAt)) activityAt = x.lastAt;
       const run = {
         id: name,
         dir: rdir,
@@ -160,12 +202,14 @@ function readRuns(roots) {
         activityAt,
         ended: progress?.ended ? String(progress.ended) : null,
         position: progress?.position ?? null,
-        stages: (progress?.stages ?? []).map((s) => ({ name: String(s.name ?? ''), ...stageState(s.status) })),
+        stages: markWorking((progress?.stages ?? []).map((s) => ({ name: String(s.name ?? ''), ...stageState(s.status) })), experts),
+        experts,
         finished: progress?.finished ?? [],
         resumeTicket: isKey(resume?.ticket) ? resume.ticket : null,
         resumeParent: isKey(resume?.parent) ? resume.parent : null,
         prs: Array.isArray(resume?.prs) ? resume.prs.filter((p) => typeof p === 'string') : [],
         rulings: Array.isArray(resume?.rulings) ? resume.rulings.filter((r) => typeof r === 'string') : [],
+        build: typeof resume?.build === 'string' ? resume.build.slice(0, 400) : null,
         keys,
       };
       const prev = runs.get(name);
@@ -173,6 +217,16 @@ function readRuns(roots) {
     }
   }
   return runs;
+}
+
+// What identifies a build in free text: a version code (7+ digits) first, else a commit
+// sha, else the text itself. Two builds are the same when their ids match.
+function buildId(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const digits = text.match(/(?<![\w.])vc?(\d{7,})|(?<!\d)(\d{7,})(?!\d)/i);
+  if (digits) return digits[1] ?? digits[2];
+  const sha = text.match(/\b[0-9a-f]{7,40}\b/i);
+  return sha ? sha[0].slice(0, 7).toLowerCase() : text.trim().toLowerCase();
 }
 
 function severityLevel(sev) {
@@ -200,6 +254,8 @@ function readDefects(roots) {
           severity: severityLevel(j.severity),
           title: String(j.summary ?? j.question ?? j.actual ?? id).slice(0, 400),
           recordedAt: j.recordedAt ?? stat(file)?.mtime?.toISOString() ?? null,
+          build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
+          run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
           file,
           root,
         };
@@ -529,15 +585,20 @@ const SCENARIO_ID = /^((?:[A-Z]{2,}-\d+[a-z]?)|(?:REPRO-[\w-]+))\b/;
 function specScenarios(roots, keys) {
   const files = new Map();
   const nums = keys.map((k) => k.toLowerCase());
+  const named = (name) => nums.some((k) => new RegExp(`${k}(?!\\d)`).test(name.toLowerCase()));
   for (const root of roots) {
-    const dir = path.join(root, 'tests', 'e2e');
-    for (const f of list(dir)) {
-      if (!/\.spec\.[tj]s$/.test(f)) continue;
-      const lower = f.toLowerCase();
-      if (!nums.some((k) => new RegExp(`${k}(?!\\d)`).test(lower))) continue;
-      const p = path.join(dir, f);
-      const m = stat(p)?.mtimeMs ?? 0;
-      if (!files.has(f) || files.get(f).m < m) files.set(f, { p, m });
+    // web specs (tests/e2e) and device specs (tests/platform), flat or one folder down (tests/platform/payex-3357/…)
+    for (const top of [path.join(root, 'tests', 'e2e'), path.join(root, 'tests', 'platform')]) {
+      const dirs = [[top, false], ...list(top).filter((d) => d !== 'evidence' && stat(path.join(top, d))?.isDirectory()).map((d) => [path.join(top, d), named(d)])];
+      for (const [dir, dirNamed] of dirs) {
+        for (const f of list(dir)) {
+          if (!/\.spec\.[tj]s$/.test(f)) continue;
+          if (!dirNamed && !named(f)) continue;
+          const p = path.join(dir, f);
+          const m = stat(p)?.mtimeMs ?? 0;
+          if (!files.has(f) || files.get(f).m < m) files.set(f, { p, m });
+        }
+      }
     }
   }
   const scenarios = new Map();
@@ -557,6 +618,7 @@ function specScenarios(roots, keys) {
       scenarios.set(id, s);
     }
   }
+  for (const k of keys) scenarios.delete(k); // the ticket's own key in a spec's table is not a scenario
   return scenarios;
 }
 
@@ -575,7 +637,7 @@ function ticketDetail(model, key) {
   const sources = [];
   for (const root of model.roots) {
     const label = path.basename(root);
-    for (const sub of [['docs', 'evidence'], ['tests', 'e2e', 'evidence']]) {
+    for (const sub of [['docs', 'evidence'], ['tests', 'e2e', 'evidence'], ['tests', 'platform', 'evidence']]) {
       const dir = path.join(root, ...sub);
       for (const d of list(dir)) {
         if (matches(d) || [...runIds].some((id) => d.startsWith(id))) sources.push({ dir: path.join(dir, d), group: `${label}/${sub.join('/')}/${d}` });
@@ -663,8 +725,17 @@ function ticketDetail(model, key) {
     const hit = tries.find((p) => stat(p)?.isFile());
     return hit ? { path: hit, name: path.basename(hit), kind: kindOf(hit), size: stat(hit).size, ref } : { path: null, name: path.basename(clean), kind: 'missing', ref };
   };
+  // the build under test is the one the ticket's latest run names; a bug confirmed on
+  // another build is flagged, since it may not hold for the change under review
+  const current = myRuns.find((r) => r.build) ?? null;
   const bugs = [...defects.values()].filter((d) => d.ticket === key).map((d) => {
     const j = readJson(d.file) ?? {};
+    const foundOn = d.build ?? (d.run ? runs.get(d.run)?.build ?? null : null);
+    const build = {
+      foundOn, run: d.run,
+      current: current?.build ?? null, currentRun: current?.id ?? null,
+      same: foundOn && current?.build ? buildId(foundOn) === buildId(current.build) : null,
+    };
     const asList = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
     const refs = [...asList(j.video), ...(Array.isArray(j.evidence) ? j.evidence.filter((e) => typeof e === 'string') : [])];
     return {
@@ -679,6 +750,7 @@ function ticketDetail(model, key) {
       evidence: refs.map((r) => resolveRef(r, d.root)).filter(Boolean),
       report: resolveRef(j.report, d.root),
       filed: d.filed,
+      build,
     };
   }).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
@@ -716,7 +788,7 @@ function ticketDetail(model, key) {
 
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();

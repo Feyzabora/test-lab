@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('lab', {
   ticketContext: (key) => ipcRenderer.invoke('ticket-context', key),
   ticketAsk: (key, text) => ipcRenderer.invoke('ticket-ask', key, text),
   ticketStop: (key) => ipcRenderer.invoke('ticket-stop', key),
+  ticketAnswer: (key, id, payload) => ipcRenderer.invoke('ticket-answer', key, id, payload),
   ticketReset: (key) => ipcRenderer.invoke('ticket-reset', key),
   sendToCoordinator: (text) => ipcRenderer.invoke('coordinator-send', text),
   loopStatus: () => ipcRenderer.invoke('loop-status'),

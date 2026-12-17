@@ -229,6 +229,7 @@ function runBox(r, live) {
       ${r.workflow ? `<dt>workflow</dt><dd>${esc(r.workflow)}</dd>` : ''}
       ${r.prs.length ? `<dt>pull requests</dt><dd>${r.prs.map((p) => { const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(p); return m ? `<a data-ext="https://github.com/${esc(m[1])}/pull/${esc(m[2])}">${esc(p)}</a>` : esc(p); }).join(', ')}</dd>` : ''}
       <dt>last activity</dt><dd>${esc(when(r.activityAt))} (${esc(ago(r.activityAt))})</dd>
+      ${(r.experts ?? []).length ? `<dt>working now</dt><dd>${r.experts.map((x) => `${esc(x.role)} <b>${esc(x.slug)}</b> <span class="dim">since ${esc(ago(x.since))}${x.lastAt ? ` · active ${esc(ago(x.lastAt))}` : ''}</span>`).join('<br>')}</dd>` : ''}
       <dt>folder</dt><dd><a data-reveal="${esc(r.dir)}" class="path">${esc(r.dir)}</a></dd>
     </dl>
     ${steps ? `<ul class="steps">${steps}</ul>` : ''}
@@ -461,13 +462,14 @@ function tabBugs(d) {
   let html = '';
   if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No defect was sent for confirmation on this ticket.</div>';
   const real = d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source');
-  html += `<div class="sec">DEFECTS · ${real.length} confirmed of ${d.bugs.length} examined</div>`;
+  const elsewhere = real.filter((b) => b.build?.same === false).length;
+  html += `<div class="sec">DEFECTS · ${real.length} confirmed of ${d.bugs.length} examined${elsewhere ? ` · ${elsewhere} on another build than the one under test` : ''}</div>`;
   html += d.bugs.map((b) => {
     const isBug = b.verdict === 'bug' || b.verdict === 'real-in-source';
     const life = isBug
       ? `<span class="life"><span class="on">confirmed</span>→<span class="${b.filed ? 'on' : ''}">${b.filed ? `filed ${keyLink(b.filed.key, 'span')}` : 'no filing recorded'}</span>${b.filed ? `→<span class="${b.filed.state === 'fixed' ? 'on' : 'cur'}">${b.filed.state === 'fixed' ? 'fixed' : b.filed.state === 'not fixed' ? 're-test: not fixed' : 'no re-test yet'}</span>` : ''}</span>`
       : '<span class="life">closed without a bug</span>';
-    const summary = `<div class="hd">${b.filed?.url ? `<b class="jira" data-ext="${esc(b.filed.url)}" title="Open ${esc(b.filed.key)} in Jira">${esc(b.id)}</b>` : `<b>${esc(b.id)}</b>`}<span class="chip ${isBug ? 'fail' : b.verdict === 'spec-ambiguity' ? 'warn' : ''}">${lk(b.verdict)}</span><span class="chip ${esc(b.severity)}">${lk(b.severity)}</span>${b.surface ? `<span class="chip">${lk(b.surface)}</span>` : ''}${life}</div><div class="ttl">${lk(b.title)}</div>`;
+    const summary = `<div class="hd">${b.filed?.url ? `<b class="jira" data-ext="${esc(b.filed.url)}" title="Open ${esc(b.filed.key)} in Jira">${esc(b.id)}</b>` : `<b>${esc(b.id)}</b>`}<span class="chip ${isBug ? 'fail' : b.verdict === 'spec-ambiguity' ? 'warn' : ''}">${lk(b.verdict)}</span><span class="chip ${esc(b.severity)}">${lk(b.severity)}</span>${b.surface ? `<span class="chip">${lk(b.surface)}</span>` : ''}${life}</div><div class="ttl">${lk(b.title)}</div>${b.build?.same === false ? `<div class="warnline">⚠ Confirmed on another build, not on the build under test. Found on: ${lk(b.build.foundOn)}${b.build.run ? ` (run ${lk(b.build.run)})` : ''}. Under test: ${lk(b.build.current)}${b.build.currentRun ? ` (run ${lk(b.build.currentRun)})` : ''}. Re-check it on the build under test before reporting it.</div>` : b.build?.foundOn ? `<div class="faint">Found on: ${lk(b.build.foundOn)}</div>` : ''}`;
     const inner = () => {
       const ev = b.evidence.filter((e) => e.path);
       const missing = b.evidence.filter((e) => !e.path);
