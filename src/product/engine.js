@@ -71,7 +71,7 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 15, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, onEvent, onTurnEnd }) {
     const input = queue();
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
@@ -92,7 +92,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
       q = query({
         prompt: input,
         options: {
-          cwd, model, maxBudgetUsd: budgetUsd, plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
+          cwd, model, ...(budgetUsd > 0 ? { maxBudgetUsd: budgetUsd } : {}), plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
           ...(resume ? { resume } : {}), // a resumed run continues its own Claude Code session, with its conversation
           settingSources: [], strictMcpConfig: true,
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide

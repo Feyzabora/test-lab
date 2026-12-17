@@ -348,5 +348,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const r5 = launcher('C:\\tools\\claude.exe', { platform: 'win32' }); assert.equal(r5.kind, 'direct');
     console.log('14 Windows: npm .cmd shims resolve to the .exe or to node + script; elsewhere nothing changes');
   }
+  {
+    const { clean } = require(`${APP}/src/product/projects.js`);
+    const b = (v) => clean({ name: 'x', agent: { budgetUsd: v } }).agent.budgetUsd;
+    assert.equal(b(0), 0); assert.equal(b('0'), 0); assert.equal(b(60), 60); assert.equal(b('30'), 30);
+    assert.equal(b(undefined), 0); assert.equal(b(''), 0); assert.equal(b(500), 200);
+    console.log('15 spending limit: no limit (0) by default and when chosen; a set limit clamps to $1..$200');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
