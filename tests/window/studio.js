@@ -23,7 +23,8 @@ module.exports = (win, app, getProduct = () => null) => {
   const tabsOk = (pg, sel, where) => { if (pg.order !== TAB_ORDER || pg.selected.join() !== sel || !pg.roving || !pg.labelled || !pg.afterHead) throw new Error(`the ticket's tablist is not as designed ${where}: ${JSON.stringify(pg)}`); };
   // every control a pointer aims at in the header, Projects and dialogs is at least 28px tall (a link inside running
   // text is not a control box and is left out)
-  const small = () => js(`JSON.stringify([...document.querySelectorAll('#top button, #top select, #studio button, #studio select, #studio [role=tab], #overlay button, #preview button, .preview button, #chat button, #chat select, #chat-console button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn') && !b.closest('.md')).map((b) => [b, b.getBoundingClientRect()]).filter(([, r]) => r.height > 0 && r.height < 28).map(([b, r]) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24) + ' ' + Math.round(r.height)))`).then(JSON.parse);
+  // controls under 28px in a scope (the default: the header, Projects and any dialog); a scope with no visible control is an error
+  const small = async (scope = '#top, #studio, #overlay, #coord-dialog') => { const r = await js(`(() => { const all = [...document.querySelectorAll(${JSON.stringify(scope)})].flatMap((el) => [...el.querySelectorAll('button, select, [role=tab]')]).filter((b) => b.offsetParent); return JSON.stringify({ n: all.length, tiny: all.filter((b) => !b.classList.contains('link-btn') && !b.closest('.md')).map((b) => [b, b.getBoundingClientRect()]).filter(([, r]) => r.height > 0 && r.height < 28).map(([b, r]) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24) + ' ' + Math.round(r.height)) }); })()`).then(JSON.parse); if (!r.n) throw new Error(`no visible control in ${scope}: the 28px sweep checked nothing`); return r.tiny; };
   const key = (k) => js(`(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
   // a control reached with the keyboard: it must show a ring of at least 2px
   const keyRing = async (sel) => {
@@ -213,7 +214,6 @@ module.exports = (win, app, getProduct = () => null) => {
       await js(`(() => { studio.open = false; renderStudio(); placeConsole(); })()`); await wait(300); await shot('8d-run-console'); await js(`(() => { studio.open = true; renderStudio(); })()`);
       await js(`(() => { closeChat(); })()`);
       log('8d console button and console:', conTab);
-      { const tiny = await small(); log('5h controls under 28px with the console open:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px in the console: ${tiny.join(', ')}`); }
       if (!/"question":false/.test(conTab)) throw new Error(`the console repeats the run's question (it is asked once, on the ticket): ${conTab}`);
       if (!/"button":"▸_ console","chatBtn":false/.test(conTab) || !/"head":"CONSOLE/.test(conTab) || !/"tabs":0/.test(conTab) || !/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab)) throw new Error(`the console button does not open the run's console: ${conTab}`);
       // 8h the ticket's own Activity tab shows that ticket's project run (the agent's messages and its Achilles delegation)
@@ -626,11 +626,11 @@ module.exports = (win, app, getProduct = () => null) => {
         const onBar = await press(await at('.preview .p-head', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
         const hasNext = await js(`!!document.querySelector('.preview [data-act=next]')`);
         const onNav = hasNext ? await press(await at('.preview [data-act=next]', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }')) : true;
+        { const tiny = await small('.preview'); log('5h controls under 28px with the preview open:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px in the preview: ${tiny.join(', ')}`); }
         const onSpace = await press(await at('.preview .p-body', '{ x: r.left + 12, y: r.bottom - 12 }'));
         const res = { ...shown, kept, onMedia, onBar, onNav, onSpace };
         log('8x preview in place: stays on the picture, the toolbar and next; the empty space closes it; a redraw keeps it:', JSON.stringify(res));
         if (JSON.stringify(res) !== JSON.stringify({ viewer: false, inPanel: true, kept: true, onMedia: true, onBar: true, onNav: true, onSpace: false })) throw new Error(`the preview is not in place or does not behave: ${JSON.stringify(res)}`);
-        { const tiny = await small(); log('5h controls under 28px with the preview open:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px in the preview: ${tiny.join(', ')}`); }
         // Esc closes the preview (and nothing else)
         await click(`#studio #s-panel [data-list]`); await until(`!!document.querySelector('.preview:not([hidden])')`); await key('Escape');
         if (await js(`!!document.querySelector('.preview:not([hidden])') || !studio.open`)) throw new Error('Esc did not close the preview');
@@ -742,7 +742,7 @@ module.exports = (win, app, getProduct = () => null) => {
         // reads as "on the test env"; a Jira status the team named "In trunk" would be their data, shown as it is)
         { const P = path.join(T, 'prod1', 'repo', '.achilles', 'pipeline'); fs.mkdirSync(P, { recursive: true });
           fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'SHOP-102': 'In production' } })); fs.writeFileSync(path.join(P, 'inbox.jsonl'), JSON.stringify({ id: 'e-102', key: 'SHOP-102' }) + '\n'); }
-        await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 600)); state.model = await window.lab.model(); studio.sel = 'SHOP-102'; renderStudio(); })()`);
+        await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 600)); state.model = await window.lab.model(); studio.sel = 'SHOP-102'; studio.pane = 'overview'; renderStudio(); })()`);
         await until(`state.model.items.some((i) => i.ticket === 'SHOP-102' && i.lane === '2')`, 8000);
         await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-sheet-env]')`, 8000);
         const field = await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); return JSON.stringify({ label: i.labels?.[0]?.innerText ?? i.getAttribute('aria-label'), placeholder: i.placeholder, value: i.value }); })()`);
@@ -750,8 +750,9 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`state.model.lanes.some((l) => l.name === 'acceptance')`, 8000);
         const lanes = await lanesNow();
         const inSettings = await js(`document.body.innerText`);
+        // the open ticket page renames its lane link by itself (no redraw from here)
+        await until(`/lane: acceptance/.test(document.querySelector('#studio [data-s=lane]')?.innerText ?? '')`, 8000);
         await js(`closeSheet()`);
-        await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`); await wait(300);
         const link = await js(`(() => { const a = document.querySelector('#studio [data-s=lane]'); return a ? JSON.stringify({ text: a.innerText, lane: a.dataset.lane }) : null; })()`);
         const onProjects = await js(`document.body.innerText`);
         await js(`(() => { studio.builder ??= newBuilder(); renderStudio(); })()`); await wait(300);

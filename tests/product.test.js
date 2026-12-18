@@ -55,6 +55,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(testEnvName(saved.project), 'staging');
     const named = projects.save({ ...saved.project, testEnv: '  UK staging ' }); assert(named.ok); assert.equal(named.project.testEnv, 'UK staging'); assert.equal(testEnvName(named.project), 'UK staging');
     assert.equal(testEnvName({ environments: [] }), 'test env'); assert.equal(testEnvName(null), 'test env');
+    { const { runTarget } = require(`${APP}/src/product/pipeline.js`); if (runTarget) assert.equal(runTarget(named.project, {}, {}).env, 'staging', 'runs still use the environment, not the display name'); }
     assert(projects.save({ ...named.project, testEnv: '' }).ok); assert.equal(projects.get(pid).testEnv, '');
   } vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
   assert.deepEqual(saved.project.properties.map((x) => [x.name, x.secret, x.value]), [['BROWSERSTACK_ACCESS_KEY', true, ''], ['FLAGS_HOST', false, 'https://flags.example.test']]);
