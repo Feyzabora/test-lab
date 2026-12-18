@@ -522,6 +522,12 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   else out = b('play', 'Run', 'run', 'primary');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
 }
+// the ticket's lane in the loop, by its name (the project's test env), linking to the lane
+function laneLinkHtml(key) {
+  const it = state.model?.items?.find((i) => i.ticket === key && i.lane); if (!it) return '';
+  const l = state.model.lanes?.find((x) => x.id === it.lane); if (!l) return '';
+  return ` · <button type="button" class="link-btn" data-s="lane" data-lane="${esc(l.id)}" title="${esc(l.hint ?? '')}">lane: ${esc(l.name)}</button>`;
+}
 // What a run of the ticket will test, with the run controls at the end of the line.
 function willHtml(t) {
   const x = t.target ?? {};
@@ -597,7 +603,7 @@ function ticketPane() {
     : detPanel(tab, t);
   const runBugs = tab === 'bugs' && (dd?.bugs?.length || dd?.reworks?.length) ? `<div class="sec">FOUND BY THE RUNS</div>${tabBugs(dd)}` : '';
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
-      <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}</div></div>
+      <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}${runBugs}</div>`;
 }
@@ -842,6 +848,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
+  // the lane link: the Loop, on that lane
+  if (a === 'lane') { closeStudio(); state.lane = btn.dataset.lane; renderSide(); renderMain(); return; }
   if (a === 'pane') return setPane(btn.dataset.pane, { focusInput: true });
   if (!t) return;
   if (a === 'start-over') {

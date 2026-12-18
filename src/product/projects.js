@@ -76,6 +76,8 @@ function clean(p, old = {}) {
     team: list(p.team, 2000).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
     agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
     notes: str(p.notes, 4000),
+    // the name the team uses for its test environment (Settings → Project); empty: the first environment's name
+    testEnv: str(p.testEnv, 40),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
     properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
   };
@@ -177,4 +179,7 @@ function stageJql(p, st) {
   return `${extra.length ? `(${base}) AND ${extra.join(' AND ')}` : base} ORDER BY updated ASC`;
 }
 
-module.exports = { createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };
+// what the lanes, hints and messages call the project's test environment
+const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
+
+module.exports = { testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };

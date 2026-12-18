@@ -415,7 +415,7 @@ function refresh(force = false) {
     const st = loadSettings();
     if (!st.workspace) st.workspace = product?.projects.active()?.repo ?? null; // a project's folder is the workspace when no loop is attached
     // the lanes take the project's test environment name (its first environment); "test env" when none is set
-    if (!st.testEnv) st.testEnv = product?.projects.active()?.environments?.find((e) => e?.name)?.name ?? null;
+    if (!st.testEnv && product?.projects.active()) st.testEnv = require('./product/projects.js').testEnvName(product.projects.active());
     model = buildModel(st, jira?.issues() ?? {});
   } catch (err) { console.error('index failed', err); return; }
   const { generatedAt, ...rest } = publicModel(model);
