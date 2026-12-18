@@ -332,7 +332,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
-        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, error: err.message }); }
+        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
       }
       return true;
     } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
@@ -354,13 +354,17 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
 
   // A run that did not finish: can it be continued in its own session, and the last plain step it reached
   const DIDNT_STATES = ['failed', 'interrupted', 'stopped'];
+  const lastSteps = new Map();
   function recovery(pid, t) {
     const last = t.runs?.at(-1);
     if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
+    // read once per run (a run that did not finish writes no more events)
+    if (last && lastSteps.has(last.id)) return { resumable: !!last.sessionId, lastStep: lastSteps.get(last.id) };
     let lastStep = null;
     try { const ev = fs.readFileSync(eventsFile(pid, last.id), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
     // no events on disk (Test Lab closed before they were written): the run had at least started
     if (!lastStep && last) lastStep = 'Started the run';
+    if (last && lastStep) lastSteps.set(last.id, lastStep);
     return { resumable: !!last?.sessionId, lastStep };
   }
 
@@ -369,28 +373,27 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const retrying = new Set();
   async function retryPost(pid, key) {
     const project = projects.get(pid); const t = load(pid).tickets[key];
-    if (!project || !t?.posted || !t.draft) return { ok: false, error: 'Nothing was posted for this ticket' };
-    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok);
+    if (!project || !t?.posted) return { ok: false, error: 'Nothing was posted for this ticket' };
+    if (t.state !== 'posted') return { ok: false, error: 'Retry once the ticket is back to posted' };
+    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry);
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
     retrying.add(slot);
     try {
-      const jira = jiraFor(project); const pr = project.practices; const d = t.draft; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+      const jira = jiraFor(project); const pr = project.practices; const d = t.draft ?? {}; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
       if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
+      if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return { ok: false, error: `Not sent: ${key} has the label "${pr.moves.skipLabel}".` };
       const done = new Map();
       for (const [w, i] of failed) {
         const out = [];
-        if (w.kind === 'attachment') { const a = (d.attachments ?? []).find((x) => x.name === w.name) ?? (d.defects ?? []).flatMap((x) => x.attachments ?? []).find((x) => x.name === w.name); if (!a) continue; const on = w.key ?? key; try { await jira.attach(on, a.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
+        if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await jira.attach(on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
         else if (w.kind === 'move') {
           if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
           try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
         } else if (w.kind === 'pr-comment') {
-          const gh = githubFor(); if (!gh || !d.pr) continue;
+          const gh = githubFor(); if (!gh || !d.pr?.text) continue;
           try { const c = await gh.comment(d.pr.url, d.pr.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); }
-        } else if (w.kind === 'defect') {
-          const x = (d.defects ?? []).find((y) => y.summary === w.title); if (!x) continue;
-          const ws = []; await fileOne(jira, project, key, x, ws); out.push(...ws.map((y) => ({ ...y, retried: now() })));
         }
         if (out.length) done.set(i, out);
       }
@@ -427,22 +430,22 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) if (!(await fileOne(jira, project, key, x, writes))) unfiled.push(x.summary);
     for (const a of d.attachments ?? []) {
-      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, error: err.message }); }
+      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
     }
     let moved = null;
     if (d.move) {
-      if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, error: 'not a move this stage may make' });
+      if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
       else {
         try {
           const tr = (await jira.transitions(key)).find((x) => x.to === d.move);
-          if (tr) { await jira.transition(key, tr.id); moved = d.move; writes.push({ kind: 'move', ok: true, to: d.move }); } else writes.push({ kind: 'move', ok: false, to: d.move, error: `Jira offers no move to "${d.move}" from where the ticket is` });
-        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, error: err.message }); }
+          if (tr) { await jira.transition(key, tr.id); moved = d.move; writes.push({ kind: 'move', ok: true, to: d.move }); } else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
+        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: err.message }); }
       }
     }
     if (d.pr) {
       const gh = githubFor();
-      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: 'No GitHub token is saved' });
-      else { try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: err.message }); } }
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: false, error: 'No GitHub token is saved' });
+      else { try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: err.message }); } }
     }
     const note = failNote(writes);
     update(pid, (st) => {

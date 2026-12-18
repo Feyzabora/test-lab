@@ -841,7 +841,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
-    else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
+    else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else if (at('#studio')) renderStudio(); else renderMain(); }
     return;
   }
   if ((el = at('.tabs [data-tab]'))) { state.tab = el.dataset.tab; renderDetail(); onTicketTab(); return; }
