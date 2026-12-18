@@ -107,6 +107,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal([a, b].filter((x) => x.ok).length, 1, 'two approvals post once');
   assert.deepEqual(jira.writes.map((w) => w.kind), ['comment', 'attachment', 'move']); assert(adfText(jira.writes[0].body).includes('Edited by the tester')); assert.equal(jira.writes[1].name, 'step-1.png'); assert.equal(jira.writes[1].token, 'no-check'); assert.equal(jira.writes[2].to, 'Tested');
   t = pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101'); assert.equal(t.state, 'posted'); assert.equal(t.posted.movedTo, 'Tested');
+  assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
+  await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101').status, 'Tested', 'a Jira check after the move (the ticket left the pickup query) keeps the moved status');
   console.log('5 gate: wrong fingerprint refused, stale fingerprint refused after an edit, double approval posted once; Jira got:', jira.writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '));
 
   // 6 a failing ticket goes back; reject posts nothing; events are kept
@@ -287,6 +289,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(a1.ok !== a2.ok, `two retries at once: one sends, the other is refused: ${JSON.stringify([a1, a2])}`);
     const sent2 = jira.writes.slice(w0 + 1).map((w) => w.kind).sort(); assert.deepEqual(sent2, ['attachment', 'move'], `only the failed writes went again: ${sent2}`);
     assert.equal(jira.issues['SHOP-104'].fields.status.name, 'Tested', 'the move went through on retry');
+    assert.equal(tR().status, 'Tested', 'a move that went through on retry updates the status shown');
     assert.deepEqual(tR().posted.writes.filter((w) => !w.ok).map((w) => w.kind), ['pr-comment'], 'what cannot go yet (no GitHub token) stays failed, with its reason'); assert.equal(jira.writes.filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length - jira.writes.slice(0, w0).filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length, 1, 'one comment');
     const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert(!again.ok && /nothing to retry/i.test(again.error), JSON.stringify(again));
     // a proposed bug's evidence refused by Jira: the retry finds the file from the failed write itself (the assistant's
