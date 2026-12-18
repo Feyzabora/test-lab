@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('lab', {
   loopStartInfo: () => ipcRenderer.invoke('loop-start-info'),
   coordinatorWatcher: (on) => ipcRenderer.invoke('coordinator-watcher', on),
   coordinatorKeep: (on) => ipcRenderer.invoke('coordinator-keep', on),
+  coordinatorRetry: () => ipcRenderer.invoke('coordinator-retry'),
   relayGet: (ids) => ipcRenderer.invoke('relay-get', ids),
   relaySend: (id, edited) => ipcRenderer.invoke('relay-send', id, edited),
   relayCancel: (id) => ipcRenderer.invoke('relay-cancel', id),

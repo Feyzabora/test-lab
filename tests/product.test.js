@@ -725,6 +725,20 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(coord.requestBlocks('ok\n```to-coordinator\nRe-run stage 7\n```\n```to-agent\nx\n```'), ['Re-run stage 7']);
     const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
+    console.log('20g a start needs Claude Code to trust its folders: read from Claude Code\'s own record (never written), with the plain reason and next step');
+    { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
+      assert.equal(c.trusted(cfg, '/x'), false, 'no record: not trusted');
+      fs.writeFileSync(cfg, JSON.stringify({ projects: { '/w/repo': { hasTrustDialogAccepted: true }, '/w/other': { hasTrustDialogAccepted: false } } }));
+      assert(c.trusted(cfg, '/w/repo') && c.trusted(cfg, '/w/repo/sub/dir'), 'a folder below a trusted one is trusted');
+      assert(!c.trusted(cfg, '/w/other') && !c.trusted(cfg, '/w') && !c.trusted(cfg, '/data/coordination'));
+      const before = fs.readFileSync(cfg, 'utf8'); c.trusted(cfg, '/data'); assert.equal(fs.readFileSync(cfg, 'utf8'), before, 'the check writes nothing');
+      const args = c.startArgs({ mode: 'ready', cwd: '/w/repo', checkout: '/w/repo', folders: [], heldFile: '/data/coordination/held-by-projects.json' });
+      assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo', '/data/coordination'], 'the data folder stays an added folder');
+      const t = c.explainStart({ folder: '/data/coordination', dataDir: '/data/coordination' });
+      assert(t.kind === 'trust' && /requests you send it and the status files/.test(t.why) && /trust prompt/.test(t.next));
+      const f = c.explainStart({ error: 'Error: something odd happened' });
+      assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
+      assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why)); }
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
     const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));
     assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');

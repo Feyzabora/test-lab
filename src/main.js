@@ -72,8 +72,9 @@ function loadPty() {
   return require('node-pty');
 }
 function closeConsole() { if (term) { const t = term; term = null; try { t.pty.kill(); } catch { /* gone */ } } }
-async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
+async function openConsole(sender, { cols = 100, rows = 30, trust = false } = {}) {
   closeConsole();
+  if (trust) return openTrust(sender, { cols, rows });
   const co = coordination(model).coordinator;
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
@@ -89,6 +90,31 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   return { ok: true, job: co.job, name: co.name };
 }
 
+// The owner lets Claude Code use a folder: Claude Code itself, started in that folder in the console, asks its own trust
+// prompt and the owner answers it there. Test Lab never answers it and never writes Claude Code's settings; it watches
+// for the answer, closes the terminal and starts the coordinator.
+function openTrust(sender, { cols, rows }) {
+  // the folder a start was held up by, else (the setup step, before any start) Test Lab's data folder
+  const dataDir = path.dirname(heldFile);
+  const folder = startProblem?.kind === 'trust' ? startProblem.folder : !coord.trusted(claudeConfig(), dataDir) ? dataDir : null;
+  if (!folder) return { ok: false, error: 'Claude Code already trusts the folders the coordinator needs.' };
+  try { fs.mkdirSync(folder, { recursive: true }); } catch { /* reported by the terminal */ }
+  let pty; const l = launcher(claudeBin());
+  try { pty = loadPty().spawn(l.file, [...l.pre], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: folder, env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
+  catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
+  const mine = { pty, job: null, trust: folder };
+  term = mine;
+  pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); });
+  pty.onExit(() => { clearInterval(watch); if (term === mine) { term = null; if (!sender.isDestroyed()) sender.send('console-exit'); } });
+  const watch = setInterval(() => {
+    if (term !== mine) { clearInterval(watch); return; }
+    if (!coord.trusted(claudeConfig(), folder)) return;
+    clearInterval(watch); closeConsole(); if (!sender.isDestroyed()) sender.send('console-exit');
+    startProblem = null; ensureNow();
+  }, 600);
+  return { ok: true, job: null, name: `Claude Code in ${folder}`, trust: folder };
+}
+
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
 let lastHealth = null;
 let needSince = 0; let needTold = false; // a wait is announced once it has lasted a minute
@@ -100,12 +126,13 @@ function loopStatus() {
   let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
   if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
+  else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
   else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
   // A project's own runs (the Projects view) are a loop too: without a coordinator session, or when a run
   // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
   let p = null; try { p = productHealth(); } catch { /* the product is not set up yet */ }
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
-  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -154,6 +181,8 @@ async function watchHealth() {
 // Test runs (TEST_LAB_HARNESS) only do this against a stand-in claude, never the real one.
 let prefs = null; // coordinator-settings.json
 let heldFile = null; // tickets the project runs hold, for the coordinator to leave alone
+let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
+const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
 const AUTO_ALLOWED = () => !HARNESS || !!process.env.TEST_LAB_CLAUDE_BIN;
 const claudeBin = () => findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
@@ -177,25 +206,49 @@ function writeHolds() {
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
 async function startCoordinator(c, request = null) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
+  const resumeIt = !!c?.sessionId;
+  const plan = coordinatorPlan();
+  const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
+  const doubt = need.find((f) => !coord.trusted(claudeConfig(), f));
+  if (doubt) { startProblem = coord.explainStart({ folder: doubt, dataDir: path.dirname(heldFile) }); return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
     writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME });
+    if (r.ok) startProblem = null;
+    else {
+      const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? path.dirname(heldFile) : null;
+      startProblem = coord.explainStart({ folder: named, dataDir: path.dirname(heldFile), error: r.error });
+      return { ...r, error: `${startProblem.why} ${startProblem.next}` };
+    }
     return r;
   } finally { ensuring = false; }
 }
-async function ensureCoordinator(list) {
+async function ensureCoordinator(list, force = false) {
   if (!AUTO_ALLOWED() || !prefs || ensuring) return;
+  // waiting for the owner to let Claude Code use a folder: no start is tried until it is trusted
+  if (startProblem?.kind === 'trust') { if (!coord.trusted(claudeConfig(), startProblem.folder)) { ensureWhy = 'waiting for you to let it use the folder'; return; } startProblem = null; force = true; }
   const c = coordination(model).coordinator;
+  if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, noContinue: !!c && continueFailed === c.job }).key ?? null; }
   const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
   ensureWhy = d.why; ensureKey = d.key ?? null;
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null);
   ensureKey = null;
-  if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue') continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
+  if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue' && !r.trust) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
   setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
 }
+// "try again", and the moment a folder is trusted: act now, not at the next check
+async function ensureNow() {
+  startProblem = startProblem?.kind === 'trust' ? startProblem : null;
+  const list = await loop.listSessions(claudeBin());
+  if (list) running = new Map(list.map((x) => [x.id, x]));
+  await ensureCoordinator(list, true);
+  setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300);
+}
+
 // The ticket watcher switch. A running coordinator is stopped and continued in its own conversation with the other
 // mode's prompt (Claude Code has no way to hand a running session a prompt). One that is not running only has the
 // choice stored; it gets it when it next starts.
@@ -581,6 +634,7 @@ app.whenReady().then(() => {
     return { workspace, mode, command: show(argsFor(null)), sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
   });
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
+  ipcMain.handle('coordinator-retry', async () => { if (startProblem?.kind !== 'trust') startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow(); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
   ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
   ipcMain.handle('relay-cancel', (_e, id) => { const q = relays.get(String(id)); if (q?.state === 'pending') q.state = 'cancelled'; return q ? { ok: true, request: relayPublic(q) } : { ok: false }; });

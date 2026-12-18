@@ -206,7 +206,15 @@ function builderStep() {
       <li>Test data: ${esc({ existing: 'use what exists, create and delete nothing', 'create-cleanup': 'create what a test needs and clean it up', 'create-keep': 'create what a test needs and leave it', seed: `seed it with ${b.practices.testData.seed || 'the seed command'}` }[b.practices.testData.mode])}.</li></ul></div>
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
+    ${coordinatorSetup()}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
+}
+// The QA coordinator needs Claude Code to trust Test Lab's data folder (the requests you send it, the status it writes back).
+// The owner answers Claude Code's own trust prompt in the console; Test Lab never answers it for them.
+function coordinatorSetup() {
+  const h = typeof chat !== 'undefined' ? chat.health : null;
+  if (!h?.dataDir || h.dataTrusted || h.keepRunning === false) return '';
+  return `<div class="s-note" id="coord-setup"><b>The QA coordinator.</b> Test Lab keeps a Claude Code session you can work with in the console. Let it use Test Lab's data folder, <code>${esc(h.dataDir)}</code>, where the requests you send it and the status files it writes go. Claude Code asks you once whether you trust that folder; you answer it in the console.<div class="frow2"><button class="btn" data-chat="trust-setup">let the coordinator use the folder…</button></div></div>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,

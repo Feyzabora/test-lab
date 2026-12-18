@@ -197,4 +197,30 @@ function listedHold(file, key, who = 'the QA coordinator') {
   return t ? `${key} is held by ${who}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in the console to release it.` : null;
 }
 
-module.exports = { chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+// Whether Claude Code trusts a folder: read (never written) from its own config, where the owner's answer to its trust
+// prompt is recorded for the folder or a folder above it. Test Lab only asks; the owner answers Claude Code's prompt.
+function trusted(configFile, folder) {
+  let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
+  const projects = j?.projects ?? {};
+  for (let d = path.resolve(folder); ; d = path.dirname(d)) { if (projects[d]?.hasTrustDialogAccepted === true) return true; if (path.dirname(d) === d) return false; }
+}
+// The folders a start needs trusted: the one it runs in and every --add-dir folder.
+function foldersOf(args, cwd) {
+  const out = [cwd]; const i = args.indexOf('--add-dir');
+  if (i >= 0) for (let k = i + 1; k < args.length && !String(args[k]).startsWith('--'); k += 1) out.push(args[k]);
+  return [...new Set(out.filter(Boolean))];
+}
+// Why a start failed, in plain words, and what to do next.
+function explainStart({ folder = null, dataDir = null, error = '' }) {
+  if (folder) {
+    const data = dataDir && path.resolve(folder) === path.resolve(dataDir);
+    return { kind: 'trust', folder, why: data ? `The coordinator needs Test Lab's data folder (${folder}): it holds the requests you send it and the status files it writes back. Claude Code has not been told yet that it may use that folder.` : `Claude Code does not trust ${folder} yet.`,
+      next: 'Press "let it use the folder", then answer Claude Code\'s own trust prompt in the console. Test Lab starts the coordinator as soon as you have.' };
+  }
+  const e = String(error || 'Claude Code stopped without saying why').trim();
+  if (/not (signed|logged) in|log ?in|auth/i.test(e)) return { kind: 'failed', why: `Claude Code is not signed in (${e.slice(0, 160)}).`, next: 'Run "claude" in a terminal once and sign in, then press try again.' };
+  if (/not installed|ENOENT/i.test(e)) return { kind: 'failed', why: 'Claude Code is not installed on this computer.', next: 'Install Claude Code, then press try again.' };
+  return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
+}
+
+module.exports = { trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
