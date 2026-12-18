@@ -373,7 +373,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await shot('8u-chat-card');
         await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'activity'; renderStudio(); })()`);
       }
-      // 8v one bug at a time in Projects: each proposed bug has "file this bug" and a tick box ("file selected (n)");
+      // 8v one bug at a time in Projects: each proposed bug has "file this bug" (and no tick boxes: one button per bug);
       // filing one sends only it and its row then reads "filed · <key> open in Jira"; "don't file" says it can be
       // restored and restore brings it back; "approve and send" then files the rest once. The note on evidence left
       // off shows project paths or names with a reason, never the home folder.
@@ -382,12 +382,12 @@ module.exports = (win, app, getProduct = () => null) => {
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const evd = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence'); fs.writeFileSync(path.join(evd, 'trace.xml'), '<x/>');
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
-        for (const n of ['P1 alone', 'P2 ticked', 'P3 ticked', 'P4 rest']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: n === 'P1 alone' ? [path.join(evd, 'checkout.webm'), path.join(evd, 'trace.xml'), '/etc/hosts'] : [] }); if (r.isError) throw new Error(r.text); }
+        for (const n of ['P1 alone', 'P2 second', 'P3 rest', 'P4 rest']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: n === 'P1 alone' ? [path.join(evd, 'checkout.webm'), path.join(evd, 'trace.xml'), '/etc/hosts'] : [] }); if (r.isError) throw new Error(r.text); }
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'activity'; await loadStatus(); renderStudio(); })()`);
         await until(`document.querySelectorAll('#studio .s-defect').length === 4`);
-        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { file: d.querySelectorAll('.s-defect [data-s=file-defect]').length, ticks: d.querySelectorAll('.s-defect input[type=checkbox][data-pick]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | ') }; })())`));
+        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { file: d.querySelectorAll('.s-defect [data-s=file-defect]').length, ticks: d.querySelectorAll('input[type=checkbox]').length, picked: d.querySelectorAll('[data-s=file-picked]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | ') }; })())`));
         log('8v the draft offers:', JSON.stringify(view));
-        if (view.file !== 4 || view.ticks !== 4 || !/restore/i.test(view.dropTip) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`the draft does not offer one bug at a time, or the note shows full paths: ${JSON.stringify(view)}`);
+        if (view.file !== 4 || view.ticks !== 0 || view.picked !== 0 || !/restore/i.test(view.dropTip) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`the draft does not offer one bug at a time, or the note shows full paths: ${JSON.stringify(view)}`);
         const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json());
         const w0 = (await jw()).length;
         await click('#studio .s-defect[data-defect="0"] [data-s=file-defect]');
@@ -398,18 +398,16 @@ module.exports = (win, app, getProduct = () => null) => {
         // don't file, then restore
         await click('#studio .s-defect[data-defect="2"] [data-s=drop-defect]'); await until(`!!document.querySelector('#studio [data-s=restore-defect]')`);
         await click('#studio [data-s=restore-defect]'); await until(`document.querySelectorAll('#studio .s-defect').length === 3 && !document.querySelector('#studio [data-s=restore-defect]')`);
-        // tick two, file selected
-        await click('#studio .s-defect[data-defect="0"] input[data-pick]'); await click('#studio .s-defect[data-defect="1"] input[data-pick]');
-        const sel = await until(`(() => { const b = document.querySelector('#studio [data-s=file-picked]'); return b && /file selected \\(2\\)/.test(b.textContent) ? b.textContent : null; })()`);
-        const w2a = (await jw()).length; await click('#studio [data-s=file-picked]');
-        await until(`document.querySelectorAll('#studio .s-defect').length === 1 && document.querySelectorAll('#studio .s-filed').length === 3`);
+        // a second one alone
+        const w2a = (await jw()).length; await click('#studio .s-defect[data-defect="0"] [data-s=file-defect]');
+        await until(`document.querySelectorAll('#studio .s-defect').length === 2 && document.querySelectorAll('#studio .s-filed').length === 2`);
         const w2 = (await jw()).slice(w2a).filter((w) => w.kind === 'issue').map((w) => w.summary).join();
         const w3a = (await jw()).length; await click('#studio [data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(200);
         const w3 = (await jw()).slice(w3a).filter((w) => w.kind === 'issue').map((w) => w.summary).join();
         const issues = (await jw()).slice(w0).filter((w) => w.kind === 'issue').map((w) => w.summary);
-        log('8v', sel, '->', w2, '| approve and send ->', w3, '| issues in all:', issues.join(', '));
+        log('8v file this bug ->', w2, '| approve and send ->', w3, '| issues in all:', issues.join(', '));
         await shot('8v-one-at-a-time');
-        if (w2 !== 'P2 ticked,P3 ticked' || w3 !== 'P4 rest' || issues.length !== 4 || new Set(issues).size !== 4) throw new Error(`filing one at a time filed the wrong bugs or one twice: ${issues.join(', ')}`);
+        if (w2 !== 'P2 second' || w3 !== 'P3 rest,P4 rest' || issues.length !== 4 || new Set(issues).size !== 4) throw new Error(`filing one at a time filed the wrong bugs or one twice: ${issues.join(', ')}`);
       }
       // 8w the chat card files one bug at a time too: its row then reads filed with the issue's link, the other keeps
       // its button

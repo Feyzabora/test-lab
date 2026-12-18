@@ -497,6 +497,5 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-card { margin-top: 8px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .t-card-row { padding: 3px 0; overflow-wrap: anywhere; }
 
-.s-defect > input[type=checkbox] { margin: 6px 8px 0 0; align-self: flex-start; }
 .s-dacts { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
 .s-filed, .s-dropped { opacity: .9; }
