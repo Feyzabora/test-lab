@@ -40,27 +40,47 @@ function renderStatus() {
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
   const co = coordStatusHtml();
-  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } sw.hidden = true; renderSwitcher(); return; }
+  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
-  const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
-  if (co) parts.push(co);
-  if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
-  if (ready) parts.push(`<span>${ready} ready to post</span>`);
-  if (running) parts.push(`<span>${running} running</span>`);
-  if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-  parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
-  const html = parts.join('<span class="sep" aria-hidden="true"> · </span>');
-  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } // unchanged: keep the nodes (and focus)
+  const line = (short) => {
+    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
+    if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
+    if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
+    if (running) parts.push(`<span>${running} running</span>`);
+    if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
+    parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    return parts.join('<span class="sep" aria-hidden="true"> · </span>');
+  };
+  fitStatus(el, line(false), line(true));
   renderSwitcher();
+}
+// The status line fits the header: in full, else in short words; if even that does not fit beside the controls, it
+// takes its own row under them (never clipped, never under the auto-run switch).
+function jiraShort(st) { return `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Jira: click to check now')}">Jira${st.lastError ? ' !' : ''}</button>`; }
+function fitStatus(el, full, short) {
+  const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
+  const over = () => el.scrollWidth > el.clientWidth + 1;
+  const done = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); // the pages below follow its height
+  top.classList.remove('two-row'); set(full); if (!over()) return done();
+  set(short); if (!over()) return done();
+  top.classList.add('two-row'); set(full); if (over()) set(short); done();
+}
+window.addEventListener('resize', () => { if (typeof studio !== 'undefined' && studio.status) { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } });
+// the project's name once, and the select only as wide as that name
+function sizeSwitcher(sel) {
+  const t = sel.selectedOptions[0]?.textContent ?? ''; const c = (sizeSwitcher.c ??= document.createElement('canvas').getContext('2d'));
+  c.font = getComputedStyle(sel).font; sel.style.width = `${Math.ceil(c.measureText(t).width) + 46}px`;
 }
 function renderSwitcher() {
   const el = document.getElementById('switcher'); const d = studio.data;
   for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', b.dataset.act === 'studio' ? studio.open : !studio.open);
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
-  const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.jira.projectKey)} · ${esc(p.name)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
+  const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
 }
 // "needs you" in the status line: the first ticket that needs you, on Projects
 async function openNeeds() {

@@ -149,7 +149,8 @@ function renderPill() {
   if (pill) {
     const h = chat.health; const w = coordWord(h);
     // the coordinator's pill: running / needs you / stopped; no coordinator session, no pill (the status line says the rest)
-    pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; pill.textContent = w[1]; pill.title = h.reason ?? ''; }
+    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; pill.textContent = w[1]; pill.title = h.reason ?? ''; }
+    if (was !== pill.hidden && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
   }
 }
 
