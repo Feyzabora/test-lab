@@ -223,6 +223,10 @@ module.exports = (win, app) => {
       log('9a draft cursor through a re-render:', draftCaret);
       if (draftCaret !== JSON.stringify({ at: 5, focused: true, same: true })) throw new Error(`a re-render moves the cursor in the draft: ${draftCaret}`);
       await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
+      // 9b the same verdict on the board's ticket page, with the way to approve it
+      const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
+      log('9b board shows the verdict:', boardVerdict);
+      if (boardVerdict !== JSON.stringify({ verdict: true, waits: true, open: true })) throw new Error(`the board ticket page does not show the verdict: ${boardVerdict}`);
       await click('[data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('.s-pane .s-note').innerText.replace(/\\n/g, ' ')`));

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('lab', {
   refresh: () => ipcRenderer.invoke('refresh'),
   readText: (path) => ipcRenderer.invoke('read-text', path),
   reveal: (path) => ipcRenderer.invoke('reveal', path),
+  exists: (path) => ipcRenderer.invoke('exists', path),
   openPath: (path) => ipcRenderer.invoke('open-path', path),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   settings: (target) => ipcRenderer.invoke('settings-get', target),
