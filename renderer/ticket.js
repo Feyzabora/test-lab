@@ -92,10 +92,13 @@ function cardHtml(key, i) {
     : (d.never ?? []).includes(t.status) ? `${key} is in "${t.status}", which the project says Test Lab never touches.`
       : Object.keys(studio.defectEdits ?? {}).some((k) => k.startsWith(`${key}:`)) ? 'You have unsaved edits to these bugs in Projects: approve them there.' : null;
   const live = newest && waiting.length;
-  const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span>${live ? ` <button class="btn" data-tc="card" data-do="file" data-i="${x.at}" data-dsha="${esc(x.sha ?? '')}" ${why || d.busy ? 'disabled' : ''} title="File only this bug in Jira now; the others keep waiting">file this bug</button>` : ''}</div>`;
-  const head = waiting.length ? `<div class="faint">Ready to post in ${esc(d.project)}: nothing is posted yet.</div>${waiting.map(row).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
+  // the card only summarises: the bugs are reviewed, edited, set aside and posted in the draft (one post files them all)
+  const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span></div>`;
+  const setAside = t?.state === 'awaiting-approval' ? (t.draft?.dropped ?? []).filter((x) => x.by === 'assistant') : [];
+  const sev = Object.entries(waiting.reduce((m, x) => { const k = x.severity ?? 'no severity'; m[k] = (m[k] ?? 0) + 1; return m; }, {})).map(([k, n]) => `${n} ${k}`).join(' · ');
+  const head = waiting.length || setAside.length ? `<div class="t-card-sum"><b>Proposed ${waiting.length} bug${waiting.length === 1 ? '' : 's'}</b>${sev ? ` · ${esc(sev)}` : ''} <span class="faint">· filed with the post in ${esc(d.project)}; nothing is posted yet</span></div>${waiting.map(row).join('')}${setAside.map((x) => `<div class="t-card-row"><span class="faint">${esc(x.summary)} · Not filed</span></div>`).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
   const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `filed · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
-  const btns = live ? `<div class="frow2"><button class="btn primary" data-tc="card" data-do="approve" data-sha="${esc(t.draft.sha)}" ${why || d.busy ? 'disabled' : ''}>${d.busy ? 'posting…' : `approve and send to ${esc(key)}`}</button><button class="btn" data-tc="card" data-do="reject" ${d.busy ? 'disabled' : ''}>don't post</button><button class="btn" data-tc="card" data-do="review">review / edit →</button></div>${why ? `<div class="g warn">${esc(why)}</div>` : ''}` : '';
+  const btns = live || (newest && setAside.length) ? `<div class="frow2"><button class="btn" data-tc="card" data-do="review">review / edit →</button></div>${why ? `<div class="g warn">${esc(why)}</div>` : ''}` : '';
   return `<div class="t-card" data-card>${head}${done}${btns}${d.note ? `<div class="g fail">${esc(d.note)}</div>` : ''}</div>`;
 }
 // the stored draft behind a ticket's cards, read again whenever Test Lab's state changes
@@ -115,16 +118,10 @@ async function refreshCard(key) {
 document.addEventListener('click', (e) => { const l = e.target.closest?.('.t-card[data-card] a[data-href]'); if (!l) return; e.preventDefault(); e.stopImmediatePropagation(); if (/^https:\/\//.test(l.dataset.href)) window.lab.openExternal(l.dataset.href); }, true);
 let cardTimer = null;
 window.lab.studio.onChanged(({ event }) => { if (event) return; clearTimeout(cardTimer); cardTimer = setTimeout(() => { for (const key of tk.chats.keys()) refreshCard(key); }, 150); });
+// the card's one control opens the draft, where the bugs are reviewed and the one post is made
 async function cardAct(key, b) {
   const d = tk.cards.get(key); if (!d?.pid) return;
-  const S = window.lab.studio; const what = b.dataset.do;
-  if (what === 'review') { await openProjectTicket(d.pid, key); studio.pane = 'overview'; renderStudio(); document.querySelector('#studio .s-draft')?.scrollIntoView({ block: 'start' }); return; }
-  if (d.busy) return;
-  d.busy = true; d.note = null; paintAssistant(key, { stick: false });
-  // the same calls as the approval pane: post with the fingerprint of the draft this card showed, or reject
-  const r = what === 'approve' ? await S.approve(d.pid, key, b.dataset.sha) : what === 'file' ? await S.fileDefects(d.pid, key, [{ i: Number(b.dataset.i), sha: b.dataset.dsha }]) : what === 'reject' ? await S.reject(d.pid, key) : { ok: false };
-  d.busy = false; d.note = r?.ok === false ? r.error ?? 'That did not work.' : r?.note ?? null;
-  await refreshCard(key);
+  if (b.dataset.do === 'review') { await openProjectTicket(d.pid, key); studio.pane = 'overview'; renderStudio(); document.querySelector('#studio .s-draft')?.scrollIntoView({ block: 'start' }); }
 }
 function msgHtml2(m, i) {
   if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;

@@ -112,8 +112,6 @@ function commentWarnings(text, practices) {
 // Everything one approval sends, in a fixed order: the fingerprint covers all of it.
 const outbound = (d) => JSON.stringify({ text: d.text ?? null, defects: (d.defects ?? []).map((x) => [x.type, x.summary, x.body, x.parent, x.labels, ...(x.attachments?.length ? [x.attachments.map((a) => a.path)] : [])]), attachments: (d.attachments ?? []).map((a) => a.path), move: d.move ?? null, pr: d.pr ? [d.pr.url, d.pr.text] : null });
 const draftSha = (d) => sha(outbound(d));
-// one defect's own fingerprint: filing it alone approves exactly what the owner read for it, nothing else
-const defectSha = (x) => sha(JSON.stringify([x.type, x.summary, x.body, x.parent, x.labels, x.link ?? null, (x.attachments ?? []).map((a) => a.path)]));
 // evidence left off, said without anybody's folders: a path inside the project or the run's folder, else the file name
 const refusedText = (list) => list.map((x) => `${x.name} (${x.why})`).join(', ');
 
@@ -353,53 +351,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (state === 'posted' || early.length) x.posted = { url, at: now(), sha: approved, movedTo: moved, auto, status: moved || status || x.status, writes: [...early, ...writes] };
   }
 
-  // "file this bug" / "file selected": only the bugs picked, each approved by its own fingerprint, through the same
-  // checks as an approval; the rest of the draft keeps waiting. A filed bug leaves the queue for the draft's "filed"
-  // list, so a later "approve and send" cannot file it again.
-  async function fileDefects(pid, key, picks) {
-    const project = projects.get(pid);
-    const t = load(pid).tickets[key];
-    if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
-    if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
-    const list = (Array.isArray(picks) ? picks : []).map((p) => ({ i: Number(p?.i), sha: String(p?.sha ?? '') }));
-    if (!list.length || new Set(list.map((p) => p.i)).size !== list.length) return { ok: false, error: 'Pick the bugs to file' };
-    const fits = (d) => list.every((p) => d.defects?.[p.i] && defectSha(d.defects[p.i]) === p.sha);
-    if (!fits(t.draft)) return { ok: false, error: 'That bug changed after you read it, or is already filed. Read it again, then file it.' };
-    let claimed = false;
-    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft && fits(x.draft)) { x.state = 'posting'; claimed = true; } });
-    if (!claimed) return { ok: false, error: 'This draft is already being posted' };
-    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); return { ok: false, error }; };
-    const jira = jiraFor(project); const pr = project.practices;
-    let now_;
-    try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
-    if (pr.moves.never.includes(now_.status)) return giveBack(`Not filed: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
-    if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not filed: ${key} has the label "${pr.moves.skipLabel}".`);
-    const defects = load(pid).tickets[key].draft.defects;
-    const done = []; const all = [];
-    for (const p of list) {
-      const x = defects[p.i]; const writes = [];
-      if (await fileOne(jira, project, key, x, writes)) done.push({ i: p.i, filed: { summary: x.summary, key: writes[0].key, url: writes[0].url, by: x.by ?? null, at: now(), writes } });
-      all.push(...writes);
-    }
-    const note = failNote(all);
-    update(pid, (st) => {
-      const x = st.tickets[key]; const d = x.draft;
-      for (const f of [...done].sort((a, b) => b.i - a.i)) d.defects.splice(f.i, 1);
-      d.filed = [...(d.filed ?? []), ...done.map((f) => f.filed)];
-      d.sha = draftSha(d);
-      const left = d.text != null || d.defects.length || d.attachments?.length || d.move || d.pr;
-      if (left) { x.state = 'awaiting-approval'; x.error = note ? `Not filed: ${note}` : null; } else closeDraft(x, { state: 'posted', sha: d.sha, status: now_.status, note });
-    });
-    return { ok: done.length > 0, filed: done.map((f) => ({ i: f.i, key: f.filed.key, url: f.filed.url })), note, ...(done.length ? {} : { error: note ?? 'Nothing was filed' }) };
-  }
-
   async function post(pid, key, approvedSha, { auto = false } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
     if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     const d = t.draft;
-    if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then approve.' };
+    if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
     const jira = jiraFor(project); const pr = project.practices;
     const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
@@ -534,7 +492,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if ((t.draft.defects ?? []).length >= 20) { out = { ok: false, error: 'The draft already holds 20 bugs; the owner reviews those first.' }; return; }
         (t.draft.defects ??= []).push(defect);
       } else if (SETTLED.includes(t.state)) {
-        t.draft = { text: null, defects: [defect], attachments: [], move: null, pr: null, warnings: [], notes: [], verdict: null, summary: 'Review each bug, edit it if needed, then approve; nothing is filed before.', bugs: [], at: now(), runId: null, stage: t.stage ?? 'main', stageName: t.stageName ?? stage.name, by: 'assistant', prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } };
+        t.draft = { text: null, defects: [defect], attachments: [], move: null, pr: null, warnings: [], notes: [], verdict: null, summary: 'Review each bug, edit it or leave it out, then post: they are all filed together, nothing before.', bugs: [], at: now(), runId: null, stage: t.stage ?? 'main', stageName: t.stageName ?? stage.name, by: 'assistant', prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } };
         t.state = 'awaiting-approval'; t.error = null;
       } else { out = { ok: false, error: `${key} is ${t.state}; a bug cannot be proposed for it now.` }; return; }
       if (refused.length) t.draft.notes = [...(t.draft.notes ?? []), `Not attached to "${summary}": ${refusedText(refused)}`];
@@ -559,7 +517,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...(t.draft?.defects?.length ? { ...t, draft: { ...t.draft, defects: t.draft.defects.map((x) => ({ ...x, sha: defectSha(x) })) } } : t), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
@@ -578,9 +536,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
-    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; (d.dropped ??= []).push(d.defects.splice(i, 1)[0]); return true; }); },
-    restoreDefect(pid, key, j) { return changeDraft(pid, key, (d) => { if (!d.dropped?.[j]) return false; (d.defects ??= []).push(d.dropped.splice(j, 1)[0]); return true; }); },
-    fileDefects,
+    // "don't file" sets a bug aside; "restore" puts it back where it was in the list
+    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i }); return true; }); },
+    restoreDefect(pid, key, j) { return changeDraft(pid, key, (d) => { if (!d.dropped?.[j]) return false; const { was, ...x } = d.dropped.splice(j, 1)[0]; (d.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, d.defects.length), 0, x); return true; }); },
     dropDefectAttachment(pid, key, i, j) { return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
     // the owner's own words for a defect before it is filed: its one-line summary and its body
     editDefect(pid, key, i, { summary, body } = {}) {
@@ -588,8 +546,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!sm || !bd) return { ok: false, error: 'A bug needs a summary and a body' };
       if (sm.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
       if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
-      let one = null; const r = changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; one = defectSha(x); return true; });
-      return r.ok ? { ...r, defectSha: one } : r;
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; return true; });
     },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft

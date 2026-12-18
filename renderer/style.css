@@ -607,3 +607,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .jrow .acts { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
 .jknown .side { color: var(--faint); font-size: 11px; white-space: nowrap; }
 .s-list mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; border-radius: 2px; }
+.pin-h .fp { margin-left: auto; color: var(--faint); font-size: 11px; }
+.s-dacts { display: flex; gap: 8px; align-items: center; }
+.s-dropped { display: flex; gap: 6px; align-items: center; }
+.t-card-sum { margin-bottom: 4px; }
