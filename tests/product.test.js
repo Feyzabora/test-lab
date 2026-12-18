@@ -490,6 +490,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert.equal(opts[0].mcpServers?.testlab?.type, 'sdk'); assert.equal(opts[1].mcpServers, undefined, 'a session without tools gets no server');
       assert.deepEqual(served.tools.map((x) => x.name), ['propose_bug']); assert(served.tools[0].shape.summary && served.tools[0].shape.origin, 'a typed input');
       const res = await served.tools[0].fn({ summary: ' ' }); assert(res.isError && /summary/.test(res.content[0].text)); }
+    // the assistant's read roots compare real paths: a root reached through a symlink (macOS /var is /private/var) is
+    // inside; a symlink inside a root that points outside it is not (it still asks)
+    { const { createEngine } = require(`${APP}/src/product/engine.js`); let o = null;
+      const fakeSdk = () => ({ query: (q) => { o = q.options; return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
+      const R = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-roots-')); const realR = path.join(R, 'real'); fs.mkdirSync(realR); fs.writeFileSync(path.join(realR, 'a.md'), 'x');
+      const linkR = path.join(R, 'link'); fs.symlinkSync(realR, linkR); const away = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-away-')); fs.writeFileSync(path.join(away, 'secret.md'), 'x'); fs.symlinkSync(away, path.join(realR, 'escape'));
+      createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk }).start({ cwd: linkR, prompt: 'x', readRoots: [linkR], onEvent: () => {}, onTurnEnd: async () => null }).stop(); await wait(50);
+      const hook = o.hooks.PreToolUse.find((x) => x.matcher === 'Read|Glob|Grep').hooks[0];
+      const asks = async (p) => (await hook({ tool_input: { file_path: p } }))?.hookSpecificOutput?.permissionDecision === 'ask';
+      assert.equal(await asks(path.join(realR, 'a.md')), false, 'the real path of a file in a symlinked root is inside');
+      assert.equal(await asks(path.join(fs.realpathSync(realR), 'a.md')), false); assert.equal(await asks(path.join(linkR, 'new-file.md')), false, 'a file not yet there, under the root');
+      assert.equal(await asks(path.join(linkR, 'escape', 'secret.md')), true, 'a symlink out of the root still asks');
+      assert.equal(await asks(path.join(away, 'secret.md')), true); assert.equal(await asks('../../etc/hosts'), true); }
     // the same bug twice is one draft; automatic posting does not post it
     assert(!(await tool.handler(bug)).isError); await wait(600);
     tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'automatic posting does not post a proposal');
@@ -519,6 +532,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     tk = t20(); assert.equal(tk.state, 'awaiting-approval', 'the refused bug still waits'); assert.deepEqual(tk.draft.defects.map((y) => y.summary), ['Refused [stub:refuse]']); assert(/Not filed/.test(tk.error) && /Component/.test(tk.error), tk.error);
     assert(tk.posted.writes.some((y) => y.kind === 'defect' && y.ok && y.title === 'Filed fine' && y.by === 'assistant'));
     assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass');
+    // a summary at Jira's limit reaches Jira whole: the limit the tool checks is the one the post keeps
+    { const long = `[Android] ${'Remove icons for saved payment methods have no accessible name, '.repeat(4)}`.slice(0, 255);
+      assert.equal(long.length, 255); const rl = await tool.handler({ ...bug, summary: long, evidence: [] }); assert(!rl.isError, rl.text);
+      const nW = jira.writes.length; assert((await pB.post(P, 'SHOP-104', t20().draft.sha)).ok);
+      const sent = jira.writes.slice(nW).find((y) => y.kind === 'issue'); assert.equal(sent.summary, long.trim().replace(/\s+/g, ' '), 'not cut on the way to Jira'); assert(!sent.summary.endsWith('…')); }
     const wN = jira.writes.length;
     // the team's rules: no issue type, or a stage that files no defects, refuse
     projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: '' } } });

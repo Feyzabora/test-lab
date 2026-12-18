@@ -1,6 +1,7 @@
 // The agent runtime the product owns: one Claude Agent SDK session per ticket, with the bundled Achilles plugin
 // loaded from the app itself. Nothing here depends on a Claude Code install, its settings or its sign-in: user and
 // project settings are not loaded, and the session gets only the plugin, the project folder and the key it is given.
+const fs = require('node:fs');
 const path = require('node:path');
 const { launcher } = require('../winbin');
 
@@ -75,8 +76,11 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
   // runtime with apiKey.
   function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
-    const roots = readRoots?.map((d) => path.resolve(d)) ?? null;
-    const outside = (p) => { const f = path.resolve(cwd, String(p)); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
+    // Compared as real paths (macOS /var is /private/var; a root may be a symlink): a path not there yet is taken from
+    // its nearest existing folder, and a symlink inside a root that leads out of it counts as outside.
+    const real = (p) => { let at = path.resolve(cwd, String(p)); const rest = []; for (;;) { try { return path.join(fs.realpathSync(at), ...rest); } catch { const up = path.dirname(at); if (up === at) return path.resolve(cwd, String(p)); rest.unshift(path.basename(at)); at = up; } } };
+    const roots = readRoots?.map((d) => real(d)) ?? null;
+    const outside = (p) => { const f = real(p); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
     // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
     // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.
     const cap = budgetUsd > 0 ? budgetUsd : apiKey ? API_KEY_CAP_USD : 0;
