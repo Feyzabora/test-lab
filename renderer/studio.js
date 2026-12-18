@@ -297,6 +297,7 @@ function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(
 function coordinatorSetup() {
   const h = typeof chat !== 'undefined' ? chat.health : null;
   if (!h?.workspace || h.workspaceTrusted || h.keepRunning === false) return '';
+  if (h.problem && h.problem.kind === 'trust' && !h.problem.allow) return '';
   return `<div class="s-note" id="coord-setup"><b>The QA coordinator.</b> Test Lab keeps a Claude Code session you can work with in the console. It works in <code>${esc(h.workspace)}</code>, which Claude Code has not been told you trust yet.<div class="frow2"><button class="btn" data-chat="allow-ask">let the coordinator use the folder…</button></div></div>`;
 }
 

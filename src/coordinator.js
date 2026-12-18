@@ -5,7 +5,7 @@
 // rule that decides whether Test Lab starts or continues it, and the tickets each side holds, so the coordinator and
 // the Projects runs never work the same ticket.
 const fs = require('node:fs');
-const path = require('node:path');
+const path = require('node:path'); const os = require('node:os');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -200,13 +200,25 @@ function listedHold(file, key, who = 'the QA coordinator') {
 
 // Whether Claude Code trusts a folder: read (never written) from its own config, where the owner's answer to its trust
 // prompt is recorded for the folder or a folder above it. Test Lab only asks; the owner answers Claude Code's prompt.
+// Whether Claude Code trusts a folder for a background session, read (never written) from its own config, the way
+// Claude Code 2.1 reads it: a folder inside a git checkout counts only by the checkout root's own entry (a trusted
+// folder above the checkout does not count: Claude Code refuses such a start); a plain folder counts by its own entry
+// or one above it; the home folder's trust is never recorded (one session at a time), so it never counts.
+const realOf = (folder) => { try { return fs.realpathSync(folder); } catch { return path.resolve(folder); } };
+function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return d; if (path.dirname(d) === d) return null; } }
+// where Claude Code keeps this folder's trust
+const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(real) ?? real; };
 function trusted(configFile, folder) {
   let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
   const projects = j?.projects ?? {};
-  // Claude Code records the real path of the folder it ran in; the folder may be named through a link (/var, /tmp on macOS)
-  let real = null; try { real = fs.realpathSync(folder); } catch { /* not there yet */ }
-  for (const start of new Set([path.resolve(folder), real].filter(Boolean))) {
-    for (let d = start; ; d = path.dirname(d)) { if (projects[d]?.hasTrustDialogAccepted === true) return true; if (path.dirname(d) === d) break; }
+  const yes = (d) => projects[d]?.hasTrustDialogAccepted === true;
+  const home = realOf(os.homedir());
+  const real = realOf(folder);
+  if (real === home) return false;
+  const root = gitRoot(real);
+  if (root) return root !== home && yes(root);
+  for (const start of new Set([path.resolve(folder), real])) {
+    for (let d = start; ; d = path.dirname(d)) { if (d !== home && yes(d)) return true; if (path.dirname(d) === d) break; }
   }
   return false;
 }
@@ -243,13 +255,16 @@ function prepareCoordDir(cwd, { legacy = null } = {}) {
 // every other key is left as it was; written atomically (temp file, rename) and read back. When the file changed
 // while Test Lab worked on it, once more from a fresh read.
 function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWrite = () => {} }) {
-  let real; try { real = fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
+  try { fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
+  const real = trustRecord(folder); // a checkout's trust is kept at its root
+  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder; the coordinator needs a project folder.' };
   let backup = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
     let j = {};
     if (raw != null) { try { j = JSON.parse(raw); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
     if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
+    if (j.projects && typeof j.projects === 'object' && j.projects[real]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
     if (raw != null) { // the backup is of what is about to be changed (a second attempt backs up the fresh read)
       fs.mkdirSync(backupDir, { recursive: true });
       backup = path.join(backupDir, `${now.toISOString().replace(/[:.]/g, '-')}.json`);
@@ -290,4 +305,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

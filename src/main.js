@@ -110,7 +110,7 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
-  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -205,7 +205,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
-  if (doubt) { startProblem = coord.explainStart({ folder: doubt, workspace: ws }); return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
+  if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
     migrateCoordDir(); writeHolds();
@@ -216,8 +216,9 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
-      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error }), refused: true };
-      if (named && coord.trusted(claudeConfig(), named)) Object.assign(startProblem, { why: `Claude Code refused to start in ${named}, although its settings say you trust that folder: ${String(r.error ?? '').trim().slice(0, 200)}`, next: `Open Terminal, run "claude" in ${named} once and answer what it asks, then press try again.` });
+      // refused by Claude Code as not trusted: the same question (Allow) for the folder it named, one this start needs
+      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
+      if (named && path.resolve(named) !== path.resolve(ws)) Object.assign(startProblem, { why: `Claude Code refused to start: it does not trust ${named}, which the coordinator needs.`, next: 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' });
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
     return r;
@@ -645,10 +646,15 @@ app.whenReady().then(() => {
   // on that click only, records the trust in Claude Code's settings for that one folder (src/coordinator.js allowTrust);
   // Not now leaves everything as it is.
   ipcMain.handle('coordinator-allow', async () => {
-    const folder = coordWorkspace();
+    // the folder in question: the one a start was held up by (Claude Code named it, or the check found it), else the
+    // coordinator's own; only a folder the coordinator's start needs
+    const ws = coordWorkspace();
+    const folder = startProblem?.kind === 'trust' && startProblem.allow ? startProblem.folder : ws;
     if (!folder) return { ok: false, error: 'Test Lab does not know the coordinator\'s folder yet.' };
-    if (startProblem?.kind === 'trust' && path.resolve(startProblem.folder) !== path.resolve(folder)) return { ok: false, error: `Test Lab only records trust for the coordinator's own folder (${folder}), not ${startProblem.folder}.` };
-    if (!coord.trusted(claudeConfig(), folder)) {
+    const c = coordination(model).coordinator; const need = coord.foldersOf(argsFor(c?.sessionId ? c : null), c?.sessionId ? c.cwd : coordinatorPlan().cwd).map((f) => path.resolve(f));
+    if (!need.includes(path.resolve(folder))) return { ok: false, error: `Test Lab only records trust for a folder the coordinator works in, not ${folder}.` };
+    // Claude Code refused although its settings had the record: write it where it reads it anyway, then one real start
+    if (!coord.trusted(claudeConfig(), folder) || startProblem?.refused) {
       const r = coord.allowTrust({ configFile: claudeConfig(), folder, backupDir: path.join(app.getPath('userData'), 'claude-config-backups') });
       if (!r.ok) return { ok: false, error: r.error };
       prefs.set({ trustAllowed: { at: new Date().toISOString(), folder: r.folder, backup: r.backup } });

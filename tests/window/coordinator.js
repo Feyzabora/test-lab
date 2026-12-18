@@ -277,13 +277,17 @@ module.exports = (win, app) => {
         check(/None yet/.test(none) && bgs().length === 2, `the Settings start is not exactly one attempt: ${bgs().length}`);
         await js('closeSheet()');
         await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
-        // the record already says trusted: no Allow to offer, only try again
-        log('r2 no Allow when the record says trusted:', !(await js("!!document.querySelector('[data-chat=allow-ask]')")));
-        check(!(await js("!!document.querySelector('[data-chat=allow-ask]')")), 'Allow offered for a folder Claude Code already trusts');
-        await js('(async () => { await refreshHealth(); renderChat(); })()');
-        await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()"); await wait(2500);
-        log('r3 try again (still refused) → attempts:', bgs().length);
-        check(bgs().length === 3, `try again is not exactly one attempt: ${bgs().length}`);
+        // Claude Code refused as not trusted: the same question, Allow, for the folder it named (no Terminal). No session
+        // yet, so it is asked on Projects (step 10: no console without a session)
+        await js('(async () => { typeof closeChat === "function" && closeChat(); if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); })()'); await wait(300);
+        const bannerR = await js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('r2 refused → Allow offered:', await js("!!document.querySelector('#studio #coord-ask [data-chat=allow-ask]')"), '| Terminal suggested:', /Open Terminal/.test(bannerR));
+        check(await js("!!document.querySelector('#studio #coord-ask [data-chat=allow-ask]')") && !/Open Terminal/.test(bannerR), 'a refusal sends the person to Terminal instead of asking');
+        await js("document.querySelector('#studio #coord-ask [data-chat=allow-ask]').click()"); await wait(300);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); await wait(2500);
+        log('r3 Allow (Claude Code still refuses) → attempts:', bgs().length);
+        check(bgs().length === 3, `Allow is not exactly one attempt: ${bgs().length}`);
+        await js("document.querySelector('#coord-dialog [data-chat=not-now]')?.click()");
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'refuse-trust'));
         await js('(async () => { await refreshHealth(); renderChat(); })()');
         await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
@@ -352,6 +356,20 @@ module.exports = (win, app) => {
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+      } else if (which === 'git') {
+        // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
+        // Lab asks instead of trying; Allow records it at the checkout root; one start
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cfg = process.env.TEST_LAB_CLAUDE_CONFIG; const before = fs.readFileSync(cfg, 'utf8');
+        await until(async () => (await health()).problem?.kind === 'trust', 8000, 'the ask');
+        await until(() => js("refreshHealth().then(() => !!document.querySelector('#coord-ask [data-chat=allow-ask]'))"), 8000, 'the ask in the header');
+        log('g1 checkout under a trusted folder → starts tried:', bgs().length, '| asks for:', (await health()).problem.folder);
+        check(bgs().length === 0 && (await health()).problem.folder === ws, 'Test Lab took a parent\'s trust for the checkout');
+        await js("document.querySelector('#coord-ask [data-chat=allow-ask]').click()"); await wait(300);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
+        const was = JSON.parse(before); const now = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+        log('g2 Allow → recorded at the checkout root:', now.projects[ws]?.hasTrustDialogAccepted === true, '| starts:', bgs().length);
+        check(JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [ws]: { hasTrustDialogAccepted: true } } }) && bgs().length === 1, 'not recorded at the checkout root, or not one start');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();
