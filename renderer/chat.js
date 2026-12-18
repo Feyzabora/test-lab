@@ -122,7 +122,7 @@ async function refreshHealth() {
     const cls = { working: 'ok', idle: 'ok', ready: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
     pill.className = `pill ${cls}`; pill.hidden = false;
     if (h.status === 'down' && h.problem && !h.product) pill.className = 'pill stale';
-    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' && h.problem && !h.product ? `△ coordinator ${h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
+    pill.textContent = h.status === 'needs-you' ? '● needs you' : h.status === 'down' && h.problem && !h.product ? `△ coordinator ${h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
     pill.title = h.reason ?? '';
   }
 }
@@ -135,8 +135,8 @@ function renderChat() {
   const h = chat.health;
   const up = !!chat.co?.coordinator && chat.health?.status !== 'down';
   const banner = !h ? '' : h.status === 'needs-you'
-    ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
-    : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
+    ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} needs you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
+    : `<div class="c-banner need"><b>The loop needs you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
     : h.status === 'down' && h.problem
       ? `<div class="c-banner down"><b>${h.problem.kind === 'trust' ? 'The coordinator needs your OK.' : 'The coordinator could not start.'}</b> ${esc(h.problem.why)}<div class="dim q">${esc(h.problem.next)}</div><div class="frow2">${h.problem.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(h.problem.folder)}">let it use the folder…</button>` : ''}<button class="btn ${h.problem.kind === 'trust' ? '' : 'primary'}" data-chat="retry">try again</button></div></div>`
     : h.status === 'down'
@@ -205,8 +205,8 @@ const RUN_LINE = {
   say: (e) => [e.agent ?? 'agent', e.text],
   tool: (e) => [`${e.agent ?? 'agent'} $`, e.text],
   task: (e) => [`${e.agent ?? 'expert'} ${e.state ?? ''}`.trim(), e.text],
-  permission: (e) => ['waiting for you', `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}? Answer on the ticket.`],
-  question: (e) => ['waiting for you', `${(e.questions ?? []).map((q) => q.question).join(' / ')} Answer on the ticket.`],
+  permission: (e) => ['needs you', `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}? Answer on the ticket.`],
+  question: (e) => ['needs you', `${(e.questions ?? []).map((q) => q.question).join(' / ')} Answer on the ticket.`],
   status: (e) => ['status', e.text], error: (e) => ['error', e.text], turn: (e) => ['turn', e.ok ? 'ended' : 'failed'],
 };
 function runConsoleHtml() {

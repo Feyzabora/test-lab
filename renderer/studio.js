@@ -7,7 +7,7 @@ const S = () => window.lab.studio;
 const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
 const PURPOSE_LABEL = { prepare: 'plan the testing before it is built', 'pre-merge': 'test the change before it merges', test: 'test the ticket', confirm: 'confirm fixes on a shared environment', signoff: 'sign the ticket off', custom: 'something else (describe it)' };
-const POSTS_LABEL = { comment: 'a comment', defects: 'defects', move: 'the status move', pr: 'a pull-request comment' };
+const POSTS_LABEL = { comment: 'a comment', defects: 'bugs', move: 'the status move', pr: 'a pull-request comment' };
 // The same defaults the main process uses for a project that has not answered these questions.
 const defaultPractices = () => ({ defects: { mode: 'comment', issueType: '', linkType: 'Relates', labels: [], template: '', attach: true }, moves: { never: [], skipLabel: '' },
   testData: { mode: 'create-cleanup', prefix: '', seed: '', notes: '' }, credentials: { source: 'keychain', note: '' }, comments: { maxWords: 0, mention: 'none', disclose: '', style: '' },
@@ -15,7 +15,7 @@ const defaultPractices = () => ({ defects: { mode: 'comment', issueType: '', lin
 const copy = (o) => JSON.parse(JSON.stringify(o));
 const newStage = (tpl = {}) => ({ id: `s${Math.random().toString(36).slice(2, 8)}`, name: tpl.name ?? '', purpose: tpl.purpose ?? 'custom', statuses: [...(tpl.statuses ?? [])], types: [], subtasks: false, jql: '', onPass: '', onFail: '',
   posts: { comment: tpl.purpose !== 'prepare', defects: tpl.purpose !== 'prepare', move: false, pr: tpl.purpose === 'pre-merge' }, here: true, environment: '', instructions: '' });
-const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready for approval', running: 'running', posting: 'posting', queued: 'queued', failed: 'did not finish', interrupted: 'interrupted', paused: 'paused', stopped: 'stopped', posted: 'posted', rejected: 'rejected', skipped: 'left the status' };
+const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready to post', running: 'running', posting: 'posting', queued: 'queued', failed: "didn't finish", interrupted: "didn't finish", paused: 'paused', stopped: 'stopped', posted: 'posted', rejected: 'rejected', skipped: 'left the status' };
 const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', paused: 'idle', stopped: 'idle', posted: 'pass', rejected: 'idle', skipped: 'idle' };
 
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
@@ -242,7 +242,7 @@ function allBuilderStages(b) {
 function writesOf(b, st) {
   const pr = b.practices; const out = [];
   if (st.posts.comment) out.push('a comment');
-  if (st.posts.defects) out.push(pr.defects.mode === 'subtask' ? `each defect as a <b>${esc(pr.defects.issueType || '?')}</b> sub-task` : pr.defects.mode === 'issue' ? `each defect as a linked <b>${esc(pr.defects.issueType || '?')}</b>` : 'defects inside the comment');
+  if (st.posts.defects) out.push(pr.defects.mode === 'subtask' ? `each bug as a <b>${esc(pr.defects.issueType || '?')}</b> sub-task` : pr.defects.mode === 'issue' ? `each bug as a linked <b>${esc(pr.defects.issueType || '?')}</b>` : 'bugs inside the comment');
   if ((st.posts.comment || st.posts.defects) && pr.defects.attach) out.push('evidence as attachments');
   if (st.posts.move && (st.onPass || st.onFail)) out.push(`the move${st.onPass ? ` to <b>${esc(st.onPass)}</b> on a pass` : ''}${st.onPass && st.onFail ? ' and' : ''}${st.onFail ? ` to <b>${esc(st.onFail)}</b> on a fail` : ''}`);
   if (st.posts.pr && pr.github.prComments) out.push('a pull-request comment');
@@ -268,7 +268,7 @@ function practicesStep() {
       ${envNames.length ? field('Environment', select(`stages.${i}.environment`, envNames, { empty: 'any of the project\'s environments' })) : ''}
       ${field('What the agent should do here', `<input type="text" data-b="stages.${i}.instructions" value="${esc(st.instructions)}" placeholder="e.g. re-test each Rework sub-task on staging and close the loop on it">`)}</div>`;
   return `<h2>How you work</h2>
-    <p>Every team tests a little differently: when testing starts, how a defect is reported, which tickets are off limits, where test data comes from. Test Lab proposes answers from what it read in Jira and the repository; correct what is wrong. A run is told all of this, and Test Lab itself enforces what it posts and moves.</p>
+    <p>Every team tests a little differently: when testing starts, how a bug is reported, which tickets are off limits, where test data comes from. Test Lab proposes answers from what it read in Jira and the repository; correct what is wrong. A run is told all of this, and Test Lab itself enforces what it posts and moves.</p>
 
     <h3>Stages</h3>
     <p class="dim">A stage is one point in your workflow where testing happens. Most teams have one; some also test before the merge, confirm fixes on a shared environment, or sign the ticket off. Test Lab checks each stage's statuses; a ticket that moves on to the next stage carries what the earlier ones found.</p>
@@ -279,15 +279,15 @@ function practicesStep() {
     ${sugg.map((x) => `<div class="s-msg dim">Suggested: <b>${esc(x.name)}</b>. ${esc(x.reason)} <button class="btn" data-s="add-stage" data-tpl="${esc(JSON.stringify(x))}">+ add it</button></div>`).join('')}
     <div class="frow2"><button class="btn" data-s="add-stage" data-tpl="">+ add a stage</button></div>
 
-    <h3>Defects</h3>
-    <p class="dim">${esc(D?.practices?.defects?.reason ?? 'How does your team report a defect it finds while testing?')}</p>
+    <h3>Bugs</h3>
+    <p class="dim">${esc(D?.practices?.defects?.reason ?? 'How does your team report a bug it finds while testing?')}</p>
     ${radio('practices.defects.mode', 'comment', 'In the ticket comment', 'The comment lists what is wrong; nothing else is created.')}
-    ${radio('practices.defects.mode', 'subtask', 'As a sub-task of the ticket', 'One sub-task per defect, under the ticket being tested.')}
-    ${radio('practices.defects.mode', 'issue', 'As its own issue, linked to the ticket', 'One issue per defect, linked back to the ticket.')}
+    ${radio('practices.defects.mode', 'subtask', 'As a sub-task of the ticket', 'One sub-task per bug, under the ticket being tested.')}
+    ${radio('practices.defects.mode', 'issue', 'As its own issue, linked to the ticket', 'One issue per bug, linked back to the ticket.')}
     ${pr.defects.mode !== 'comment' ? `${field('Issue type', select('practices.defects.issueType', (D?.types ?? []).filter((t) => (pr.defects.mode === 'subtask') === t.subtask).map((t) => t.type), { empty: 'choose…' }))}
       ${pr.defects.mode === 'issue' ? field('Link type', select('practices.defects.linkType', D?.practices?.linkTypes?.length ? D.practices.linkTypes : ['Relates'])) : ''}
-      ${field('Labels', `<input type="text" data-b="labelsText" value="${esc(b.labelsText)}" placeholder="e.g. qa-found, regression">`, 'Comma separated; added to every defect Test Lab files.')}
-      ${field('Format', `<textarea data-b="practices.defects.template" rows="4" placeholder="Steps to reproduce:\nExpected:\nActual:\nEnvironment:">${esc(pr.defects.template)}</textarea>`, 'How a defect is written in your team. The agent follows it.')}` : ''}
+      ${field('Labels', `<input type="text" data-b="labelsText" value="${esc(b.labelsText)}" placeholder="e.g. qa-found, regression">`, 'Comma separated; added to every bug Test Lab files.')}
+      ${field('Format', `<textarea data-b="practices.defects.template" rows="4" placeholder="Steps to reproduce:\nExpected:\nActual:\nEnvironment:">${esc(pr.defects.template)}</textarea>`, 'How a bug is written in your team. The agent follows it.')}` : ''}
     ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket')}
 
     <h3>Ticket moves</h3>
@@ -383,7 +383,7 @@ function canLeave() {
   if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
   if (step === 'project' && !b.repo) return 'Choose the project folder.';
   if (step === 'practices') {
-    if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type defects are filed as.';
+    if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type bugs are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
     const pm = b.practices.preMerge; const url = String(pm.previewUrl ?? '').trim();
     if (pm.where === 'preview' && !url) return 'Give the preview address under Before merge, such as https://pr-{number}.preview.example.com.';
@@ -416,7 +416,7 @@ function requestHtml(q) {
   const picks = studio.picks[q.id] ?? {};
   const done = q.questions.filter((x) => picks[x.question] != null).length;
   const progress = q.questions.length > 1 ? `<div class="faint" style="margin-top:6px">${done} of ${q.questions.length} answered${done ? '' : ''} · the run continues once every question has an answer</div>` : '';
-  return `<div class="s-req"><b>It is asking you</b>${q.questions.map((x, qi) => {
+  return `<div class="s-req"><b>The run needs you</b>${q.questions.map((x, qi) => {
     const got = picks[x.question];
     return `<div class="q">${got != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn ${got === o.label ? 'primary' : ''}" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (got != null && !x.options.some((o) => o.label === got) ? got : ''))}" placeholder="or type your answer"><button class="btn ${got != null && !x.options.some((o) => o.label === got) ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
   }).join('')}${progress}</div>`;
@@ -467,7 +467,7 @@ function ticketPane() {
     ${(active?.requests ?? []).map(requestHtml).join('')}
     ${d && t.state === 'awaiting-approval' ? draftHtml(t, d) : ''}
     ${t.posted ? `<div class="s-note"><span class="g pass">Posted</span> ${esc(ago(t.posted.at))}${t.posted.auto ? ' without approval (automatic posting is on)' : ''}${t.posted.movedTo ? ` · moved to "${esc(t.posted.movedTo)}"` : ''}${t.posted.url ? ` · <a class="jira" data-href="${esc(t.posted.url)}">open the comment</a>` : ''}
-      ${(t.posted.writes ?? []).filter((w) => w.kind !== 'comment').map((w) => `<div class="${w.ok ? 'dim' : 'g fail'}">${w.ok ? '✓' : '✗'} ${esc(w.kind === 'defect' ? `defect ${w.key ?? ''} ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}${w.ok ? '' : `: ${esc(w.error)}`}${w.url && w.kind !== 'attachment' ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}</div>`).join('')}</div>` : ''}
+      ${(t.posted.writes ?? []).filter((w) => w.kind !== 'comment').map((w) => `<div class="${w.ok ? 'dim' : 'g fail'}">${w.ok ? '✓' : '✗'} ${esc(w.kind === 'defect' ? `bug ${w.key ?? ''} ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}${w.ok ? '' : `: ${esc(w.error)}`}${w.url && w.kind !== 'attachment' ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}</div>`).join('')}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<details class="s-old"><summary class="dim">${t.state === 'posted' ? 'the comment' : 'the draft'}</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : ''}
     <div class="s-acthead"><span class="seg"><button class="${studio.pane === 'assistant' ? '' : 'on'}" data-s="pane" data-pane="activity">activity</button><button class="${studio.pane === 'assistant' ? 'on' : ''}" data-s="pane" data-pane="assistant" title="Ask about this ticket; have its testing agent do more">assistant</button></span><span class="grow"></span>${studio.pane === 'assistant' ? '' : `<button class="btn" data-s="tools">${studio.showTools ? 'hide' : 'show'} commands</button>`}</div>
     ${studio.pane === 'assistant' ? assistantHtml(t.key) : `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>
@@ -477,10 +477,10 @@ function ticketPane() {
 // proposed says so, with the evidence that goes on it.
 function defectHtml(t, x, i) {
   const e = studio.defectEdits[`${t.key}:${i}`];
-  const where = `${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
+  const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
   const busy = studio.busy === 'approve';
-  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
+  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><button class="btn" data-s="file-defect" data-i="${i}" ${busy ? 'disabled' : ''} title="File only this bug in Jira now, as you see it; the rest keep waiting">file this bug</button><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed below with restore until the draft is sent or closed.">don't file</button></span></div>`;
@@ -493,12 +493,12 @@ function draftHtml(t, d) {
   return `<div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
-    <div class="dim">${nothing ? 'This stage sends nothing; approving only marks it done.' : `On approval Test Lab sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
+    <div class="dim">${nothing ? 'This stage posts nothing; posting only marks it done.' : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>` : ''}
     ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><button class="btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs to file">restore</button></div>`).join('')}` : ''}
-    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
-      : d.bugs?.length ? `<div class="dim">Defects found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
+    ${d.defects?.length ? `<div class="s-part">Bugs to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
+      : d.bugs?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
@@ -514,12 +514,12 @@ function filterList() {
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
-  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY FOR APPROVAL'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', 'DID NOT FINISH'], ['interrupted', 'DID NOT FINISH'], ['stopped', 'STOPPED'], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'LEFT THE STATUS']];
+  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', 'STOPPED'], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'LEFT THE STATUS']];
   let lastTitle = null; let list = '';
   for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state)) {
     if (title !== lastTitle) { list += `<div class="s-group">${title}</div>`; lastTitle = title; }
     const need = t.state === 'needs-you' || t.state === 'awaiting-approval';
-    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${need ? `<span class="g need-sign" title="${t.state === 'needs-you' ? 'The run is waiting for your answer' : 'The draft is waiting for your approval'}">⚠</span>` : `<span class="g ${STATE_CLASS[t.state]}">●</span>`}<b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${need ? '<span class="need-badge">ACTION NEEDED</span>' : ''}${t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
+    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${need ? `<span class="g need-sign" title="${t.state === 'needs-you' ? 'needs you: the run asks something' : 'ready to post'}">⚠</span>` : `<span class="g ${STATE_CLASS[t.state]}">●</span>`}<b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
   }
   return `<div class="s-bar"><span class="g ${st.on ? 'run' : 'idle'}">●</span> <b>${st.on ? 'The loop is on' : 'The loop is off'}</b>
       <span class="dim">${st.on ? `checking ${esc(p.jira.projectKey)} every ${p.workflow.pollMinutes} min · one ticket at a time` : 'tickets run only when you press run'}${st.lastPoll ? ` · Jira checked ${esc(ago(st.lastPoll))}` : ''}</span>

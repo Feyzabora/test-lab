@@ -482,8 +482,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (!t0) return { ok: false, error: `${key} is not one of ${project.name}'s tickets` };
     const pr = project.practices; const dp = pr.defects;
     const stage = stageOf(project, t0.stage ?? 'main');
-    if (!stage.posts.defects) return { ok: false, error: `The "${stage.name}" stage does not file defects (project setup, "May send"). Give the owner the bug as text instead.` };
-    if (!dp.issueType) return { ok: false, error: `${project.name} has no issue type for defects. The owner sets it in the project setup ("How you work"); until then give the bug as text.` };
+    if (!stage.posts.defects) return { ok: false, error: `The "${stage.name}" stage does not file bugs (project setup, "May send"). Give the owner the bug as text instead.` };
+    if (!dp.issueType) return { ok: false, error: `${project.name} has no issue type for bugs. The owner sets it in the project setup ("How you work"); until then give the bug as text.` };
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
@@ -521,7 +521,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (t.state === 'awaiting-approval' && t.draft) {
         const same = (t.draft.defects ?? []).find((x) => x.summary.toLowerCase() === summary.toLowerCase());
         if (same) { out = { ok: true, already: true }; return; }
-        if ((t.draft.defects ?? []).length >= 20) { out = { ok: false, error: 'The draft already holds 20 defects; the owner reviews those first.' }; return; }
+        if ((t.draft.defects ?? []).length >= 20) { out = { ok: false, error: 'The draft already holds 20 bugs; the owner reviews those first.' }; return; }
         (t.draft.defects ??= []).push(defect);
       } else if (SETTLED.includes(t.state)) {
         t.draft = { text: null, defects: [defect], attachments: [], move: null, pr: null, warnings: [], notes: [], verdict: null, summary: 'Review each bug, edit it if needed, then approve; nothing is filed before.', bugs: [], at: now(), runId: null, stage: t.stage ?? 'main', stageName: t.stageName ?? stage.name, by: 'assistant', prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } };
@@ -567,7 +567,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // the owner's own words for a defect before it is filed: its one-line summary and its body
     editDefect(pid, key, i, { summary, body } = {}) {
       const sm = String(summary ?? '').trim().replace(/\s+/g, ' '); const bd = String(body ?? '').trim();
-      if (!sm || !bd) return { ok: false, error: 'A defect needs a summary and a body' };
+      if (!sm || !bd) return { ok: false, error: 'A bug needs a summary and a body' };
       if (sm.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
       if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
       let one = null; const r = changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; one = defectSha(x); return true; });

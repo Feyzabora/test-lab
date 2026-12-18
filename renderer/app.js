@@ -129,11 +129,11 @@ function rowHtml(it) {
   const need = it.status === 'active' && (state.waiting ?? []).includes(it.id);
   const title = it.title ?? (it.status === 'upcoming' && it.why ? it.why : null);
   return `<div class="row ${need ? 'needs-action' : ''} ${state.sel === it.id ? 'sel' : ''} ${state.hit === it.id ? 'open' : ''} ${it.status === 'upcoming' && !it.likely ? 'unlikely' : ''}" data-item="${esc(it.id)}">
-    ${need ? '<span class="g need-sign" title="The loop is waiting for your decision">⚠</span>' : `<span class="g ${g.cls}" title="${esc(g.label)}">${g.ch}</span>`}
+    ${need ? '<span class="g need-sign" title="needs you">⚠</span>' : `<span class="g ${g.cls}" title="${esc(g.label)}">${g.ch}</span>`}
     <span>${laneChip(it.lane, it.predicted && it.likely)}</span>
     <span class="keys">${itemKeys(it)}</span>
     <span class="title ${title ? '' : 'none'}" title="${esc(title ?? '')}">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(title ?? 'no title yet')}</span>
-    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open the loop to answer">ACTION NEEDED</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
+    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open it to answer">needs you</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
   </div>`;
 }
 
@@ -292,7 +292,7 @@ function tabOverview(d) {
 function resultGlyph(r) {
   if (r.status === 'skipped') return ['idle', '⊘', 'skipped'];
   if (r.expected && r.status !== r.expected) return ['fail', '✗', `${r.status}, expected ${r.expected}`];
-  if (r.status === 'failed') return ['warn', '✗', 'failed as expected (known defect)'];
+  if (r.status === 'failed') return ['warn', '✗', 'failed as expected (known bug)'];
   if (r.status === 'passed') return ['pass', '✓', 'passed'];
   return ['idle', '•', r.status];
 }
@@ -332,7 +332,7 @@ function tabScenarios(d) {
 // The steps a test really executed, from its trace: green checks, or the step it failed at.
 function stepsHtml(steps, r) {
   const failed = r && r.status !== 'passed' && r.status !== 'skipped';
-  const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known defect
+  const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known bug
   const surprise = r && r.status === 'passed' && r.expected === 'failed';
   const firstLine = (t) => String(t ?? '').split('\n')[0].replace(/^Error:\s*/, '').trim();
   const errorBlock = (text) => `<pre class="err">${esc(text)}</pre>`;
@@ -388,10 +388,10 @@ function stepsHtml(steps, r) {
   const ended = point && /Test ended|Target .*closed/i.test(point.error ?? '');
   const reported = ended && r.errors?.[0] && firstLine(r.errors[0]) !== firstLine(point.error) ? errorBlock(r.errors[0]) : '';
   const tone = known ? 'known' : 'fail';
-  const lead = known ? '✗ Fails as expected (known defect) at' : ended ? '✗ Failed: this step was still running when the test ended' : '✗ Failed at';
+  const lead = known ? '✗ Fails as expected (known bug) at' : ended ? '✗ Failed: this step was still running when the test ended' : '✗ Failed at';
   const head = point ? `<div class="steps-h ${tone}">${lead}${ended ? '' : ':'} ${ended ? '' : esc(point.title)}</div>${ended ? `<div><b>${esc(point.title)}</b></div>` : ''}<div class="dim">${point.at ? `${esc(point.at)} · ` : ''}${steps.slice(0, before).filter((st) => !st.error).length} steps passed before it${r.errors?.length > 1 ? ` · ${r.errors.length} errors reported in all` : ''}</div>${reported}${errorBlock(point.error)}`
-    : failed ? `<div class="steps-h ${tone}">✗ Failed${known ? ' as expected (known defect)' : ''}; the trace does not single out the step.</div>${r.errors?.[0] ? errorBlock(r.errors[0]) : ''}`
-      : surprise ? `<div class="steps-h fail">✗ All ${count} steps green, but this test is marked to fail: the known defect no longer shows</div>`
+    : failed ? `<div class="steps-h ${tone}">✗ Failed${known ? ' as expected (known bug)' : ''}; the trace does not single out the step.</div>${r.errors?.[0] ? errorBlock(r.errors[0]) : ''}`
+      : surprise ? `<div class="steps-h fail">✗ All ${count} steps green, but this test is marked to fail: the known bug no longer shows</div>`
         : `<div class="steps-h ok">✓ All ${count} steps green</div>`;
   return `${head}${section('Setup', roots.filter((st) => st.title === 'Before Hooks'))}${render(body, 0)}${section('Teardown', roots.filter((st) => isHook(st) && st.title !== 'Before Hooks'))}`;
 }
@@ -463,10 +463,10 @@ function tabEvidence(d00) {
 
 function tabBugs(d) {
   let html = '';
-  if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No defect was sent for confirmation on this ticket.</div>';
+  if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No bug was sent for confirmation on this ticket.</div>';
   const real = d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source');
   const elsewhere = real.filter((b) => b.build?.same === false).length;
-  html += `<div class="sec">DEFECTS · ${real.length} confirmed of ${d.bugs.length} examined${elsewhere ? ` · ${elsewhere} on another build than the one under test` : ''}</div>`;
+  html += `<div class="sec">BUGS · ${real.length} confirmed of ${d.bugs.length} examined${elsewhere ? ` · ${elsewhere} on another build than the one under test` : ''}</div>`;
   html += d.bugs.map((b) => {
     const isBug = b.verdict === 'bug' || b.verdict === 'real-in-source';
     const life = isBug
@@ -649,7 +649,7 @@ function askHtml() {
   };
   const many = reqs.reduce((n, r) => n + (r.kind === 'permission' ? 1 : (r.questions ?? []).length), 0);
   const got = reqs.reduce((n, r) => n + Object.keys(pick[r.id] ?? {}).length, 0);
-  return `<div class="s-req ask"><b>⚠ The run is waiting for you</b>${many > 1 ? ` <span class="faint">· ${got} of ${many} answered; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
+  return `<div class="s-req ask"><b>⚠ The run needs you</b>${many > 1 ? ` <span class="faint">· ${got} of ${many} answered; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
 }
 async function askAnswer(el) {
   const c = state.runCtl; if (!c) return;
@@ -683,14 +683,14 @@ function verdictHtml() {
   if (waiting?.by === 'assistant') {
     const n = d.defects?.length ?? 0;
     return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE ASSISTANT</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>
-      <div class="dim" style="margin-top:6px">Waiting for your approval: nothing is posted yet. On approval Test Lab files ${n === 1 ? 'it' : 'each'} as ${esc(d.defects?.[0]?.type ?? 'an issue')}${d.defects?.[0]?.parent ? ` under ${esc(c.key)}` : ` linked to ${esc(c.key)}`}.</div><div class="frow2">${open}</div></div>`;
+      <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet. On approval Test Lab files ${n === 1 ? 'it' : 'each'} as ${esc(d.defects?.[0]?.type ?? 'an issue')}${d.defects?.[0]?.parent ? ` under ${esc(c.key)}` : ` linked to ${esc(c.key)}`}.</div><div class="frow2">${open}</div></div>`;
   }
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
-    const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} bug ${n === 1 ? 'ticket' : 'tickets'}${proposed ? ` (${proposed} proposed by the assistant)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
+    const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the assistant)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
     const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
-      <div class="dim" style="margin-top:6px">Waiting for your approval: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
+      <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
   const last = (t?.draft?.verdict ? t.draft : null) ?? [...(t?.history ?? [])].reverse().find((h) => h.verdict);
   if (t?.state === 'posted' && last) return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(last.verdict)} <span>${esc(last.summary ?? '')}</span> <span class="faint">· posted</span><div class="frow2">${openPosted}</div></div>`;
@@ -712,7 +712,7 @@ async function runCtl(el) {
 let runCtlTimer = null;
 window.lab.studio.onChanged(() => { clearTimeout(runCtlTimer); if (state.ticket) runCtlTimer = setTimeout(() => refreshRunCtl(), 300); });
 
-// "waiting for you" (the pill, a card's ACTION NEEDED): straight to the ticket whose run is asking, with the question
+// "needs you" (the pill, a card's needs-you badge): straight to the ticket whose run is asking, with the question
 // at the top; the loop's own questions still open in the console.
 async function openWaiting() {
   const h = await window.lab.loopStatus();
