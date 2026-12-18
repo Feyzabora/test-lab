@@ -15,6 +15,19 @@ module.exports = (win, app) => {
   const data = app.getPath('userData');
   const prefs = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')); } catch { return {}; } };
   const health = () => js('window.lab.loopStatus()');
+  // the header's parts (the status line and its coordinator ask, the pill, tabs, picker, buttons) never overlap or
+  // spill out of the window, at the owner's width (~1480px) and a narrow one (~1100px)
+  const noOverlap = async (tag) => {
+    const [w0, h0] = win.getContentSize(); const out = {};
+    for (const w of [1480, 1100]) {
+      win.setContentSize(w, 900); await wait(500);
+      const r = JSON.parse(await js(`(() => { const els = [...document.querySelectorAll('#top > *, #top .navtab, #status [data-act=coord-ok], #health')].filter((e) => e.offsetParent && e.getBoundingClientRect().width > 0 && !e.classList.contains('grow')); const box = (e) => e.getBoundingClientRect(); const bad = []; for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) { if (els[i].contains(els[j]) || els[j].contains(els[i])) continue; const a = box(els[i]), b = box(els[j]); if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) bad.push((els[i].id || els[i].className) + ' × ' + (els[j].id || els[j].className)); } const off = els.filter((e) => box(e).right > innerWidth + 0.5).map((e) => e.id || e.className); const ask = document.querySelector('#status [data-act=coord-ok]'); const st = document.querySelector('#status')?.getBoundingClientRect(); const cut = ask && st ? ask.getBoundingClientRect().right > st.right + 0.5 : false; return JSON.stringify({ bad, off, cut, pill: !document.querySelector('#health')?.hidden, ask: !!ask }); })()`));
+      out[w] = r;
+    }
+    win.setContentSize(w0, h0); await wait(300);
+    log(`${tag} header at 1480 / 1100:`, JSON.stringify(out));
+    for (const w of [1480, 1100]) check(!out[w].bad.length && !out[w].off.length && !out[w].cut, `the header overlaps at ${w}px: ${JSON.stringify(out[w])}`);
+  };
   const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
@@ -183,6 +196,7 @@ module.exports = (win, app) => {
           await shot('coordinator-trust-ask-on-projects');
           const fits = await js(`(() => { const b = document.querySelector('#status [data-act=coord-ok]').getBoundingClientRect(); const s = document.querySelector('#status').getBoundingClientRect(); return b.right <= s.right + 0.5 && b.left >= s.left - 0.5; })()`);
           log('t0 the ask fits in the status line:', fits); check(fits, 'the coordinator ask is cut off in the status line');
+          await noOverlap('t0');
           // either button opens Test Lab's own question (no terminal); Not now leaves the folder untrusted
           await js("document.querySelector('#status [data-act=coord-ok]').click()");
           await until(() => js("!!document.querySelector('#coord-dialog [data-chat=allow]')"), 8000, 'the dialog from the status line');
@@ -305,6 +319,11 @@ module.exports = (win, app) => {
         const p5 = JSON.parse(await js(`JSON.stringify({ status: chat.health.status, pill: document.querySelector('#health').textContent, start: !!document.querySelector('#chat .c-start'), stopIcon: !!document.querySelector('#chat [aria-label="Stop coordinator"]') })`));
         log('p5 stopped with the project on:', JSON.stringify(p5));
         check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
+        await noOverlap('p5');
+        // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
+        await js(`(() => { window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
+        await noOverlap('p6 ask + pill');
+        await js(`(async () => { chat.health = window.__h; await refreshHealth(); })()`);
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // Allow, but Claude Code shows something other than its trust prompt: Test Lab answers nothing and shows it;
