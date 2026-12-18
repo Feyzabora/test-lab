@@ -4,8 +4,13 @@
 
 const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', picks: {}, drafts: {}, defectEdits: {} };
 const S = () => window.lab.studio;
-const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
-const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
+// The setup: three steps for a new project (step 11). The longer builder stays for editing a project's setup, and for
+// a new one behind a flag (TEST_LAB_LEGACY_SETUP, development only) until the three steps have proven themselves.
+const LEGACY_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
+const QUICK_STEPS = ['jira', 'pick', 'review'];
+let BUILD_STEPS = LEGACY_STEPS;
+const quickSetup = () => BUILD_STEPS === QUICK_STEPS;
+const STEP_TITLES = { pick: 'Pick status & project folder', welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
 const PURPOSE_LABEL = { prepare: 'plan the testing before it is built', 'pre-merge': 'test the change before it merges', test: 'test the ticket', confirm: 'confirm fixes on a shared environment', signoff: 'sign the ticket off', custom: 'something else (describe it)' };
 const POSTS_LABEL = { comment: 'a comment', defects: 'bugs', move: 'the status move', pr: 'a pull-request comment' };
 // The same defaults the main process uses for a project that has not answered these questions.
@@ -25,6 +30,7 @@ const setPath = (obj, path, value) => { const parts = path.split('.'); let o = o
 const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
 function newBuilder(from = null) {
+  BUILD_STEPS = from || studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
     step: from ? 3 : 0, id: from?.id ?? null, name: from?.name ?? '',
     claude: { key: '', error: null, busy: false },
@@ -245,8 +251,24 @@ function builderStep() {
       ${field('Anything the agent should know', `<input type="text" data-b="notes" value="${esc(b.notes)}" placeholder="e.g. Feature flags are toggled in the admin panel; staging resets nightly">`)}`;
   }
   if (step === 'practices') return practicesStep();
+  if (step === 'pick') {
+    const D = b.disc; const R = b.repoInfo;
+    const names = D?.statuses.map((s) => s.name) ?? [];
+    return `<h2>Pick status & project folder</h2>
+      ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
+      ${field('Test tickets in', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
+      ${R?.ok === false ? `<div class="g fail s-msg">${esc(R.error)}</div>` : R?.ok ? `<div class="dim s-msg">Read from the folder: ${esc([b.environments.length ? `${b.environments.length} environment${b.environments.length === 1 ? '' : 's'}` : '', b.accounts.length ? `${b.accounts.length} test account${b.accounts.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'nothing to set up')}. Accounts and passwords are set in Settings later.</div>` : ''}
+      <details class="s-adv" ${b.wf.posting === 'auto' ? 'open' : ''}><summary class="dim">advanced</summary>
+        ${field('Pickup query', `<code class="dim">${esc(b.customJql && b.wf.jql.trim() ? b.wf.jql : builtJql(b))}</code>`, 'Edit it in Settings → Jira queries once the project exists.')}
+        ${D ? field('After it passes, move to', select('wf.onPass', names, { empty: 'leave it where it is' })) : ''}
+        ${field('Before posting', select('wf.posting', [['confirm', 'Ask me every time'], ['auto', 'Post automatically']]))}
+        ${field('Test environment name', `<input type="text" data-b="testEnv" value="${esc(b.testEnv ?? '')}" placeholder="${esc(b.environments.find((e) => e.name)?.name || 'test env')}" maxlength="40">`, 'Names the Loop lanes ("Rework on …").')}
+      </details>`;
+  }
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)${b.wf.posting === 'auto' ? ', or everything a run drafts while automatic posting is on' : ''}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     <div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>
@@ -284,7 +306,7 @@ function coordinatorSetup() {
 function reviewWarnings(b) {
   const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
   const stages = allBuilderStages(b);
-  if (b.wf.posting === 'auto') out.push('Automatic posting is on: comments, bugs and status moves go to Jira as soon as a run ends, without your approval. Choose "I approve every comment before it is posted" on the Workflow step unless that is what you want.');
+  if (b.wf.posting === 'auto') out.push(`Automatic posting is on: comments, bugs and status moves go to Jira as soon as a run ends, without your approval. ${quickSetup() ? 'Choose "Ask me every time" under advanced on step 2' : 'Choose "I approve every comment before it is posted" on the Workflow step'} unless that is what you want.`);
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   const owner = new Map();
   for (const st of stages) {
@@ -393,7 +415,7 @@ function practicesStep() {
 function builderHtml() {
   const b = studio.builder;
   const last = b.step === BUILD_STEPS.length - 1;
-  return `<div class="s-build"><div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${STEP_TITLES[s]}</span>`).join('')}</div>
+  return `<div class="s-build"><div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
     <div class="s-step">${builderStep()}</div>
     ${studio.note ? `<div class="g fail s-msg s-navnote">${esc(studio.note)}</div>` : ''}
     <div class="s-nav">${studio.data?.projects.length ? '<button class="btn" data-s="builder-cancel">cancel</button>' : ''}<span class="grow"></span>${b.step > 0 ? '<button class="btn" data-s="back">← back</button>' : ''}<button class="btn primary" data-s="${last ? 'create' : 'next'}" ${studio.busy === 'create' ? 'disabled' : ''}>${last ? (b.id ? 'save project' : 'create project') : 'continue →'}</button></div></div>`;
@@ -401,7 +423,8 @@ function builderHtml() {
 
 async function enterStep() {
   const b = studio.builder; if (!b) return; const step = BUILD_STEPS[b.step];
-  if (step === 'workflow' && !b.disc) await discover();
+  if ((step === 'workflow' || step === 'pick') && !b.disc) await discover();
+  if (step === 'pick' && b.repo && !b.repoInfo) await inspectRepo(b);
   if (step === 'project' && !b.prereqs) { const r = await S().prereqs(); if (studio.builder !== b) return; b.prereqs = r; renderStudio(); }
   if (step === 'project' && b.repo && !b.repoInfo) await inspectRepo(b);
 }
@@ -444,6 +467,8 @@ function canLeave() {
   if (step === 'workflow' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester, or write your own pickup query.';
   if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
   if (step === 'project' && !b.repo) return 'Choose the project folder.';
+  if (step === 'pick' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester.';
+  if (step === 'pick' && !b.repo) return 'Choose the project folder.';
   if (step === 'practices') {
     if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type bugs are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
@@ -462,7 +487,7 @@ async function createProject() {
   practices.defects.labels = b.labelsText.split(',').map((x) => x.trim()).filter(Boolean);
   practices.preMerge.codeRepos = b.codeReposText.split('\n').map((x) => x.trim()).filter(Boolean);
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
-  const r = await S().saveProject({ secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  const r = await S().saveProject({ secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
   studio.busy = null;
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
