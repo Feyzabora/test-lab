@@ -149,7 +149,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .d-sub { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .x { margin-left: auto; color: var(--dim); padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; }
 .x:hover, .btn:hover { color: var(--text); border-color: var(--dim); }
-.btn { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); white-space: nowrap; vertical-align: middle; }
 .tabs { display: flex; gap: 2px; }
 .tabs button { padding: 6px 11px; color: var(--dim); border-bottom: 2px solid transparent; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
@@ -342,7 +342,7 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .c-btns { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* loop health, activity and console */
-.pill { font: inherit; background: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px; color: var(--dim); cursor: pointer; white-space: nowrap; }
+.pill { font: inherit; background: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 10px; min-height: 28px; display: inline-flex; align-items: center; color: var(--dim); cursor: pointer; white-space: nowrap; }
 .pill.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
 .pill.need { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
 .pill.down { color: var(--red); border-color: var(--red); }
@@ -587,9 +587,9 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #studio .qbox input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; padding: 6px 0; }
 #studio .qbox input::placeholder { color: var(--faint); }
 .qbox kbd { font-size: 11px; color: var(--dim); }
-.qbox .clear { color: var(--faint); min-width: 24px; min-height: 24px; }
+.qbox .clear { color: var(--faint); min-width: 28px; min-height: 28px; }
 .chips { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-.chips button { padding: 1px 9px; min-height: 24px; border: 1px solid var(--line); border-radius: 12px; color: var(--dim); }
+.chips button { padding: 1px 9px; min-height: 28px; border: 1px solid var(--line); border-radius: 12px; color: var(--dim); }
 .chips button:hover { color: var(--text); }
 .chips button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .chips .add { border-style: dashed; color: var(--faint); }

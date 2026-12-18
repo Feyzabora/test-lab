@@ -509,7 +509,7 @@ function pinHtml(t, active) {
   if (active?.requests?.length) return `<section class="pin q" id="pin" data-pin="question">${active.requests.map(requestHtml).join('')}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
-  if (t.posted) return `<section class="pin done" id="pin" data-pin="posted"><div class="pin-h"><span class="what ok">Posted</span><span class="aside">${esc(ago(t.posted.at))}${t.posted.auto ? ' without approval (automatic posting is on)' : ''}${t.posted.movedTo ? ` · moved to "${esc(t.posted.movedTo)}"` : ''}${t.posted.url ? ` · <a class="jira" data-href="${esc(t.posted.url)}">open the comment</a>` : ''}</span></div>
+  if (t.posted) return `<section class="pin done" id="pin" data-pin="posted"><div class="pin-h"><span class="what ok">Posted</span><span class="aside">${esc(ago(t.posted.at))}${t.posted.auto ? ' without approval (automatic posting is on)' : ''}${t.posted.movedTo ? ` · moved to "${esc(t.posted.movedTo)}"` : ''}${t.posted.url ? ` · <a class="jira" data-href="${esc(t.posted.url)}">open the comment</a>` : ''}</span>${t.posted.sha ? `<span class="fp" title="The draft that was approved and sent">${shortSha(t.posted.sha)}</span>` : ''}</div>
       ${(t.posted.writes ?? []).filter((w) => w.kind !== 'comment').map((w) => `<div class="${w.ok ? 'dim' : 'g fail'}">${w.ok ? '✓' : '✗'} ${esc(w.kind === 'defect' ? `bug ${w.key ?? ''} ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}${w.ok ? '' : `: ${esc(w.error)}`}${w.url && w.kind !== 'attachment' ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}</div>`).join('')}
       ${t.error ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}</section>`;
   if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}</section>`;
@@ -885,6 +885,20 @@ document.addEventListener('keydown', (e) => {
     return setPane(ids[to], { focusTab: true });
   }
   if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-7]$/.test(e.key) && studio.sel && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
+  // the rest of the shortcuts list: j/k (↑ ↓) next and previous ticket, r the ticket's run control, c the console,
+  // "," Settings, Esc closes the console
+  const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
+  if (free && e.key === 'Escape' && typeof chat !== 'undefined' && chat.open) { e.preventDefault(); return closeChat(); }
+  if (free && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key) && e.target.getAttribute?.('role') !== 'tab') {
+    const rows = [...document.querySelectorAll('#studio .s-ticket[data-key]')]; if (!rows.length) return;
+    e.preventDefault(); const i = rows.findIndex((b) => b.dataset.key === studio.sel);
+    const to = rows[Math.max(0, Math.min(rows.length - 1, i < 0 ? 0 : i + (['j', 'ArrowDown'].includes(e.key) ? 1 : -1)))];
+    if (to.dataset.key !== studio.sel) { to.click(); requestAnimationFrame(() => document.querySelector(`#studio .s-ticket[data-key="${CSS.escape(to.dataset.key)}"]`)?.scrollIntoView({ block: 'nearest' })); }
+    return;
+  }
+  if (free && e.key === 'r') { const b = document.querySelector('#studio [data-runrow] .runctl button:not([data-s=stop])'); if (b) { e.preventDefault(); b.click(); } return; }
+  if (free && e.key === 'c') { e.preventDefault(); return openChat(); }
+  if (free && e.key === ',') { e.preventDefault(); return openSettings(); }
   // Projects is home: Esc never closes it, it only leaves a text box
   if (e.key === 'Escape' && typing) e.target.blur();
   else if (e.key === 'Enter' && e.target.id === 's-say') { e.preventDefault(); $('#studio [data-s="say"]')?.click(); }

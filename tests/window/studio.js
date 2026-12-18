@@ -21,6 +21,9 @@ module.exports = (win, app, getProduct = () => null) => {
   const TAB_ORDER = 'overview,activity,assistant,scenarios,evidence,bugs,docs';
   const page = async () => JSON.parse(await js(`(() => { const list = document.querySelector('#studio .s-pane [role=tablist]'); const tabs = [...(list?.querySelectorAll('[role=tab]') ?? [])]; const sel = tabs.filter((t) => t.getAttribute('aria-selected') === 'true'); const panel = document.querySelector('#studio .s-pane [role=tabpanel]'); const pins = panel ? panel.querySelectorAll('#pin').length : -1; const head = document.querySelector('#studio .s-pane .s-thead'); return JSON.stringify({ order: tabs.map((t) => t.dataset.tab).join(), selected: sel.map((t) => t.dataset.tab), roving: tabs.every((t) => t.tabIndex === (t.getAttribute('aria-selected') === 'true' ? 0 : -1)), labelled: panel?.getAttribute('aria-labelledby') === sel[0]?.id, afterHead: !!head && head.nextElementSibling?.contains(list), names: Object.fromEntries(tabs.map((t) => [t.dataset.tab, t.getAttribute('aria-label')])), focused: document.activeElement?.dataset?.tab ?? null, pins, pin: panel?.querySelector('#pin')?.innerText.replace(/\\s+/g, ' ').slice(0, 160) ?? null, pinKind: panel?.querySelector('#pin')?.dataset.pin ?? null, runrow: !!panel?.querySelector('[data-runrow]') }); })()`));
   const tabsOk = (pg, sel, where) => { if (pg.order !== TAB_ORDER || pg.selected.join() !== sel || !pg.roving || !pg.labelled || !pg.afterHead) throw new Error(`the ticket's tablist is not as designed ${where}: ${JSON.stringify(pg)}`); };
+  // every control a pointer aims at in the header, Projects and dialogs is at least 28px tall (a link inside running
+  // text is not a control box and is left out)
+  const small = () => js(`JSON.stringify([...document.querySelectorAll('#top button, #top select, #studio button, #studio select, #studio [role=tab], #overlay button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn') && !b.closest('.md')).map((b) => [b, b.getBoundingClientRect()]).filter(([, r]) => r.height > 0 && r.height < 28).map(([b, r]) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24) + ' ' + Math.round(r.height)))`).then(JSON.parse);
   const key = (k) => js(`(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
   // a control reached with the keyboard: it must show a ring of at least 2px
   const keyRing = async (sel) => {
@@ -115,7 +118,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
         log('3 header:', JSON.stringify(h));
         if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
-        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (checked|not checked)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
         if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
         await selects('in the header and the board');
         // nothing paints over the header: along its lower edge every point belongs to #top
@@ -360,7 +363,7 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('#studio #pin').innerText.replace(/\\n/g, ' ')`));
-      { const pg = await page(); log('4 posted card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60)); if (pg.pins !== 1 || pg.pinKind !== 'posted' || !/^Posted/.test(pg.pin) || pg.names.overview !== 'Overview') throw new Error(`a posted ticket's Overview does not show the posted record: ${JSON.stringify(pg)}`); }
+      { const pg = await page(); const fpWant = await js(`(() => { const x = studio.status.tickets.find((t) => t.key === 'SHOP-101').posted.sha; return 'draft ' + x.slice(0, 4) + '·' + x.slice(4, 8); })()`); const fpShown = await js(`document.querySelector('#studio #pin .fp')?.textContent ?? null`); log('4 posted card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60), '| fingerprint:', fpShown); if (fpShown !== fpWant || pg.pins !== 1 || pg.pinKind !== 'posted' || !/^Posted/.test(pg.pin) || pg.names.overview !== 'Overview') throw new Error(`a posted ticket's Overview does not show the posted record: ${JSON.stringify(pg)}`); }
       await shot('10-posted'); await vocab('a posted ticket', [/posted/i]); await controls(['Run again'], 'on a posted ticket');
       // 8k after the run, the same message offers to continue the finished run in its own session, behind a yes that
       // says the new draft still waits for approval (cancelled here, so the steps below keep their state)
@@ -523,6 +526,8 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const dlg = JSON.parse(await js(`JSON.stringify({ head: document.querySelector('#overlay h3').textContent, items: [...document.querySelectorAll('#overlay li')].map((x) => x.textContent), rest: document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#overlay button')].map((b) => b.textContent.trim()) })`));
         log('8v confirm:', JSON.stringify(dlg)); await shot('8v-confirm');
+        { const fit = JSON.parse(await js(`JSON.stringify((() => { const e = document.querySelector('#status'); return { sw: e.scrollWidth, cw: e.clientWidth, text: e.innerText.replace(/\\s+/g, ' ') }; })())`)); log('5s the status line fits with a ticket ready to post:', fit.sw <= fit.cw, fit.text); if (fit.sw > fit.cw || !/ready to post/.test(fit.text)) throw new Error(`the status line is cut off: ${JSON.stringify(fit)}`); }
+        { const tiny = await small(); log('5h controls under 28px with a draft and the confirm open:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px: ${tiny.join(', ')}`); }
         if (dlg.head !== 'Post to SHOP-101?' || dlg.items.join(' | ') !== 'File bug: P1 first | File bug: P2 second | File bug: P4 fourth' || !/exactly as shown \(draft [0-9a-f]{4}·[0-9a-f]{4}\)/.test(dlg.rest) || !/Not filed: 1 bug/.test(dlg.rest) || dlg.buttons.join() !== 'Back,File 3 bugs') throw new Error(`the confirm does not list the writes: ${JSON.stringify(dlg)}`);
         await click('#overlay [data-dlg=back]'); await wait(200);
         if ((await jw()).length !== w0) throw new Error('Back sent something');
@@ -627,6 +632,30 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
+      // 3k every key the shortcuts list names works from Projects: j/k move, r is the run control, c the console, ","
+      // Settings, Esc closes what is open; a key the list does not name does nothing there
+      {
+        await js(`(async () => { document.activeElement?.blur(); studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
+        await key('?'); const listed = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#help-pop .kr')].map((r) => [...r.querySelectorAll('kbd')].map((k) => k.textContent).join(' ')))`)); await key('Escape');
+        const rows = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-ticket')].map((b) => b.dataset.key))`));
+        await js(`(() => { document.querySelector('#studio .s-ticket').click(); document.activeElement?.blur(); })()`); await until(`studio.sel === ${JSON.stringify(rows[0])}`);
+        await key('j'); const j1 = await js(`studio.sel`); await key('ArrowDown'); const j2 = await js(`studio.sel`); await key('k'); const k1 = await js(`studio.sel`);
+        // r presses the ticket's first run control (play, pause or resume); caught before it acts, so no run starts
+        await js(`(() => { window.__rk = null; window.__rkStop = (e) => { const b = e.target.closest('[data-s]'); if (b?.closest('#studio .runctl')) { window.__rk = b.dataset.s; e.stopImmediatePropagation(); e.preventDefault(); } }; window.addEventListener('click', window.__rkStop, true); })()`);
+        const ctl = () => js(`document.querySelector('#studio [data-runrow] .runctl button:not([data-s=stop])')?.dataset.s ?? null`);
+        for (let i = 0; i < rows.length && !(await ctl()); i++) { await js(`document.querySelector('#studio .s-ticket[data-key="${rows[i]}"]').click()`); await wait(250); }
+        await js(`document.activeElement?.blur()`);
+        const want = await ctl(); await key('r'); const r = await js(`window.__rk`);
+        await js(`window.removeEventListener('click', window.__rkStop, true)`);
+        await key('c'); const c = await until(`chat.open`); await key('Escape'); const cEsc = await js(`!chat.open`);
+        await key(','); const comma = await until(`!document.querySelector('#sheet').hidden`); await js(`closeSheet()`); await wait(150);
+        { const tiny = await small(); log('5h controls under 28px on Projects:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px: ${tiny.join(', ')}`); }
+        { const fit = JSON.parse(await js(`JSON.stringify((() => { const e = document.querySelector('#status'); return { sw: e.scrollWidth, cw: e.clientWidth, text: e.innerText.replace(/\\s+/g, ' ') }; })())`)); log('5s the status line fits:', fit.sw <= fit.cw, fit.text); if (fit.sw > fit.cw) throw new Error(`the status line is cut off: ${JSON.stringify(fit)}`); }
+        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r pressed:', r, '(the first control is', want + ') | c opens the console:', c, 'Esc closes it:', cEsc, '| , opens Settings:', comma);
+        const keysShown = listed.join(' ');
+        if (!/j k/.test(keysShown) || !/\br\b/.test(keysShown) || !/\bc\b/.test(keysShown) || !keysShown.includes(',') || /\bp\b|↵/.test(keysShown)) throw new Error(`the shortcuts list does not match what works in Projects: ${keysShown}`);
+        if (j1 !== rows[1] || j2 !== rows[2] || k1 !== rows[1] || !want || r !== want || !c || !cEsc || !comma) throw new Error(`a listed shortcut does nothing in Projects: ${JSON.stringify({ rows, j1, j2, k1, r, want, c, cEsc, comma })}`);
+      }
       await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }))`); log('14 app shortcut while projects is open is ignored:', await js(`state.view === 'list' && studio.open`));
       await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__edit'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.disc`, 8000); log('15 edit setup reopens at:', await stepName(), '| trigger kept:', await js(`studio.builder.wf.trigger.join()`));
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
