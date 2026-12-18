@@ -738,7 +738,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert(t.kind === 'trust' && /requests you send it and the status files/.test(t.why) && /trust prompt/.test(t.next));
       const f = c.explainStart({ error: 'Error: something odd happened' });
       assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
-      assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why)); }
+      assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
+      // the trust prompt as Claude Code draws it (cursor moves between words), and screens that are not it
+      const drawn = c.readTrustScreen('\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust the files\x1b[22m in this folder?\r\n/x\r\n\x1b[36m❯\x1b[39m 1. Yes, proceed\r\n   2. No, exit');
+      assert(drawn.prompt && drawn.yes, drawn.plain);
+      assert(!c.readTrustScreen('Welcome to Claude Code\r\nPlease sign in to continue.').prompt);
+      const noChosen = c.readTrustScreen('Do you trust the files in this folder?\r\n   1. Yes, proceed\r\n ❯ 2. No, exit'); assert(noChosen.prompt && !noChosen.yes, 'Yes is not the chosen answer'); }
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
     const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));
     assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');

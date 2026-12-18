@@ -50,7 +50,7 @@ function placeConsole() {
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.note = con.trusting ? 'Claude Code has your answer. Test Lab is starting the coordinator…' : 'Detached. The session keeps running.'; con.trusting = false; consoleBar(); setTimeout(async () => { await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); }, 1200); });
+    window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
@@ -77,11 +77,10 @@ function consoleBar() {
     ? `<span class="g run">●</span><span>attached to <b>${esc(chat.co?.coordinator?.name ?? 'the coordinator')}</b> · what you type here goes to the loop as you</span><span class="grow"></span><button class="btn" data-chat="redraw" title="Repaint the console at its current size, if it looks garbled">redraw</button><button class="btn" data-chat="detach">detach</button>`
     : `<span class="dim">${esc(con.note ?? (up ? 'This opens the coordinator session itself. Opening it sends nothing; whatever you type and enter is acted on by the loop.' : 'No coordinator session is running.'))}</span><span class="grow"></span><button class="btn primary" data-chat="attach" ${up ? '' : 'disabled'}>open the console</button>`;
 }
-// trust: Claude Code itself in the folder the coordinator needs, so the owner answers its own trust prompt here
-async function attachConsole(trust = false) {
+async function attachConsole() {
   con.note = 'opening…'; consoleBar();
-  con.term.reset(); con.trusting = !!trust;
-  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows, trust: !!trust });
+  con.term.reset();
+  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
   con.attached = !!r.ok; con.note = r.ok ? null : r.error;
   consoleBar();
   if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); con.term.focus(); }
@@ -115,7 +114,21 @@ function coordAskHtml(where) {
   const h = chat.health; const pb = h?.problem;
   if (!pb) return '';
   const title = pb.kind === 'trust' ? 'Coordinator needs your OK' : 'Coordinator could not start';
-  return `<div class="coord-ask ${where}"><b class="warn">△ ${title}.</b> <span class="dim">${esc(pb.why)} ${esc(pb.next)}</span> ${pb.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(pb.folder ?? '')}">let it use the folder…</button>` : ''}<button class="btn" data-chat="retry">try again</button></div>`;
+  return `<div class="coord-ask ${where}"><b class="warn">△ ${title}.</b> <span class="dim">${esc(pb.why)} ${esc(pb.next)}</span> ${canAllow(h) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></div>`;
+}
+// Allow is offered for Test Lab's data folder only, and only while Claude Code's record does not trust it yet
+const canAllow = (h) => h?.problem?.kind === 'trust' && !h.dataTrusted && h.problem.folder === h.dataDir;
+// Test Lab's own question; Allow has Test Lab answer Claude Code's trust prompt for the person, out of sight
+function renderAllow() {
+  let el = $('#coord-dialog');
+  if (!chat.allow) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
+  const a = chat.allow; const dir = chat.health?.dataDir ?? '';
+  el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the QA coordinator use Test Lab's data folder?</h3>
+    <code class="cd-path">${esc(dir)}</code>
+    <p class="dim">The coordinator keeps the requests you send it and the status it writes back there. Allowing tells Claude Code you trust this folder, which lets Claude Code sessions read and act on files in it. Test Lab answers Claude Code's trust prompt for you, for this folder only.</p>
+    ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>${a.screen ? `<pre class="cd-screen">${esc(a.screen)}</pre>` : ''}` : ''}
+    <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'asking Claude Code…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
 }
 function renderCoordAsk() { const el = $('#coord-ask'); if (el) el.innerHTML = coordAskHtml('top'); }
 async function refreshHealth() {
@@ -149,7 +162,7 @@ function renderChat() {
     ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
     : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
     : h.problem
-      ? `<div class="c-banner down"><b>${h.problem.kind === 'trust' ? 'The coordinator needs your OK.' : 'The coordinator could not start.'}</b> ${esc(h.problem.why)}<div class="dim q">${esc(h.problem.next)}</div><div class="frow2">${h.problem.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(h.problem.folder)}">let it use the folder…</button>` : ''}<button class="btn ${h.problem.kind === 'trust' ? '' : 'primary'}" data-chat="retry">try again</button></div></div>`
+      ? `<div class="c-banner down"><b>${h.problem.kind === 'trust' ? 'The coordinator needs your OK.' : 'The coordinator could not start.'}</b> ${esc(h.problem.why)}<div class="dim q">${esc(h.problem.next)}</div><div class="frow2">${canAllow(h) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn ${h.problem.kind === 'trust' ? '' : 'primary'}" data-chat="retry">try again</button></div></div>`
     : h.status === 'down'
       ? `<div class="c-banner down"><b>${h.stoppedByUser ? 'You stopped the coordinator.' : h.starting ? 'Starting the coordinator…' : 'The loop is not running.'}</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
       : h.status === 'stale' ? `<div class="c-banner stale"><b>The loop may be stuck: ${esc(h.label)}.</b> ${esc(h.reason ?? '')}</div>` : '';
@@ -259,8 +272,14 @@ document.addEventListener('click', async (e) => {
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
   else if (act === 'attach') attachConsole();
-  else if (act === 'trust') { if (typeof studio !== 'undefined' && studio.open && typeof closeStudio === 'function') closeStudio(); if (!chat.open) await openChat(); attachConsole(true); }
-  else if (act === 'trust-setup') { if (typeof closeStudio === 'function') closeStudio(); await openChat(); attachConsole(true); }
+  else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
+  else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
+  else if (act === 'allow') {
+    chat.allow = { busy: true, error: null }; renderAllow();
+    const r = await window.lab.coordinatorAllow();
+    chat.allow = r.ok ? null : { busy: false, error: r.error, screen: r.screen }; renderAllow();
+    await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
+  }
   else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
   else if (act === 'run-send') sendToRun();
   else if (act === 'detach') detachConsole();

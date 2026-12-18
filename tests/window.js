@@ -77,6 +77,7 @@ function electronBin() {
     'coordinator-refused': coEnv('refused', { TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('refused'); fs.writeFileSync(path.join(h, 'refuse-trust'), ''); return h; })(), TEST_LAB_USERDATA: coData('refused', {}) }),
     // a configured project (the studio step's data, copied when the step starts) and the data folder not trusted yet
     'coordinator-project': coEnv('project', { TEST_LAB_CLAUDE_CONFIG: trustFile('project', [repo]), TEST_LAB_SESSIONS_HOME: coHome('project'), TEST_LAB_USERDATA: path.join(T, 'userdata-project') }),
+    'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', [repo]), TEST_LAB_TRUST_MS: '3000', TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('allow'); fs.writeFileSync(path.join(h, 'trust-screen'), 'Welcome to Claude Code\r\nPlease sign in to continue.'); return h; })(), TEST_LAB_USERDATA: coData('allow', {}) }),
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
@@ -84,7 +85,7 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project')) && !only.includes('studio')) only.unshift('studio');
-  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project'];
+  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
