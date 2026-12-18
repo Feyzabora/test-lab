@@ -189,7 +189,7 @@ function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typ
 function openLoopTicket(itemId) {
   const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
   const owner = loopOwner(it.ticket);
-  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openTicket(it.ticket, it.id);
+  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openForeignTicket(it);
 }
 function renderLanes() {
   const items = visible({ ignoreLane: true });
@@ -909,7 +909,6 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
-  else if (e.key === 'r') window.lab.refresh();
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') openStudio();
   else if (e.key === 'c') { e.preventDefault(); openChat(); }

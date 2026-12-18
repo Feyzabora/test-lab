@@ -75,7 +75,7 @@ async function findTickets(text) {
 }
 // From the QA LOOP panel: straight to a project's ticket, where its run is followed and answered.
 async function openProjectTicket(pid, key) {
-  studio.open = true; renderStudio(); await loadStudio();
+  studio.foreign = null; studio.open = true; renderStudio(); await loadStudio();
   if (studio.data?.projects.some((x) => x.id === pid)) { studio.pid = pid; studio.builder = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); }
   renderStudio();
 }
@@ -101,7 +101,7 @@ async function fetchDet(key, force = false) {
   studio.detLoading = key;
   let d = null; try { d = await window.lab.ticket(key); } catch { d = null; }
   if (studio.detLoading === key) studio.detLoading = null;
-  if (studio.sel !== key) return;
+  if (studio.sel !== key && studio.foreign?.key !== key) return;
   const sig = JSON.stringify(d);
   if (studio.det?.key === key && studio.det.sig === sig) return;
   studio.det = { key, d, sig }; if (studio.open) renderStudio();
@@ -605,6 +605,23 @@ function overviewHtml(t, active, canRun) {
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<details class="s-old"><summary class="dim">${t.state === 'posted' ? 'the comment' : 'the draft'}</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : ''}`;
 }
+// A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
+// here; those belong to a project). Esc or "back" returns to where it was opened from.
+const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
+function openForeignTicket(it) { studio.foreign = { key: it.ticket, title: it.title ?? '', status: it.event?.status ?? null, lane: it.lane }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+function foreignHtml() {
+  const f = studio.foreign; const t = { key: f.key, summary: f.title };
+  const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
+  if (studio.det?.key !== f.key) fetchDet(f.key);
+  const dd = studio.det?.key === f.key ? studio.det.d : null;
+  const tabBtn = ([id, name]) => `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}</button>`;
+  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. To run, post or ask about it, add its Jira project as a project.</div></div>`
+    : tab === 'bugs' ? (dd?.bugs?.length || dd?.reworks?.length ? tabBugs(dd) : '<div class="dim">No bugs recorded.</div>') : detPanel(tab, t);
+  return `<div class="s-ticket-page s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> <a class="jira" data-href="${esc(browse(f.key))}">${esc(f.key)}</a> <b>${esc(f.title)}</b>
+      <div class="dim">No project runs this ticket${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
+    <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(f.key)}">${FOREIGN_TABS.map(tabBtn).join('')}</div></div>
+    <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div></div>`;
+}
 function ticketPane() {
   const t = ticket(); const p = project();
   if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto-run is on; "Jira checked" in the header looks at once.`}</div>`;
@@ -762,7 +779,7 @@ function renderStudio() {
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   studio.lastView = view;
   holdScroll(el, () => {
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.foreign ? foreignHtml() : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
@@ -873,6 +890,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key)); if (r?.ok !== false) await refreshFound(); return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
+  if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return renderStudio(); }
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
   // the lane link: the Loop, on that lane
   if (a === 'lane') { closeStudio(); state.lane = btn.dataset.lane; renderSide(); renderMain(); return; }
@@ -987,6 +1005,7 @@ document.addEventListener('keydown', (e) => {
   // "," Settings, Esc closes the console
   const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
   if (free && e.key === 'Escape' && typeof chat !== 'undefined' && chat.open) { e.preventDefault(); return closeChat(); }
+  if (free && e.key === 'Escape' && studio.foreign) { e.preventDefault(); studio.foreign = null; return renderStudio(); }
   if (free && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key) && e.target.getAttribute?.('role') !== 'tab') {
     const rows = [...document.querySelectorAll('#studio .s-ticket[data-key]')]; if (!rows.length) return;
     e.preventDefault(); const i = rows.findIndex((b) => b.dataset.key === studio.sel);
