@@ -36,6 +36,7 @@ function publishes(command) {
 function toolBrief(name, input = {}) {
   if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
+  if (/__propose_bug$/.test(name)) return clip(`propose bug: ${input.summary ?? ''}`, 300);
   if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((q) => q.question).join(' / '), 600);
   if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
   if (/^(Read|Edit|Write|NotebookEdit)$/.test(name)) return clip(input.file_path, 300);
@@ -72,7 +73,7 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
     const roots = readRoots?.map((d) => path.resolve(d)) ?? null;
     const outside = (p) => { const f = path.resolve(cwd, String(p)); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
@@ -95,13 +96,17 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
     const who = (m) => (m.parent_tool_use_id ? agents.get(m.parent_tool_use_id) ?? 'expert' : null);
 
     const done = (async () => {
-      const { query } = await sdk();
+      const mod = await sdk(); const { query } = mod;
+      // tools Test Lab itself serves to this session only (the ticket assistant's propose_bug), in process
+      const mcpServers = tools.length ? { [toolServer]: mod.createSdkMcpServer({ name: toolServer, version: '1.0.0', tools: tools.map((t) => mod.tool(t.name, t.description, t.shape(require('zod').z), async (args) => {
+        const r = await t.handler(args); return { content: [{ type: 'text', text: String(r?.text ?? '') }], ...(r?.isError ? { isError: true } : {}) };
+      })) }) } : null;
       q = query({
         prompt: input,
         options: {
           cwd, model, ...(cap > 0 ? { maxBudgetUsd: cap } : {}), plugins: [{ type: 'local', path: typeof pluginPath === 'function' ? pluginPath() : pluginPath }],
           ...(resume ? { resume, ...(forkSession ? { forkSession: true } : {}) } : {}), // a resumed run continues its own Claude Code session, with its conversation; a fork copies it into a new session and leaves the original alone
-          settingSources: [], strictMcpConfig: true,
+          settingSources: [], strictMcpConfig: true, ...(mcpServers ? { mcpServers } : {}),
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
           permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
           allowedTools: allowedTools ?? ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: [...NEVER, ...deny],

@@ -488,3 +488,4 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-act { display: flex; flex-direction: column; gap: 6px; }
 .t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
 .t-act .filters { margin-bottom: 0; }
+.s-defect .s-dsum { width: 100%; font-weight: 600; margin: 0 0 2px; } .s-defect details textarea { margin: 4px 0; }
