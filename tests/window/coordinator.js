@@ -69,7 +69,8 @@ module.exports = (win, app) => {
         check(bgs().length === 1 && jobs().length === 1, 'a second coordinator was started');
         // c3b Start while one runs starts nothing (one loop at a time)
         { const r = await js("window.lab.loopControl('start')"); await wait(800); log('c3b start while running →', r.ok ? 'ok' : r.error?.slice(0, 80), '| starts:', bgs().length);
-          check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop'); }
+          check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop');
+          check(!r.ok && /is already running$/.test(r.error ?? ''), `the refusal is not the plain "already running" (it was taken for a start problem): ${r.error}`); }
         // c4 the watcher switch: the same session is continued with the watching prompt
         const job = jobs()[0];
         await js("document.querySelector('#sheet [data-chat=watcher]').click()");

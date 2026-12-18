@@ -23,6 +23,7 @@ module.exports = (win, app) => {
       // 1 Connect Jira: blocks until signed in; the project is chosen here
       await click('[data-s=next]'); await wait(200);
       const blocked = await js(`document.querySelector('.s-step .g.fail')?.textContent ?? ''`);
+      { const at = await on(); if (!/Connect to Jira/.test(blocked) || !/Connect Jira/.test(at)) throw new Error(`Connect Jira lets you on without signing in (now at: ${at})`); }
       await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=jira-connect]'); await until(`!!studio.builder.jira.me`);
       await fill('[data-b="projectKey"]', 'SHOP', 'change'); await click('[data-s=next]');
       log('s2 Connect Jira blocks until signed in:', blocked, '| then:', await on());
@@ -31,6 +32,7 @@ module.exports = (win, app) => {
       await until(`!!studio.builder.disc`); await wait(200);
       const pick = JSON.parse(await js(`JSON.stringify({ on: [...document.querySelectorAll('.s-step .s-status.on')].map((b) => b.textContent.trim()), adv: !!document.querySelector('.s-step details.s-adv'), advOpen: !!document.querySelector('.s-step details.s-adv[open]'), advFields: [...document.querySelectorAll('.s-step details.s-adv .s-field label, .s-step details.s-adv label')].map((l) => l.textContent.trim()).filter(Boolean) })`));
       await click('[data-s=next]'); await wait(200); const noFolder = await js(`studio.note`);
+      if (!/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step lets you on without the project folder (now at: ${await on()})`);
       await fill('[data-b="repo"]', `${process.env.T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
       await shot('2-pick'); await js(`document.querySelector('.s-step details.s-adv').open = true`); await sweep('2');
       // a pass move into a status the team never touches (proposed from Jira: Done) is refused here too

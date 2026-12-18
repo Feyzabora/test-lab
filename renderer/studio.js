@@ -1005,7 +1005,6 @@ document.addEventListener('keydown', (e) => {
   // the rest of the shortcuts list: j/k (↑ ↓) next and previous ticket, r the ticket's run control, c the console,
   // "," Settings, Esc closes the console
   const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
-  if (free && e.key === 'Escape' && typeof chat !== 'undefined' && chat.open) { e.preventDefault(); return closeChat(); }
   if (free && e.key === 'Escape' && studio.foreign) { e.preventDefault(); studio.foreign = null; return renderStudio(); }
   if (free && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key) && e.target.getAttribute?.('role') !== 'tab') {
     const rows = [...document.querySelectorAll('#studio .s-ticket[data-key]')]; if (!rows.length) return;
