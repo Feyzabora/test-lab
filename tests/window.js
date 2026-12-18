@@ -38,7 +38,10 @@ function electronBin() {
     spawnSync('/bin/cp', ['-Rc', app, path.dirname(copy)]); // APFS clone: instant, no extra space
     const plist = path.join(copy, 'Contents', 'Info.plist');
     const text = fs.readFileSync(plist, 'utf8');
-    if (!text.includes('<key>LSUIElement</key>')) fs.writeFileSync(plist, text.replace(/<dict>/, '<dict>\n\t<key>LSUIElement</key>\n\t<true/>'));
+    // its own bundle id too, so a test run never registers as the owner's Test Lab (notifications, Launch Services)
+    const marked = (text.includes('<key>LSUIElement</key>') ? text : text.replace(/<dict>/, '<dict>\n\t<key>LSUIElement</key>\n\t<true/>'))
+      .replace(/(<key>CFBundleIdentifier<\/key>\s*<string>)[^<]*(<\/string>)/, '$1com.civitas-cerebrum.testlab.windowcheck$2');
+    if (marked !== text) fs.writeFileSync(plist, marked);
     const out = path.join(copy, bin.slice(app.length));
     if (fs.existsSync(out)) return out;
   } catch { /* fall back to the shared bundle: the app still hides itself once its code runs */ }

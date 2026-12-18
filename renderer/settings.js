@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null }); sheet.projects = (await window.lab.studio.state()).projects ?? []; await reloadSheet(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null }); loadNotify(); sheet.projects = (await window.lab.studio.state()).projects ?? []; await reloadSheet(); }
 async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
 function closeSheet() { sheet.mode = null; renderSheet(); }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
@@ -43,6 +43,20 @@ function checksHtml() {
 }
 
 // The Jira queries each project picks tickets up with, and its saved filters; edited in the project's workflow step.
+// Notifications: which events Test Lab tells you about, a test notification and what macOS did with it
+function notificationsHtml() {
+  const n = sheet.notify;
+  if (!n) return '<section class="sgroup" id="notify-settings"><h3>Notifications</h3><p class="dim">reading…</p></section>';
+  const t = n.test;
+  const off = t && t.state !== 'shown';
+  return `<section class="sgroup" id="notify-settings"><h3>Notifications</h3>
+    <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
+    ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
+    <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">open System Settings → Notifications → Test Lab</button>` : ''}</div>
+    <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : 'Not tested yet. If notifications never appear, macOS has them off for Test Lab.'}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : ''}</p></section>`;
+}
+async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
+
 function queriesHtml() {
   const ps = sheet.projects ?? [];
   return `<section class="sgroup"><h3>Jira queries</h3>
@@ -119,7 +133,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<b>SETTINGS</b>';
-    body = queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
+    body = queriesHtml() + notificationsHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
     foot = !sheet.data.legacy ? '<span class="grow"></span><span class="dim">Everything else is set up per project under ◆ projects.</span>' : `${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn" data-sheet="onboarding">run onboarding</button><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button>`;
   } else {
     const last = sheet.step === ONBOARD_STEPS.length - 1;
@@ -163,6 +177,8 @@ document.addEventListener('click', async (e) => {
   const act = b.dataset.sheet;
   if (act === 'close') closeSheet();
   else if (act === 'onboarding') openOnboarding();
+  else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
+  else if (act === 'notify-system') await window.lab.notifyOpenSystem();
   else if (act === 'save') { await saveSheet(); renderSheet(); }
   else if (act === 'back') { sheet.step -= 1; sheet.note = null; renderSheet(); }
   else if (act === 'next') {
@@ -208,4 +224,18 @@ document.addEventListener('input', (ev) => {
   const k = ev.target.dataset?.q; if (!k || !sheet.qedit) return;
   const [pid, a, b] = k.split(':'); const e = sheet.qedit[pid]; if (!e) return;
   if (a === 'jql') e.jql = ev.target.value; else e.filters[Number(a.slice(1))][b] = ev.target.value;
+});
+
+document.addEventListener('change', async (e) => {
+  const k = e.target.closest?.('[data-notify-kind]');
+  if (!k) return;
+  await window.lab.notifySet(k.dataset.notifyKind, k.checked);
+  await loadNotify();
+});
+// a notification was clicked: open what it is about
+window.lab.onNotificationOpen(async (t) => {
+  if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') { if (sheet.mode) closeSheet(); if (typeof chat !== 'undefined' && chat.open) closeChat(); openProjectTicket(t.pid, t.key); }
+  else if (t?.screen === 'settings') openSettings();
+  else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
+  else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { if (typeof studio !== 'undefined' && studio.open) closeStudio(); if (sheet.mode) closeSheet(); await refreshHealth(); openChat(); }
 });

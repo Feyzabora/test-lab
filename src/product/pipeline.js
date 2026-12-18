@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql } = require('./projects');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
@@ -237,8 +238,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (t?.state === 'awaiting-approval') {
       const nothing = !t.draft.text && !t.draft.defects.length && !t.draft.move && !t.draft.pr;
       if (project?.workflow.posting === 'auto' && !t.draft.warnings.length && !nothing) post(pid, key, t.draft.sha, { auto: true }).catch(() => {});
-      else notify({ title: `${key}: ${t.draft.verdict}, ${t.draft.warnings.length ? 'the draft needs a look' : 'ready for your approval'}`, body: t.draft.warnings[0] ?? t.draft.summary });
-    } else notify({ title: `${key}: the run did not finish`, body: t?.error ?? '' });
+      else notify({ kind: 'approval', id: `${pid}:${key}:${t.draft.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${t.draft.verdict}, ${t.draft.warnings.length ? 'the draft needs a look' : 'ready for your approval'}`, body: t.draft.warnings[0] ?? t.draft.summary });
+    } else if (t?.state === 'failed') notify({ kind: 'unfinished', id: `${pid}:${key}:${runId}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not finish`, body: t?.error ?? '' });
     setTimeout(() => tick(), 500);
   }
 
@@ -287,7 +288,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const ev = maskDeep(mask, raw);
       log.write(`${JSON.stringify(ev)}\n`);
       if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });
-      if (ev.kind === 'question' || ev.kind === 'permission') { slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
+      if (ev.kind === 'question' || ev.kind === 'permission') { slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ kind: 'needs-you', id: `${runId}:${ev.id}`, target: { screen: 'ticket', pid, key }, delayMs: NEED_DELAY_MS, still: () => slot.requests.has(ev.id), title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
       if (ev.kind === 'request-closed') { slot.requests.delete(ev.id); if (!slot.requests.size) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
       onChange(pid, { runId, event: ev });
     };
@@ -358,7 +359,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     let claimed = false;
     update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft && fits(x.draft)) { x.state = 'posting'; claimed = true; } });
     if (!claimed) return { ok: false, error: 'This draft is already being posted' };
-    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); return { ok: false, error }; };
+    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); postFailed(pid, key, error); return { ok: false, error }; };
     const jira = jiraFor(project); const pr = project.practices;
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
@@ -380,9 +381,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const left = d.text != null || d.defects.length || d.attachments?.length || d.move || d.pr;
       if (left) { x.state = 'awaiting-approval'; x.error = note ? `Not filed: ${note}` : null; } else closeDraft(x, { state: 'posted', sha: d.sha, status: now_.status, note });
     });
+    if (note) postFailed(pid, key, `Not filed: ${note}`);
     return { ok: done.length > 0, filed: done.map((f) => ({ i: f.i, key: f.filed.key, url: f.filed.url })), note, ...(done.length ? {} : { error: note ?? 'Nothing was filed' }) };
   }
 
+  // a post that reached Jira or GitHub and failed, all or in part: the draft waits again
+  let postFails = 0;
+  const postFailed = (pid, key, error) => notify({ kind: 'post-failed', id: `${pid}:${key}:${Date.now()}:${(postFails += 1)}`, target: { screen: 'ticket', pid, key }, title: `${key}: posting failed`, body: String(error ?? '') });
   async function post(pid, key, approvedSha, { auto = false } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
@@ -396,7 +401,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     let claimed = false;
     update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; claimed = true; } });
     if (!claimed) return { ok: false, error: 'This draft is already being posted' };
-    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); return { ok: false, error }; };
+    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); postFailed(pid, key, error); return { ok: false, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
@@ -405,7 +410,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const writes = []; let url = null;
     if (d.text) {
       try { const c = await jira.comment(key, d.text); url = c.url; writes.push({ kind: 'comment', ok: true, url: c.url }); }
-      catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
+      catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); postFailed(pid, key, `Not posted: ${err.message}`); return { ok: false, error: err.message }; }
     }
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) if (!(await fileOne(jira, project, key, x, writes))) unfiled.push(x.summary);
@@ -443,6 +448,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
       closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, auto, status: now_.status, note });
     });
+    if (note) postFailed(pid, key, note);
     return { ok: true, url, movedTo: moved, note, writes };
   }
 
@@ -533,7 +539,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     });
     if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: load(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
     if (!out?.ok) return out ?? { ok: false, error: 'Not proposed' };
-    notify({ title: `${key}: a bug waits for your approval`, body: summary });
+    notify({ kind: 'approval', id: `${pid}:${key}:bug:${summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: summary });
     return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused: refused.map((x) => `${x.name} (${x.why})`), waiting: load(pid).tickets[key].draft.defects.length };
   }
 

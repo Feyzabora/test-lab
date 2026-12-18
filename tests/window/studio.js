@@ -465,6 +465,17 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=toggle]'); await wait(300);
       await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }))`); log('14 app shortcut while projects is open is ignored:', await js(`state.view === 'list' && studio.open`));
       await click('[data-s=edit]'); await until(`!!studio.builder?.disc`, 8000); log('15 edit setup reopens at:', await stepName(), '| trigger kept:', await js(`studio.builder.wf.trigger.join()`));
+      // 16 notifications (recorded by the stand-in, never shown): a draft ready for approval notified once per draft, and
+      // clicking it opens that ticket in Projects
+      { const ns = global.testLabNotifications ?? []; const ready = ns.filter((n) => /ready for your approval|the draft needs a look/.test(n.title));
+        const seen = ns.map((n) => `${n.title}|${n.body}`); const twice = seen.filter((x, i) => seen.indexOf(x) !== i);
+        log('16 notifications:', ns.length, '|', ns.map((n) => n.title).slice(0, 6).join(' / '), '| repeated:', twice.length);
+        if (!ready.length) throw new Error('a draft ready for approval did not notify');
+        if (twice.length) throw new Error(`a notification repeated: ${twice[0]}`);
+        const key = ready[0].title.split(':')[0];
+        await js('closeStudio()'); await wait(200); ready[0].emit('click');
+        await until(`studio.open && studio.sel === ${JSON.stringify(key)}`, 6000);
+        log('16b clicked it → Projects opened at', await js('studio.sel')); }
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });

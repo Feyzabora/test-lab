@@ -92,6 +92,26 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
 let lastHealth = null;
 let needSince = 0; let needTold = false; // a wait is announced once it has lasted a minute
+let notifier = null; // src/notify.js: one notification per event, per-kind switches in Settings
+let coordWasUp = null; // the coordinator was running at the last check (to tell when it stops)
+// In window checks notifications are recorded, never shown: a stand-in that says "shown" (or "failed" when
+// TEST_LAB_NOTIFY_FAIL is set), kept in global.testLabNotifications for the harness to read and click.
+function harnessNotification() {
+  const { EventEmitter } = require('node:events');
+  global.testLabNotifications = [];
+  return class extends EventEmitter {
+    static isSupported() { return true; }
+    constructor(o) { super(); this.title = o.title; this.body = o.body; }
+    show() { global.testLabNotifications.push(this); setTimeout(() => (process.env.TEST_LAB_NOTIFY_FAIL ? this.emit('failed', {}, process.env.TEST_LAB_NOTIFY_FAIL) : this.emit('show')), 50); }
+  };
+}
+// Clicking a notification opens what it is about
+function openTarget(target) {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  if (!HARNESS) { win.show(); win.focus(); }
+  win.webContents.send('notification-open', target ?? {});
+}
 let running = null; // job ids Claude Code lists as live; null until first asked
 function loopStatus() {
   const co = coordination(model);
@@ -144,11 +164,13 @@ async function watchHealth() {
   if (h.status !== 'needs-you') { needSince = 0; needTold = false; } else if (!needSince) needSince = Date.now();
   const tellNeed = h.status === 'needs-you' && !needTold && Date.now() - needSince >= 55_000;
   if (tellNeed) needTold = true;
-  if (!HARNESS && !h.product && (tellNeed || (was && was !== 'down' && h.status === 'down')) && Notification.isSupported()) {
-    const n = new Notification({ title: h.status === 'down' ? 'The QA loop stopped' : 'The QA loop is waiting for you', body: (h.questions?.[0]?.question ?? h.reason ?? '').slice(0, 220) });
-    n.on('click', () => { if (win) { win.show(); win.focus(); win.webContents.send('open-loop'); } });
-    n.show();
-  }
+  // a project's events (questions, drafts, failed runs and posts) are told by its pipeline; here the loop and the coordinator
+  if (tellNeed && !h.product) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The QA loop is waiting for you', body: h.questions?.[0]?.question ?? h.reason ?? '' });
+  let co = null; try { co = coordination(model).coordinator; } catch { /* no model yet */ }
+  const up = !!co && !!running?.has(co.job);
+  if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The QA coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; the console says how it goes.' : 'Keep running is off: start it from the console.' });
+  coordWasUp = up;
+  if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The QA coordinator needs your OK' : 'The QA coordinator could not start', body: startProblem.why });
 }
 
 // The persistent coordinator. By default Test Lab keeps one running: when none runs it continues the remembered one
@@ -497,7 +519,8 @@ app.whenReady().then(() => {
     const co = coordination(model);
     return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
   };
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -657,6 +680,15 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: coordWorkspace() } }); return { ok: true }; });
+  // Settings → Notifications
+  ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), mac: process.platform === 'darwin' }));
+  ipcMain.handle('notify-set', (_e, kind, on) => notifier.setKind(String(kind), !!on));
+  ipcMain.handle('notify-test', () => notifier.test());
+  ipcMain.handle('notify-open-system', () => {
+    const url = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
+    if (HARNESS) { global.testLabOpened = [...(global.testLabOpened ?? []), url]; return { ok: true }; }
+    return shell.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
+  });
   ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
   ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
