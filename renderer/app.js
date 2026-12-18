@@ -673,7 +673,7 @@ async function askAnswer(el) {
 function verdictHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
   const t = c.t; const d = t?.draft;
-  const glyph = (v) => v === 'pass' ? '<span class="g pass">✓ Passed</span>' : v === 'fail' ? '<span class="g fail">✗ Failed</span>' : '<span class="g warn">⊘ Blocked</span>';
+  const glyph = (v) => v === 'pass' ? '<span class="g v-badge pass">✓ Passed</span>' : v === 'fail' ? '<span class="g v-badge fail">✗ Failed</span>' : '<span class="g v-badge warn">⊘ Blocked</span>';
   const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
   if (d) {
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = (d.bugs?.length ? d.bugs : d.defects ?? []).length; return n ? `${n} bug ${n === 1 ? 'ticket' : 'tickets'}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
