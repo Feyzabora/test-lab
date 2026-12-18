@@ -712,6 +712,10 @@ module.exports = (win, app, getProduct = () => null) => {
         await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Stop"]');
         await until(`!!document.querySelector('#overlay [data-dlg=stop]')`); await click('#overlay [data-dlg=stop]');
         await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`); await wait(200);
+        { const voc = JSON.parse(await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent.trim()), row: document.querySelector('#studio .s-list [data-key="${a}"]')?.closest('.s-list > *')?.innerText ?? '', head: document.querySelector('#studio .s-thead .dim')?.innerText ?? '' })`));
+          const groupOf = await js(`(() => { let g = null; for (const el of document.querySelectorAll('#studio .s-list > *')) { if (el.classList.contains('s-group')) g = el.textContent.trim(); if (el.querySelector?.('[data-key="${a}"]') || el.dataset?.key === '${a}') return g; } return g; })()`);
+          log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
+          if (!/^DIDN'T FINISH/i.test(groupOf ?? '') || voc.group.some((g) => /^STOPPED/i.test(g)) || /\bstopped\b/i.test(voc.head.split('·')[0])) throw new Error(`a stopped ticket is not under "Didn't finish" everywhere: ${JSON.stringify({ groupOf, ...voc })}`); }
         { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
         // 8 the recovery card: ▶ Continue where it stopped (primary) and ↻ Start over, on the card only (the Will-test row
         // has none); it names the step it reached; Start over asks first and "Keep it" starts nothing
