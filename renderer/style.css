@@ -147,7 +147,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .d-key { font-size: 16px; font-weight: 700; }
 .d-title { margin: 4px 0 8px; font-size: 13.5px; color: var(--text); }
 .d-sub { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.x { margin-left: auto; color: var(--dim); padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.x { margin-left: auto; color: var(--dim); padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; min-height: 28px; display: inline-flex; align-items: center; } /* a 28px target like every button */
 .x:hover, .btn:hover { color: var(--text); border-color: var(--dim); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); white-space: nowrap; vertical-align: middle; }
 .tabs { display: flex; gap: 2px; }
