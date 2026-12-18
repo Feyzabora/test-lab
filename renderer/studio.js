@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {}, defectEdits: {} };
+const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {}, defectEdits: {}, defectPicks: new Set() };
 const S = () => window.lab.studio;
 const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
@@ -471,10 +471,11 @@ function defectHtml(t, x, i) {
   const e = studio.defectEdits[`${t.key}:${i}`];
   const where = `${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
-  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
+  const busy = studio.busy === 'approve';
+  return `<div class="s-item s-defect" data-defect="${i}"><input type="checkbox" data-pick="${i}" ${studio.defectPicks.has(`${t.key}:${x.sha}`) ? 'checked' : ''} title="Tick to file it with &quot;file selected&quot;" aria-label="Select this bug"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
-    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><button class="btn" data-s="drop-defect" data-i="${i}">don't file</button></div>`;
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><button class="btn" data-s="file-defect" data-i="${i}" ${busy ? 'disabled' : ''} title="File only this bug in Jira now, as you see it; the rest keep waiting">file this bug</button><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed below with restore until the draft is sent or closed.">don't file</button></span></div>`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
 function draftHtml(t, d) {
@@ -486,7 +487,9 @@ function draftHtml(t, d) {
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     <div class="dim">${nothing ? 'This stage sends nothing; approving only marks it done.' : `On approval Test Lab sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>` : ''}
-    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
+    ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
+    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><button class="btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs to file">restore</button></div>`).join('')}` : ''}
+    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}${(() => { const n = d.defects.filter((x) => studio.defectPicks.has(`${t.key}:${x.sha}`)).length; return n ? ` <button class="btn" data-s="file-picked" ${studio.busy === 'approve' ? 'disabled' : ''}>file selected (${n})</button>` : ''; })()}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length ? `<div class="dim">Defects found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
@@ -553,6 +556,11 @@ function renderStudio() {
 }
 
 /* ---------- events ---------- */
+document.addEventListener('change', (e) => {
+  const pi = e.target?.dataset?.pick; if (pi == null || !e.target.closest('#studio')) return;
+  const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(pi)]; if (!x) return;
+  const k = `${t.key}:${x.sha}`; if (e.target.checked) studio.defectPicks.add(k); else studio.defectPicks.delete(k); renderStudio();
+});
 document.addEventListener('input', (e) => {
   if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
@@ -574,6 +582,12 @@ document.addEventListener('change', async (e) => {
   else if (e.target.dataset.rerender) renderStudio();
 });
 
+// the edits typed into a draft's defects stay with them when others leave the list: those after move up
+function shiftEdits(key, gone) {
+  const kept = {};
+  for (const [k, v] of Object.entries(studio.defectEdits)) { const [kk, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (kk !== key) kept[k] = v; else if (!gone.includes(i)) kept[`${kk}:${i - gone.filter((g) => g < i).length}`] = v; }
+  studio.defectEdits = kept;
+}
 async function act(name, fn) { studio.busy = name; studio.note = null; renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) studio.note = r.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return r; }
 
 document.addEventListener('click', async (e) => {
@@ -674,12 +688,24 @@ document.addEventListener('click', async (e) => {
     });
   }
   if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
-  if (a === 'drop-defect') {
-    // the edits typed into the other defects stay with them: those after the dropped one move up a place
-    const gone = Number(btn.dataset.i); const kept = {};
-    for (const [k, v] of Object.entries(studio.defectEdits)) { const [key, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (key !== t.key) kept[k] = v; else if (i !== gone) kept[`${key}:${i > gone ? i - 1 : i}`] = v; }
-    studio.defectEdits = kept;
-    return act('drop', () => S().dropDefect(pid, t.key, gone));
+  if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
+  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
+  // one bug, or the ticked ones: filed now with what the owner typed into them, each by its own fingerprint
+  if (a === 'file-defect' || a === 'file-picked') {
+    const idx = a === 'file-defect' ? [Number(btn.dataset.i)] : (t.draft.defects ?? []).map((x, i) => (studio.defectPicks.has(`${t.key}:${x.sha}`) ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length || studio.busy === 'approve') return;
+    return act('approve', async () => {
+      const picks = [];
+      for (const i of idx) {
+        const x = t.draft.defects[i]; const e = studio.defectEdits[`${t.key}:${i}`]; let one = x.sha;
+        if (e && (e.summary.trim() !== x.summary || e.body.trim() !== x.body)) { const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; one = r.defectSha; }
+        picks.push({ i, sha: one });
+      }
+      const r = await S().fileDefects(pid, t.key, picks);
+      shiftEdits(t.key, (r?.filed ?? []).map((f) => f.i));
+      for (const k of [...studio.defectPicks]) if (k.startsWith(`${t.key}:`)) studio.defectPicks.delete(k);
+      return r;
+    });
   }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
