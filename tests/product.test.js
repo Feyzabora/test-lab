@@ -486,6 +486,36 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(seen.map((o) => o.maxBudgetUsd ?? null), [100, null, 30], 'API key: no limit stops at $100; Claude plan: none; a set limit is kept');
     console.log('17 ticket assistant: an agent session forked from the latest run; reads only its project\'s folders, cannot message other sessions, capped at $10; follow-ups stay in it');
   }
+  // 16b plain activity: engine events become a short list of plain steps (no expert names, no commands), each with
+  // its raw lines kept for "show details"; an unknown event still shows, as a plain line
+  {
+    const { plainSteps } = require(`${APP}/renderer/activity.js`);
+    const ev = (o) => ({ at: '2026-12-18T10:00:00Z', ...o });
+    const events = [
+      ev({ kind: 'you', system: true, text: 'Test SHOP-1 …' }), ev({ kind: 'status', text: 'Session started · demo engine' }),
+      ev({ kind: 'tool', tool: 'mcp__achilles__delegate_qa', text: 'Verify SHOP-1' }), ev({ kind: 'task', state: 'started', agent: 'orchestrator', text: 'achilles SHOP-1' }),
+      ev({ kind: 'task', state: 'started', agent: 'inspector', text: 'Reading the change and the running app' }), ev({ kind: 'tool', tool: 'Bash', text: 'git diff main' }),
+      ev({ kind: 'task', state: 'progress', agent: 'author', text: 'Planning the scenarios for checkout' }),
+      ev({ kind: 'tool', tool: 'Bash', text: 'npm run build:android && adb install app.apk' }),
+      ev({ kind: 'task', state: 'progress', agent: 'author', text: 'Running scenario 2/5 on staging' }), ev({ kind: 'task', state: 'progress', agent: 'author', text: 'Running scenario 3/5' }),
+      ev({ kind: 'task', state: 'started', agent: 'reproducer', text: 'Confirm D1' }), ev({ kind: 'mystery', text: 'something new' }),
+      ev({ kind: 'you', text: 'please also check the coupon' }),
+      ev({ kind: 'turn', ok: true, text: 'VERDICT: fail' }),
+    ];
+    const steps = plainSteps(events, { state: 'awaiting-approval', bugs: 2 });
+    const labels = steps.map((x) => x.label);
+    assert.deepEqual(labels, ['Started the run', 'Reading the change', 'Planning the tests', 'Getting the build ready', 'Running the tests, 3 of 5', 'Checking suspected bugs', 'Working on the ticket', 'You: please also check the coupon', 'Finished: 2 bugs found'], labels.join(' | '));
+    const shown = labels.join(' ');
+    for (const word of ['orchestrator', 'inspector', 'author', 'reproducer', 'delegate', 'Bash', 'npm', 'adb', 'git diff']) assert(!shown.includes(word), `the plain list names ${word}`);
+    assert.equal(steps.reduce((n, x) => n + x.raw.length, 0), events.length, 'every event is kept under a step, for show details');
+    assert(steps.slice(0, -1).every((x) => x.state === 'done') && steps.at(-1).state === 'done');
+    assert.equal(plainSteps(events.slice(0, 9), { state: 'running' }).at(-1).state, 'now', 'the step in progress is marked now');
+    assert.equal(plainSteps(events.slice(0, 9), { state: 'failed' }).at(-1).label, "Didn't finish");
+    assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 0 }).at(-1).label, 'Finished: no bugs found');
+    assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 1 }).at(-1).label, 'Finished: 1 bug found');
+    assert.deepEqual(plainSteps([], { state: 'queued' }), []);
+    console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
+  }
   // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing
   // reaches Jira until the owner approves. The team here reports defects in the comment (as SHOP does), the ticket
   // was already posted, and posting is automatic: a proposal still waits.

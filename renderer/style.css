@@ -626,3 +626,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .etile { display: flex; flex-direction: column; gap: 4px; }
 .etile.on .tile { border-color: var(--accent); }
 .erow { display: flex; gap: 8px; align-items: center; } .erow > .frow { flex: 1; min-width: 0; }
+.s-steps { list-style: none; margin: 4px 0; padding: 0; }
+.s-steps .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.s-steps .step.now { color: var(--text); font-weight: 500; }
