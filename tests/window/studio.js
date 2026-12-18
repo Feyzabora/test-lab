@@ -597,6 +597,19 @@ module.exports = (win, app, getProduct = () => null) => {
         const where = JSON.parse(await js(`JSON.stringify({ studio: studio.open, board: !!state.ticket, detail: !document.querySelector('#detail').hidden, open: !!document.querySelector('#studio [data-s=open-evidence]'), names: Object.fromEntries([...document.querySelectorAll('#studio [role=tab]')].map((b) => [b.dataset.pane, b.getAttribute('aria-label')])) })`));
         log('6 panels in place:', JSON.stringify(panels), '| still on Projects:', where.studio, '| board ticket opened:', where.board || where.detail, '| tab names:', where.names.scenarios, '/', where.names.evidence);
         if (!where.studio || where.board || where.detail || where.open || !/TEST SCENARIOS · \d+/.test(panels.scenarios) || where.names.scenarios !== (Number(panels.scenarios.match(/TEST SCENARIOS · (\d+)/)?.[1]) ? `Scenarios, ${panels.scenarios.match(/TEST SCENARIOS · (\d+)/)[1]}` : 'Scenarios') || where.names.evidence !== `Evidence, ${panels.evidence.match(/SCREENSHOTS AND VIDEOS · (\d+)/)?.[1]}` || Object.values(panels).some((x) => !x)) throw new Error(`the ticket's tabs do not show their content in place: ${JSON.stringify({ panels, where })}`);
+        // a run's confirmed bug in the Bugs tab: its details open in place, and stay open through a redraw
+        {
+          const dc = path.join(T, 'prod1', 'repo', '.achilles', 'defect-confirmations', 'SHOP-101'); fs.mkdirSync(dc, { recursive: true });
+          fs.writeFileSync(path.join(dc, 'SHOP-101-D9.json'), JSON.stringify({ ticket: 'SHOP-101', 'defect-id': 'SHOP-101-D9', verdict: 'bug', severity: { level: 'medium' }, summary: 'Fee lost after coupon', steps: ['Open checkout', 'Apply COUPON10'], actual: 'The delivery fee disappears.', recordedBy: { run: 'qa-fixture1' }, recordedAt: '2026-12-16T11:00:00Z' }));
+          await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 600)); studio.det = null; studio.pane = 'bugs'; renderStudio(); })()`);
+          await until(`!!document.querySelector('#studio #s-panel details.bug summary')`, 8000);
+          await js(`document.querySelector('#studio #s-panel details.bug summary').click()`); await wait(300);
+          const open1 = await js(`document.querySelector('#studio #s-panel details.bug .inner')?.innerText.replace(/\\s+/g, ' ') ?? ''`);
+          await js(`renderStudio()`); await wait(150);
+          const open2 = await js(`(() => { const d = document.querySelector('#studio #s-panel details.bug'); return d?.open ? d.querySelector('.inner').innerText.replace(/\\s+/g, ' ') : null; })()`);
+          log('6 a run\'s bug opens in place:', open1.slice(0, 90), '| after a redraw:', !!open2);
+          if (!/STEPS/.test(open1) || !/Apply COUPON10/.test(open1) || !open2 || !/Apply COUPON10/.test(open2)) throw new Error(`a run's bug does not open in place or closes on a redraw: ${JSON.stringify({ open1, open2 })}`);
+        }
         // the preview opens in place, over the panel (not the full-window viewer); the 8x rules hold there
         await click('#studio #s-tab-evidence'); await until(`!!document.querySelector('#studio #s-panel [data-list]')`);
         await js(`(() => { document.querySelector('#studio #s-panel [data-kind=image]')?.click(); })()`); await wait(300);

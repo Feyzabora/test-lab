@@ -169,6 +169,8 @@ module.exports = (win, app) => {
           log('t0 Projects open, console never opened:', seen.projects, !seen.chat, '| status line:', seen.status, '| Projects:', seen.home.slice(0, 140));
           check(seen.projects && !seen.chat && /^Coordinator needs your OK — let it use the folder…$/.test(seen.status) && seen.home.includes(dataDir) && /let it use the folder/.test(seen.home), 'the coordinator\'s ask is not visible on Projects with the console closed');
           await shot('coordinator-trust-ask-on-projects');
+          const fits = await js(`(() => { const b = document.querySelector('#status [data-act=coord-ok]').getBoundingClientRect(); const s = document.querySelector('#status').getBoundingClientRect(); return b.right <= s.right + 0.5 && b.left >= s.left - 0.5; })()`);
+          log('t0 the ask fits in the status line:', fits); check(fits, 'the coordinator ask is cut off in the status line');
           await js("document.querySelector('#status [data-act=coord-ok]').click()");
           await until(() => js('chat.open && con.attached && con.trusting'), 8000, 'the trust prompt from the status line');
           log('t0 the status line opens the trust prompt in the console:', true);

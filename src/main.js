@@ -314,7 +314,7 @@ function relayPublic(q) {
 // One stored request: from the ticket agent's request_coordinator tool, or a to-coordinator block of the tool-less assistant.
 function relayStore(key, text, userText) {
   const id = `rq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const q = { id, key, text: String(text).slice(0, 2000), userText: String(userText ?? '').slice(0, 4000), state: 'pending', at: new Date().toISOString() };
+  const q = { id, key, text: String(text).slice(0, 2000), userText: String(userText ?? '').slice(0, 8000), state: 'pending', at: new Date().toISOString() };
   relays.set(id, q); if (relays.size > 200) relays.delete(relays.keys().next().value);
   return relayPublic(q);
 }

@@ -181,7 +181,7 @@ function relayMessage({ id, key, request, userText, runs = [], project = null, f
     `Test Lab relays a request from the owner (request ${id}, confirmed by the owner with a click in Test Lab; ${file} holds it).`,
     key ? `Ticket: ${key}${project ? ` (project ${project})` : ''}${runs.length ? `; runs: ${runs.join(', ')}` : ''}.` : null,
     "The owner's own words to the ticket assistant, verbatim:",
-    '<owner-message>', clipTo(userText, 1400), '</owner-message>',
+    '<owner-message>', String(userText ?? ''), '</owner-message>',
     'What the ticket assistant asks you to do for them:',
     '<request>', clipTo(request, 1400), '</request>',
     `Act on it under your usual rules (nothing reaches Jira or GitHub without the owner's approval), write its status to ${file.replace(/\.json$/, '.status.json')}, and tell the owner in the console what you did.`,

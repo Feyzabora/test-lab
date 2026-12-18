@@ -280,7 +280,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const sent2 = jira.writes.slice(w0 + 1).map((w) => w.kind).sort(); assert.deepEqual(sent2, ['attachment', 'move'], `only the failed writes went again: ${sent2}`);
     assert.equal(jira.issues['SHOP-104'].fields.status.name, 'Tested', 'the move went through on retry');
     assert.deepEqual(tR().posted.writes.filter((w) => !w.ok).map((w) => w.kind), ['pr-comment'], 'what cannot go yet (no GitHub token) stays failed, with its reason'); assert.equal(jira.writes.filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length - jira.writes.slice(0, w0).filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length, 1, 'one comment');
-    const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert.equal(again.left, 1, JSON.stringify(again));
+    const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert(!again.ok && /nothing to retry/i.test(again.error), JSON.stringify(again));
+    // a proposed bug's evidence refused by Jira: the retry finds the file from the failed write itself (the assistant's
+    // draft is gone once posted) and uploads it to the new issue; a refused link or a write without a token is not offered
+    {
+      const { bugTool } = require(`${APP}/src/product/ticket-agent.js`);
+      const ev = path.join(projects.get(pid).repo, '.achilles', 'runs', 'qa-13h', 'evidence'); fs.mkdirSync(ev, { recursive: true }); fs.writeFileSync(path.join(ev, 'fee.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+      const r0 = await bugTool({ pipeline: pR, pid, key: 'SHOP-104' }).handler({ summary: 'Retry: fee lost', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: [path.join(ev, 'fee.png')] });
+      assert(!r0.isError, r0.text); assert.equal(tR().state, 'awaiting-approval');
+      jira.fails.attach = 1; const p2 = await pR.post(pid, 'SHOP-104', tR().draft.sha); assert(p2.ok, JSON.stringify(p2));
+      const bad = tR().posted.writes.filter((w) => !w.ok);
+      const att = bad.find((w) => w.kind === 'attachment' && w.name === 'fee.png'); assert(att && att.retry === true && att.path, JSON.stringify(bad));
+      assert(bad.filter((w) => w.kind === 'pr-comment').every((w) => w.retry === false), 'a write without a GitHub token is not offered for retry');
+      const wC = jira.writes.length; const r3 = await pR.retryPost(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
+      const up = jira.writes.slice(wC); assert.deepEqual(up.map((w) => `${w.kind} ${w.name} ${w.key}`), [`attachment fee.png ${att.key}`], JSON.stringify(up));
+    }
     pR.close();
     console.log('13h a refused attachment and move are recorded per write; retry sends only those, once; nothing left to retry after');
   }
@@ -914,7 +928,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
     { const words = '  Re-run it on a Pixel 8 \n\t& then <b>tell me</b> — ✓ «quoted» "x" \\ $1 ```  ';
       const m = coord.relayMessage({ id: 'rq-2', key: 'SHOP-101', request: 'Re-run', userText: words, file: '/d/requests/rq-2.json' });
-      assert.equal(m.split('<owner-message>\n')[1].split('\n</owner-message>')[0], words, 'the owner\'s words reach the coordinator byte for byte'); }
+      assert.equal(m.split('<owner-message>\n')[1].split('\n</owner-message>')[0], words, 'the owner\'s words reach the coordinator byte for byte');
+      const long = `   ${'a long request line, '.repeat(250)}end`; assert(long.length > 4000);
+      const m2 = coord.relayMessage({ id: 'rq-3', key: 'SHOP-101', request: 'Re-run', userText: long, file: '/d/requests/rq-3.json' });
+      assert.equal(m2.split('<owner-message>\n')[1].split('\n</owner-message>')[0], long, 'a long message is sent whole, as the card and the confirm show it'); }
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
     console.log('20g a start needs Claude Code to trust its folders: read from Claude Code\'s own record (never written), with the plain reason and next step');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
