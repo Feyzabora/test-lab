@@ -160,7 +160,22 @@ module.exports = (win, app) => {
       if (caret !== JSON.stringify({ end: 'are you screen recording?', mid: 'are they screen recording?', paint: 'are, they screen recording?', focused: true })) throw new Error(`re-renders move the cursor in the assistant box: ${caret}`);
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
-      log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
+      log('  then a question:', await js(`document.querySelector('#studio .s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
+      // 8n several questions at once: a pick survives the redraw a run event causes, and the run gets nothing until all are answered
+      const multi = await js(`(async () => {
+        const fake = { id: 'fake-2q', kind: 'question', questions: [{ question: 'Q one?', options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] }, { question: 'Q two?', options: [{ label: 'c', description: '' }] }] };
+        studio.status.active.requests.push(fake); renderStudio();
+        document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="a"]').click();
+        await new Promise((r) => setTimeout(r, 200));
+        await loadStatus(); studio.status.active.requests.push(fake); renderStudio();
+        const btn = document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="a"]');
+        const box = btn.closest('.s-req');
+        const r = { kept: btn.classList.contains('primary'), progress: /1 of 2 answered/.test(box.innerText), open: !!document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="c"]') };
+        delete studio.picks['fake-2q']; await loadStatus(); renderStudio();
+        return JSON.stringify(r);
+      })()`);
+      log('8n a pick survives a redraw:', multi);
+      if (multi !== JSON.stringify({ kept: true, progress: true, open: true })) throw new Error(`a partly answered question set is lost on redraw: ${multi}`);
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);

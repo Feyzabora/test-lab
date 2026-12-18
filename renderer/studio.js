@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity' };
+const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {} };
 const S = () => window.lab.studio;
 const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
@@ -403,7 +403,15 @@ async function createProject() {
 /* ---------- project board ---------- */
 function requestHtml(q) {
   if (q.kind === 'permission') return `<div class="s-req"><b>May it do this?</b><div class="tx"><span class="faint">${esc(q.tool)}</span> ${esc(q.text)}</div><div class="frow2"><button class="btn primary" data-s="allow" data-id="${esc(q.id)}">allow</button><button class="btn" data-s="deny" data-id="${esc(q.id)}">don't allow</button></div></div>`;
-  return `<div class="s-req"><b>It is asking you</b>${q.questions.map((x, qi) => `<div class="q">${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" placeholder="or type your answer"><button class="btn" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`).join('')}</div>`;
+  // picks and typed drafts live outside the status object: a run event reloads the status and redraws this block,
+  // and a partly answered set of questions must survive that
+  const picks = studio.picks[q.id] ?? {};
+  const done = q.questions.filter((x) => picks[x.question] != null).length;
+  const progress = q.questions.length > 1 ? `<div class="faint" style="margin-top:6px">${done} of ${q.questions.length} answered${done ? '' : ''} · the run continues once every question has an answer</div>` : '';
+  return `<div class="s-req"><b>It is asking you</b>${q.questions.map((x, qi) => {
+    const got = picks[x.question];
+    return `<div class="q">${got != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn ${got === o.label ? 'primary' : ''}" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (got != null && !x.options.some((o) => o.label === got) ? got : ''))}" placeholder="or type your answer"><button class="btn ${got != null && !x.options.some((o) => o.label === got) ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
+  }).join('')}${progress}</div>`;
 }
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 function eventHtml(e) {
@@ -533,6 +541,7 @@ function renderStudio() {
 
 /* ---------- events ---------- */
 document.addEventListener('input', (e) => {
+  if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
   const path = e.target.dataset?.b;
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
 });
@@ -613,9 +622,12 @@ document.addEventListener('click', async (e) => {
     const req = studio.status.active?.requests.find((x) => x.id === btn.dataset.id); if (!req) return;
     const qi = Number(btn.dataset.q); const value = a === 'choose' ? btn.dataset.label : $(`#studio [data-answer="${btn.dataset.id}:${qi}"]`)?.value.trim();
     if (!value) return;
-    req.answers = { ...(req.answers ?? {}), [req.questions[qi].question]: value };
-    if (Object.keys(req.answers).length < req.questions.length) { btn.classList.add('primary'); return; }
-    return act('answer', () => S().answer(pid, req.id, req.answers));
+    const answers = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}), [req.questions[qi].question]: value };
+    if (a === 'choose') delete studio.drafts[`${req.id}:${qi}`];
+    if (Object.keys(answers).length < req.questions.length) return renderStudio();
+    const r = await act('answer', () => S().answer(pid, req.id, answers));
+    if (!r || r.ok !== false) { delete studio.picks[req.id]; for (const k of Object.keys(studio.drafts)) if (k.startsWith(`${req.id}:`)) delete studio.drafts[k]; }
+    return r;
   }
   if (a === 'approve') {
     const typed = $('#studio [data-draft]')?.value ?? t.draft.text;
@@ -654,5 +666,5 @@ S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
     if (log && !['question', 'permission', 'request-closed', 'turn'].includes(event.kind)) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80; const html = eventHtml(event); if (html) { if (studio.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; } return; }
   }
   clearTimeout(studioTimer);
-  studioTimer = setTimeout(async () => { if ($('#s-say') === document.activeElement && $('#s-say').value) return; await loadStatus(); renderStudio(); }, 150);
+  studioTimer = setTimeout(async () => { if ($('#s-say') === document.activeElement && $('#s-say').value) return; if (document.activeElement?.matches?.('#studio [data-answer]')) return; await loadStatus(); renderStudio(); }, 150);
 });
