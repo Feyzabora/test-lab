@@ -4,8 +4,9 @@
 
 const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', picks: {}, drafts: {}, defectEdits: {} };
 const S = () => window.lab.studio;
-// The setup: three steps for a new project (step 11). The longer builder stays for editing a project's setup, and for
-// a new one behind a flag (TEST_LAB_LEGACY_SETUP, development only, never in the packaged app): the studio window check builds its project through every step (workflow, application, practices) and needs it; people get the three steps, and the full steps stay for "run setup again" on an existing project.
+// The setup: three steps, for a new project and for "run setup again" (step 11). The longer builder stays only for
+// the studio window check, behind a flag (TEST_LAB_LEGACY_SETUP, development only, never in the packaged app): it builds
+// and edits its project through every step (workflow, application, practices).
 const LEGACY_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const QUICK_STEPS = ['jira', 'pick', 'review'];
 let BUILD_STEPS = LEGACY_STEPS;
@@ -30,9 +31,9 @@ const setPath = (obj, path, value) => { const parts = path.split('.'); let o = o
 const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
 function newBuilder(from = null) {
-  BUILD_STEPS = from || studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
+  BUILD_STEPS = studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
-    step: from ? 3 : 0, id: from?.id ?? null, name: from?.name ?? '', testEnv: from?.testEnv ?? '',
+    step: from ? (BUILD_STEPS === QUICK_STEPS ? 1 : 3) : 0, id: from?.id ?? null, name: from?.name ?? '', testEnv: from?.testEnv ?? '',
     claude: { key: '', error: null, busy: false },
     jira: { site: from?.jira.site ?? '', email: from?.jira.email ?? '', token: '', me: null, projects: null, error: null, busy: false },
     projectKey: from?.jira.projectKey ?? '', disc: null, discError: null,
@@ -250,6 +251,7 @@ function builderStep() {
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
       ${field('Test tickets in', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira queries</button></p>` : ''}
       ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
       ${R?.ok === false ? `<div class="g fail s-msg">${esc(R.error)}</div>` : R?.ok ? `<div class="dim s-msg">Read from the folder: ${esc([b.environments.length ? `${b.environments.length} environment${b.environments.length === 1 ? '' : 's'}` : '', b.accounts.length ? `${b.accounts.length} test account${b.accounts.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'nothing to set up')}. Accounts and passwords are set in Settings later.</div>` : ''}
       <details class="s-adv" ${b.wf.posting === 'auto' ? 'open' : ''}><summary class="dim">advanced</summary>
