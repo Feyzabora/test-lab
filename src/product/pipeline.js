@@ -437,7 +437,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (body.length > BODY_MAX) return { ok: false, error: `The bug's body would have ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was cut: shorten the longest fields and propose it again.` };
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
     const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => clip(x, 200)) };
-    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, attachments, at: now() };
+    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, attachments, at: now() };
     let out = null;
     update(pid, (st) => {
       const t = st.tickets[key];

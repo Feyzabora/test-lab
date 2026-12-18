@@ -455,6 +455,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(tk.state, 'awaiting-approval'); assert.equal(D.by, 'assistant'); assert.equal(D.text, null, 'no comment'); assert.equal(D.move, null); assert.equal(D.attachments.length, 0);
     const x = D.defects[0];
     assert.deepEqual([x.type, x.parent, x.link, x.labels.join(), x.by, x.origin], ['Bug', null, 'Relates', 'found-by-qa', 'assistant', 'pre-existing'], 'filed as the team files issues, linked to the ticket');
+    assert.equal(x.severity, 'medium', 'the level is kept for the chat card');
     assert(/Steps to reproduce/.test(x.body) && /Expected: TalkBack reads "Remove Visa/.test(x.body) && /Actual: TalkBack reads "button"/.test(x.body) && /1610004286/.test(x.body) && /also happens on main/i.test(x.body) && /SHOP-104/.test(x.body), x.body);
     assert(!/assistant|claude/i.test(x.body), 'the body posted to Jira names no tool');
     assert.deepEqual(x.attachments.map((a) => a.name), ['main-repro.png'], 'evidence from inside the project only');
