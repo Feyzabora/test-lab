@@ -224,6 +224,16 @@ function builderStep() {
 }
 // The QA coordinator needs Claude Code to trust Test Lab's data folder (the requests you send it, the status it writes back).
 // The owner answers Claude Code's own trust prompt in the console; Test Lab never answers it for them.
+// On Projects (home), above everything: what the coordinator needs from the owner, with the button that does it
+function coordAskHtml() {
+  const pr = typeof coordProblem === 'function' ? coordProblem() : null;
+  if (!pr || (studio.builder && BUILD_STEPS[studio.builder.step] === 'review' && pr.kind === 'trust')) return '';
+  return pr.kind === 'trust'
+    ? `<div class="s-note need" id="coord-ask" role="status"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it use Test Lab's data folder, <code>${esc(pr.folder ?? '')}</code>, where the requests you send it and its status files are kept. ${esc(pr.next ?? '')}<span class="frow2"><button class="btn primary" data-chat="trust-setup">let it use the folder…</button><button class="btn" data-chat="retry">try again</button></span></div>`
+    : `<div class="s-note need" id="coord-ask" role="status"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">open the console</button></span></div>`;
+}
+// health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
+function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && coordAskHtml() !== (studio.coordAsk ?? '')) renderStudio(); }
 function coordinatorSetup() {
   const h = typeof chat !== 'undefined' ? chat.health : null;
   if (!h?.dataDir || h.dataTrusted || h.keepRunning === false) return '';
@@ -668,7 +678,7 @@ function renderStudio() {
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   studio.lastView = view;
   holdScroll(el, () => {
-  el.innerHTML = `${studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
@@ -859,6 +869,8 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
+  // the console (and its terminal) keeps its own keyboard while it is open over Projects
+  if (e.target?.closest?.('#chat, #chat-console')) return;
   e.stopPropagation();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }

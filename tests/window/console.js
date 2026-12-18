@@ -16,6 +16,15 @@ module.exports = (win, app) => {
       await wait(1500);
       await js(`openChat()`); await until(`!!chat.co?.coordinator`);
       await js(`attachConsole()`); await until(`con.attached`); await wait(900);
+      // 9p Projects is home and stays open behind the console: the console is on top of it, and a key typed in the
+      // console reaches the session (Projects does not take the keyboard from it)
+      { await until(`studio.open`);
+        const top = await js(`(() => { const r = document.querySelector('#chat-console').getBoundingClientRect(); const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!el?.closest('#chat-console'); })()`);
+        await js(`con.term.focus()`); await wait(150);
+        for (const k of ['z', 'q']) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: k }); win.webContents.sendInputEvent({ type: 'char', keyCode: k }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: k }); }
+        let got = ''; for (let i = 0; i < 30 && !/zq/.test(got); i++) { await wait(100); try { got = fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch { /* not yet */ } }
+        log('9p console over Projects on top:', top, '| keys reached the session:', JSON.stringify(got));
+        if (!top || !/zq/.test(got)) throw new Error(`the console opened from Projects is not on top, or its keys do not reach the session: top=${top} keys=${JSON.stringify(got)}`); }
       const first = sizes(); log('9a attached, the session drew at:', first.at(-1), '| console', await js(`con.term.cols + 'x' + con.term.rows`));
       if (!first.length) throw new Error('the stand-in session never drew');
       // 9b hidden and shown again: the session repaints, though the size is the same

@@ -23,15 +23,29 @@ document.addEventListener('click', (e) => { const pop = document.getElementById(
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
 // there asks now). "needs you" leads to the first ticket that needs you.
+// The coordinator's problem (Claude Code wants an OK for Test Lab's data folder, or it could not start): never only
+// inside the closed console. Health is read at startup whether or not the console was ever opened.
+function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.status === 'down' && h.problem && !h.product ? h.problem : null; }
+function coordStatusHtml() {
+  const pr = coordProblem(); if (!pr) return '';
+  return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
+}
+// The status line's coordinator link: the trust prompt in the console for a trust ask, else the console with the reason
+async function openCoordinatorAsk() {
+  const pr = coordProblem(); await openChat();
+  if (pr?.kind === 'trust' && typeof attachConsole === 'function') attachConsole(true);
+}
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
-  if (!p || !st) { el.innerHTML = studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''; el.dataset.html = ''; sw.hidden = true; renderSwitcher(); return; }
+  const co = coordStatusHtml();
+  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } sw.hidden = true; renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
   const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
+  if (co) parts.push(co);
   if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
   if (ready) parts.push(`<span>${ready} ready to post</span>`);
   if (running) parts.push(`<span>${running} running</span>`);

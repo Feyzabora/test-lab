@@ -143,7 +143,25 @@ module.exports = (win, app) => {
       } else if (which === 'trust') {
         // Claude Code does not trust Test Lab's data folder yet: no doomed start, the plain reason and a way to say yes
         const dataDir = path.join(data, 'coordination');
-        await wait(3000);
+        // t0 the owner is on Projects (home) and has never opened the console: the ask is still in sight, in the header's
+        // status line and on the Projects screen, and either button opens Claude Code's own trust prompt
+        {
+          const seen = await until(async () => { const v = JSON.parse(await js(`JSON.stringify({ projects: typeof studio !== 'undefined' && studio.open, chat: chat.open, status: document.querySelector('#status [data-act=coord-ok]')?.innerText ?? null, home: document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? null })`)); return v.status && v.home ? v : null; }, 10000, 'the ask on Projects');
+          log('t0 Projects open, console never opened:', seen.projects, !seen.chat, '| status line:', seen.status, '| Projects:', seen.home.slice(0, 140));
+          check(seen.projects && !seen.chat && /^Coordinator needs your OK — let it use the folder…$/.test(seen.status) && seen.home.includes(dataDir) && /let it use the folder/.test(seen.home), 'the coordinator\'s ask is not visible on Projects with the console closed');
+          await shot('coordinator-trust-ask-on-projects');
+          await js("document.querySelector('#status [data-act=coord-ok]').click()");
+          await until(() => js('chat.open && con.attached && con.trusting'), 8000, 'the trust prompt from the status line');
+          log('t0 the status line opens the trust prompt in the console:', true);
+          await wait(600); await js("window.lab.consoleInput('2')"); // the person says no this time: nothing is trusted
+          await until(() => js('!con.attached'), 8000, 'the prompt closed'); await js('closeChat()');
+          check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'trusted without a yes');
+          await js("document.querySelector('#studio #coord-ask [data-chat=trust-setup]').click()");
+          await until(() => js('chat.open && con.attached && con.trusting'), 8000, 'the trust prompt from Projects');
+          await wait(600); await js("window.lab.consoleInput('2')"); await until(() => js('!con.attached'), 8000, 'the prompt closed'); await js('closeChat()');
+          log('t0 the Projects button opens it too');
+        }
+        await wait(1500);
         const h = await health();
         await js('typeof closeStudio === "function" && closeStudio()'); await js('openChat()'); await wait(900); await js('(async () => { await refreshHealth(); renderChat(); })()');
         const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");

@@ -300,7 +300,7 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .jira:hover { color: var(--blue); text-decoration-color: currentColor; }
 
 /* chat with the QA loop */
-#chat { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 92vw); z-index: 20; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -18px 0 50px rgba(0, 0, 0, .4); }
+#chat { position: fixed; top: 44px; right: 0; bottom: 0; width: min(760px, 92vw); z-index: 27; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -18px 0 50px rgba(0, 0, 0, .4); }
 .c-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); letter-spacing: .12em; }
 .c-flight { padding: 10px 14px; border-bottom: 1px solid var(--line); max-height: 44%; overflow-y: auto; flex-shrink: 0; }
 .c-flight.compact { max-height: 22%; padding-bottom: 8px; }
@@ -372,7 +372,7 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .c-log.run-con { gap: 4px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
 .run-con .rl { white-space: pre-wrap; word-break: break-word; } .run-con .who { color: var(--dim); }
 .run-con .k-say .who { color: var(--pass, #6cc070); } .run-con .k-permission, .run-con .k-question { color: var(--warn, #e0b45b); } .run-con .k-error { color: var(--fail, #e06c5b); }
-#chat-console { position: fixed; z-index: 21; display: flex; flex-direction: column; background: #0b0d10; }
+#chat-console { position: fixed; z-index: 28; display: flex; flex-direction: column; background: #0b0d10; }
 #chat-console .bar { display: flex; gap: 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 34px; }
 #chat-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; }
 
@@ -611,3 +611,5 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
+#coord-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--warn, #d9a441) 60%, var(--line)); }
+#coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }

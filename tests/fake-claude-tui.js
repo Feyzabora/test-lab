@@ -83,5 +83,7 @@ const draw = () => {
 };
 process.stdout.on('resize', draw);
 process.stdin.setRawMode?.(true); process.stdin.resume();
+// what the person types reaches the session: logged for the check that the console gets the keyboard
+if (process.env.TEST_LAB_TUI_KEYS) process.stdin.on('data', (d) => fs.appendFileSync(process.env.TEST_LAB_TUI_KEYS, String(d)));
 draw();
 }

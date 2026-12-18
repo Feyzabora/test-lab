@@ -113,6 +113,7 @@ function waitingRows(h) {
 async function refreshHealth() {
   const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
   chat.health = await window.lab.loopStatus();
+  if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
@@ -250,7 +251,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'close') closeChat();
   else if (act === 'attach') attachConsole();
   else if (act === 'trust') attachConsole(true);
-  else if (act === 'trust-setup') { if (typeof closeStudio === 'function') closeStudio(); await openChat(); attachConsole(true); }
+  else if (act === 'trust-setup') { await openChat(); attachConsole(true); }
   else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
   else if (act === 'run-send') sendToRun();
   else if (act === 'detach') detachConsole();
