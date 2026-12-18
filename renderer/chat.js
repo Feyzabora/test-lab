@@ -50,7 +50,7 @@ function placeConsole() {
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
+    window.lab.onConsoleExit(() => { con.attached = false; con.note = con.trusting ? 'Claude Code has your answer. Test Lab is starting the coordinator…' : 'Detached. The session keeps running.'; con.trusting = false; consoleBar(); setTimeout(async () => { await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); }, 1200); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
@@ -77,10 +77,11 @@ function consoleBar() {
     ? `<span class="g run">●</span><span>attached to <b>${esc(chat.co?.coordinator?.name ?? 'the coordinator')}</b> · what you type here goes to the loop as you</span><span class="grow"></span><button class="btn" data-chat="redraw" title="Repaint the console at its current size, if it looks garbled">redraw</button><button class="btn" data-chat="detach">detach</button>`
     : `<span class="dim">${esc(con.note ?? (up ? 'This opens the coordinator session itself. Opening it sends nothing; whatever you type and enter is acted on by the loop.' : 'No coordinator session is running.'))}</span><span class="grow"></span><button class="btn primary" data-chat="attach" ${up ? '' : 'disabled'}>open the console</button>`;
 }
-async function attachConsole() {
+// trust: Claude Code itself in the folder the coordinator needs, so the owner answers its own trust prompt here
+async function attachConsole(trust = false) {
   con.note = 'opening…'; consoleBar();
-  con.term.reset();
-  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
+  con.term.reset(); con.trusting = !!trust;
+  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows, trust: !!trust });
   con.attached = !!r.ok; con.note = r.ok ? null : r.error;
   consoleBar();
   if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); con.term.focus(); }
@@ -120,7 +121,8 @@ async function refreshHealth() {
     const h = chat.health;
     const cls = { working: 'ok', idle: 'ok', ready: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
     pill.className = `pill ${cls}`; pill.hidden = false;
-    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
+    if (h.status === 'down' && h.problem && !h.product) pill.className = 'pill stale';
+    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' && h.problem && !h.product ? `△ coordinator ${h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
     pill.title = h.reason ?? '';
   }
 }
@@ -135,6 +137,8 @@ function renderChat() {
   const banner = !h ? '' : h.status === 'needs-you'
     ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
     : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
+    : h.status === 'down' && h.problem
+      ? `<div class="c-banner down"><b>${h.problem.kind === 'trust' ? 'The coordinator needs your OK.' : 'The coordinator could not start.'}</b> ${esc(h.problem.why)}<div class="dim q">${esc(h.problem.next)}</div><div class="frow2">${h.problem.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(h.problem.folder)}">let it use the folder…</button>` : ''}<button class="btn ${h.problem.kind === 'trust' ? '' : 'primary'}" data-chat="retry">try again</button></div></div>`
     : h.status === 'down'
       ? `<div class="c-banner down"><b>${h.stoppedByUser ? 'You stopped the coordinator.' : h.starting ? 'Starting the coordinator…' : 'The loop is not running.'}</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
       : h.status === 'stale' ? `<div class="c-banner stale"><b>The loop may be stuck: ${esc(h.label)}.</b> ${esc(h.reason ?? '')}</div>` : '';
@@ -244,6 +248,9 @@ document.addEventListener('click', async (e) => {
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
   else if (act === 'attach') attachConsole();
+  else if (act === 'trust') attachConsole(true);
+  else if (act === 'trust-setup') { if (typeof closeStudio === 'function') closeStudio(); await openChat(); attachConsole(true); }
+  else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
   else if (act === 'run-send') sendToRun();
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();

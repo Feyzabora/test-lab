@@ -65,10 +65,15 @@ function electronBin() {
     return home;
   };
   const coData = (name, files) => { const d = path.join(T, `userdata-${name}`); fs.mkdirSync(d, { recursive: true }); for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(d, f), JSON.stringify(v)); return d; };
-  const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
+  // Claude Code's trust record (a stand-in ~/.claude.json): everything under the test folder is trusted, except in the
+  // trust check, where only the checkout is and Test Lab's data folder is not yet
+  const trustFile = (name, dirs) => { const f = path.join(T, `claude-${name}.json`); fs.writeFileSync(f, JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) })); return f; };
+  const allTrusted = trustFile('all', [T]);
+  const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
   Object.assign(extra, {
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
+    'coordinator-trust': coEnv('trust', { TEST_LAB_CLAUDE_CONFIG: trustFile('trust', [repo]), TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('trust'); fs.writeFileSync(path.join(h, 'fail-start'), 'Error: this Claude Code is too old for background sessions; run claude update'); return h; })(), TEST_LAB_USERDATA: coData('trust', {}) }),
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
@@ -76,7 +81,7 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if (only.includes('coordinator') && !only.includes('studio')) only.unshift('studio');
-  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped'];
+  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     const r = await new Promise((resolve) => {

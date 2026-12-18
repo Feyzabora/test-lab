@@ -140,6 +140,34 @@ module.exports = (win, app) => {
         log('s1 launch after the person stopped it: starts:', bgs().length, '| status:', h.status, h.label, '| pill:', await pill(), '| console:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
         check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
         check(h.status === 'down' && h.stoppedByUser && /continue the loop/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the console does not say it was stopped by you, with a way to continue it');
+      } else if (which === 'trust') {
+        // Claude Code does not trust Test Lab's data folder yet: no doomed start, the plain reason and a way to say yes
+        const dataDir = path.join(data, 'coordination');
+        await wait(3000);
+        const h = await health();
+        await js('typeof closeStudio === "function" && closeStudio()'); await js('openChat()'); await wait(900); await js('(async () => { await refreshHealth(); renderChat(); })()');
+        const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('t1 data folder not trusted → starts tried:', bgs().length, '| status:', h.label, '| pill:', await pill(), '| banner:', banner.slice(0, 160));
+        check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
+        check(h.problem?.kind === 'trust' && fs.realpathSync(h.problem.folder) === fs.realpathSync(dataDir) && /needs your OK/.test(await pill()) && /let it use the folder/.test(banner) && /try again/.test(banner) && banner.includes(dataDir), 'the console does not say why and what to do');
+        // the setup step offers the same, and its button opens Claude Code in that folder in the console
+        const setup = await js("(() => { const d = document.createElement('div'); d.id = 'setup-check'; d.innerHTML = coordinatorSetup(); document.body.appendChild(d); return d.innerText.replace(/\\s+/g, ' '); })()");
+        log('t2 setup step:', setup.slice(0, 150));
+        check(setup.includes(dataDir) && /requests you send it and the status files/.test(setup), 'the setup step does not ask for the folder');
+        await js("document.querySelector('#setup-check [data-chat=trust-setup]').click()");
+        await until(() => js('con.attached && con.trusting'), 8000, 'Claude Code in the console');
+        check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'the folder was trusted before the person answered');
+        await wait(800); await js("window.lab.consoleInput('1')"); // the person answers Claude Code's own prompt
+        await until(() => bgs().length >= 1, 10000, 'a start after the answer');
+        await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
+        const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
+        log('t3 answered in the console → terminal closed:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
+        check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the real reason is not shown with try again');
+        fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
+        const t0 = Date.now(); await js("document.querySelector('#chat [data-chat=retry]').click()");
+        await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
+        log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| args have the data folder:', bgs().at(-1).argv.includes(dataDir) || bgs().at(-1).argv.includes(fs.realpathSync(dataDir)));
+        check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();
