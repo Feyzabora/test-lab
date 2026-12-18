@@ -480,7 +480,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         const r = await tool.handler({ ...bug, summary: 'Over a limit', ...over }); assert(r.isError && field.test(r.text), `refused, naming the field: ${r.text}`);
       }
       assert(!t20().draft.defects.some((y) => y.summary === 'Over a limit'));
-      const ed2 = pB.editDefect(P, 'SHOP-104', 0, { summary: 'x'.repeat(256), body: 'b' }); assert(!ed2.ok && /255/.test(ed2.error), 'an edit over a limit is refused, not cut'); }
+      const ed2 = pB.editDefect(P, 'SHOP-104', 0, { summary: 'x'.repeat(256), body: 'b' }); assert(!ed2.ok && /255/.test(ed2.error), 'an edit over a limit is refused, not cut');
+      const ed3 = pB.editDefect(P, 'SHOP-104', 0, { summary: '', body: '' }); assert(!ed3.ok && /^A bug needs/.test(ed3.error), `an empty edit is refused in words the owner uses: ${ed3.error}`); }
     // the real engine serves the tool in process to that session only, and answers its calls with the handler's text
     { const { createEngine } = require(`${APP}/src/product/engine.js`); const opts = []; let served = null;
       const fakeSdk = () => ({ query: (q) => { opts.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; }, tool: (name, desc, shape, fn) => ({ name, shape, fn }), createSdkMcpServer: (o) => { served = o; return { type: 'sdk', name: o.name }; } });
@@ -583,12 +584,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: '' } } });
     const noType = await tool.handler(bug); assert(noType.isError && /issue type/i.test(noType.text), noType.text);
     projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: 'Bug' } }, workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: false, move: false, pr: false } } });
-    const noDefects = await tool.handler(bug); assert(noDefects.isError && /does not file defects/i.test(noDefects.text), noDefects.text);
+    const noDefects = await tool.handler(bug); assert(noDefects.isError && /does not file bugs/i.test(noDefects.text), noDefects.text);
+    // one vocabulary: what the owner (and the assistant, who relays it) reads says bug, never defect
+    for (const x of [noType.text, noDefects.text]) assert(!/defect/i.test(x), `says defect: ${x}`);
     projects.save({ ...projects.get(P), workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: true, move: false, pr: false } } });
     // a ticket a run is working on: the run's draft would replace the proposal
     pB.requeue(P, 'SHOP-104'); const busy = await tool.handler(bug); assert(busy.isError && /run/i.test(busy.text), busy.text);
+    assert(!/defect/i.test(busy.text), busy.text);
     assert.equal(jira.writes.length, wN, 'nothing else was sent');
     pB.close(); agents.close(); projects.remove?.(P);
+    console.log('21v vocabulary: every message about a bug the owner reads says bug, not defect');
     console.log('21 ticket assistant proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; a bug Jira refuses stays queued; one already filed is not proposed again; saying no restores the ticket');
   }
   {
