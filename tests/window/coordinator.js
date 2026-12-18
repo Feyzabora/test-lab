@@ -18,6 +18,7 @@ module.exports = (win, app) => {
   const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+  const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted); } catch { return false; } };
   const shot = async (name) => { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
@@ -156,14 +157,26 @@ module.exports = (win, app) => {
         const setup = await js("document.querySelector('#studio #coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? document.querySelector('#coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"));
         check(setup.includes(dataDir) && /requests you send it and the status files/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
-        await js("document.querySelector('#coord-setup [data-chat=trust-setup]').click()");
-        await until(() => js('con.attached && con.trusting'), 8000, 'Claude Code in the console');
-        check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'the folder was trusted before the person answered');
-        await wait(800); await js("window.lab.consoleInput('1')"); // the person answers Claude Code's own prompt
-        await until(() => bgs().length >= 1, 10000, 'a start after the answer');
+        // its button opens Test Lab's own question: the folder, what trusting means, Allow and Not now; no terminal
+        await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
+        const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('t2b the question:', dlg.slice(0, 260));
+        check(/Let the QA coordinator use Test Lab's data folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
+        check(!(await js('con.attached')), 'a terminal was shown');
+        await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(2500);
+        const kept = await js("document.querySelector('#coord-ask')?.innerText ?? ''");
+        log('t2c Not now → nothing answered, starts:', bgs().length, '| the ask stays:', /needs your OK/.test(kept), '| recorded:', JSON.stringify(JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustNotNow ?? null).slice(0, 80));
+        check(!(await js("!!document.querySelector('#coord-dialog')")) && /needs your OK/.test(kept) && bgs().length === 0 && !trusts(dataDir), 'Not now did more than wait');
+        check(fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').split('\n').filter((l) => l.includes('"argv":[]')).length === 0, 'Claude Code was run before Allow');
+        await js("document.querySelector('#coord-ask [data-chat=allow-ask]').click()"); await wait(300);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); // Test Lab answers Claude Code's prompt for the person
+        await until(() => bgs().length >= 1, 15000, 'a start after Allow');
+        const decided = JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustAllowed;
+        log('t2d Allow → Claude Code recorded it:', trusts(dataDir), '| decision kept:', JSON.stringify(decided).slice(0, 120));
+        check(trusts(dataDir) && decided?.folder === dataDir && !Number.isNaN(Date.parse(decided.at)), 'the answer or the decision was not recorded');
         await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
-        log('t3 answered in the console → terminal closed:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
+        log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
         check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the real reason is not shown with try again');
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
@@ -180,12 +193,9 @@ module.exports = (win, app) => {
         const h = await health(); log('r1 refused despite the record → attempts:', bgs().length, '|', h.label, '·', h.problem.why.slice(0, 90));
         check(bgs().length === 1, `a refused start is retried by itself: ${bgs().length} attempts`);
         await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
-        // its trust button opens Claude Code there and stays open: no answer to watch for, the person closes it
-        await js("document.querySelector('#chat [data-chat=trust]').click()");
-        await until(() => js('con.attached && con.trusting'), 8000, 'Claude Code in the console'); await wait(1500);
-        log('r2 trust terminal with the record already trusted stays open:', await js('con.attached'));
-        check(await js('con.attached'), 'the trust terminal closed by itself');
-        await js('detachConsole()'); await wait(500);
+        // the record already says trusted: no Allow to offer, only try again
+        log('r2 no Allow when the record says trusted:', !(await js("!!document.querySelector('[data-chat=allow-ask]')")));
+        check(!(await js("!!document.querySelector('[data-chat=allow-ask]')")), 'Allow offered for a folder Claude Code already trusts');
         await js('(async () => { await refreshHealth(); renderChat(); })()');
         await js("document.querySelector('#chat [data-chat=retry]').click()"); await wait(2500);
         log('r3 try again (still refused) → attempts:', bgs().length);
@@ -212,16 +222,40 @@ module.exports = (win, app) => {
         log('p2 on Projects:', onProjects.slice(0, 160));
         check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
         await shot('coord-project-ask');
-        await js("document.querySelector('#studio .coord-ask [data-chat=trust]').click()");
-        await until(() => js('chat.open && con.attached && con.trusting'), 8000, 'Claude Code in the console');
+        await js('openChat()'); await wait(600);
         const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('p3 its button → console with the trust prompt | Projects closed:', !(await js('studio.open')), '| banner:', banner.slice(0, 120));
-        check(!(await js('studio.open')) && /needs your OK/.test(banner), 'the console does not show the ask');
-        await wait(800); await js("window.lab.consoleInput('1')");
+        log('p3 the console banner:', banner.slice(0, 120));
+        check(/needs your OK/.test(banner) && /let it use the folder/.test(banner), 'the console does not show the ask');
+        await js('closeChat()'); await js('openStudio()'); await wait(600);
+        await js("document.querySelector('#studio .coord-ask [data-chat=allow-ask]').click()"); await wait(300);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
         await until(() => js("!document.querySelector('#coord-ask')?.innerText"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
+      } else if (which === 'allow') {
+        // Allow, but Claude Code shows something other than its trust prompt: Test Lab answers nothing and shows it;
+        // then Claude Code shows nothing: a time-out with the reason; then its prompt: answered, one start
+        const dataDir = path.join(data, 'coordination'); const home = process.env.TEST_LAB_SESSIONS_HOME;
+        await until(async () => (await health()).problem?.kind === 'trust', 8000, 'the ask');
+        await until(() => js("refreshHealth().then(() => !!document.querySelector('#coord-ask [data-chat=allow-ask]'))"), 8000, 'the ask in the header');
+        await js("document.querySelector('#coord-ask [data-chat=allow-ask]').click()"); await wait(300);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        try { await until(() => js("/did not answer/.test(document.querySelector('#coord-dialog')?.innerText ?? '')"), 15000, 'the unexpected screen shown'); } catch (e) { log('dialog now:', JSON.stringify(await js("document.querySelector('#coord-dialog')?.innerText ?? 'none'")), '| log:', JSON.stringify((() => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').slice(-300); } catch (e) { return String(e); } })())); throw e; }
+        const odd = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('a1 unexpected screen →', odd.slice(0, 220));
+        check(/Please sign in to continue/.test(odd) && /try again/i.test(odd) && !trusts(dataDir) && bgs().length === 0, 'an unexpected screen was answered or not shown');
+        fs.renameSync(path.join(home, 'trust-screen'), path.join(home, 'trust-hang'));
+        const t0 = Date.now(); await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await until(() => js("/within/.test(document.querySelector('#coord-dialog')?.innerText ?? '')"), 15000, 'the time-out shown');
+        const late = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('a2 nothing shown → after', Date.now() - t0, 'ms:', late.slice(0, 160));
+        check(/did not show its trust prompt within/.test(late) && bgs().length === 0, 'no time-out with the reason');
+        fs.rmSync(path.join(home, 'trust-hang'));
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
+        log('a3 prompt shown → answered, trusted:', trusts(dataDir), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
+        check(trusts(dataDir) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();

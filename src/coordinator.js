@@ -209,6 +209,17 @@ function trusted(configFile, folder) {
   }
   return false;
 }
+// What Claude Code's screen shows, as plain text: its trust prompt with "Yes" chosen, or something else. Terminal codes
+// are dropped and cursor moves read as spaces (Claude Code places words with them).
+function readTrustScreen(raw) {
+  const plain = String(raw)
+    .replace(/\x1b\[(\d*)C/g, (_x, n) => ' '.repeat(Math.min(200, Number(n) || 1)))
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, '').replace(/\x1b[()][A-Za-z0-9]|\x1b[=>78DEHM]/g, '')
+    .replace(/\r/g, '').replace(/[ \t]+/g, ' ');
+  const prompt = /do you trust the files in this folder|trust this folder|is this a project you (created|trust)/i.test(plain);
+  const yes = /❯\s*1\.\s*Yes/.test(plain);
+  return { plain, prompt, yes };
+}
 // The folders a start needs trusted: the one it runs in and every --add-dir folder.
 function foldersOf(args, cwd) {
   const out = [cwd]; const i = args.indexOf('--add-dir');
@@ -220,7 +231,7 @@ function explainStart({ folder = null, dataDir = null, error = '' }) {
   if (folder) {
     const data = dataDir && path.resolve(folder) === path.resolve(dataDir);
     return { kind: 'trust', folder, why: data ? `The coordinator needs Test Lab's data folder (${folder}): it holds the requests you send it and the status files it writes back. Claude Code has not been told yet that it may use that folder.` : `Claude Code does not trust ${folder} yet.`,
-      next: 'Press "let it use the folder", then answer Claude Code\'s own trust prompt in the console. Test Lab starts the coordinator as soon as you have.' };
+      next: 'Press "let it use the folder…" and Allow: Test Lab answers Claude Code\'s trust prompt for you and starts the coordinator.' };
   }
   const e = String(error || 'Claude Code stopped without saying why').trim();
   if (/not (signed|logged) in|log ?in|auth/i.test(e)) return { kind: 'failed', why: `Claude Code is not signed in (${e.slice(0, 160)}).`, next: 'Run "claude" in a terminal once and sign in, then press try again.' };
@@ -228,4 +239,4 @@ function explainStart({ folder = null, dataDir = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { readTrustScreen, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
