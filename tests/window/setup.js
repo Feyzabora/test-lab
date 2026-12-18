@@ -50,11 +50,30 @@ module.exports = (win, app) => {
       if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Automatic posting is on/.test(review.warn) || !/Ask me every time/.test(review.warn)) throw new Error(`the review does not say what leaves, or does not warn about automatic posting: ${JSON.stringify(review)}`);
       await click('[data-s=back]'); await wait(200); await js(`document.querySelector('.s-step details.s-adv').open = true`); await fill('[data-b="wf.posting"]', 'confirm', 'change'); await click('[data-s=next]'); await wait(300);
       const calm = await js(`document.querySelectorAll('.s-warn').length`);
+      // Review checks Claude is ready before finishing: a run engine that is not signed in / not found blocks Create
+      { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);
+        const shown = await js(`document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/Claude[^.]*not ready[^.]*\\./)?.[0] ?? ''`);
+        await click('[data-s=create]'); await wait(300); const blocked = await js(`JSON.stringify({ note: studio.note, still: !!studio.builder })`);
+        await js(`(() => { Object.assign(studio.data, window.__d); studio.note = null; renderStudio(); })()`);
+        log('s4b Claude not ready → Review says:', shown, '| create:', blocked);
+        if (!shown || !JSON.parse(blocked).still || !/Claude Code/.test(JSON.parse(blocked).note ?? '')) throw new Error(`Review lets you finish while Claude is not ready: ${JSON.stringify({ shown, blocked })}`); }
       // create: the project exists with the defaults, and the board lists its tickets
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
       const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, posting: studio.data.projects[0]?.workflow.posting, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
       log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
       if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
+      // Settings → Project: the Jira sign-in (changed here, one place) and "run setup again"
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=project] [data-sheet=jira-connect]')`);
+      const jr = await js(`document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' ')`);
+      await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'wrong'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
+      const bad = await js(`sheet.jira.error ?? ''`);
+      await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'stub-token'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
+      const good = await js(`sheet.jira.me?.name ?? sheet.jira.error`);
+      log('s6 Settings → Project Jira:', jr.slice(0, 120), '| wrong token:', bad.slice(0, 60), '| right token:', good);
+      if (!/shop\.atlassian\.net/.test(jr) || !/qa@example\.test/.test(jr) || !bad || good !== 'Tess Tester') throw new Error(`Settings does not hold the Jira sign-in: ${JSON.stringify({ jr, bad, good })}`);
+      await click('#sheet [data-sheet=run-setup]'); await until(`!sheet.mode && !!studio.builder`);
+      log('s7 run setup again opens the setup at:', await on());
+      if (!/Workflow|Pick/.test(await on())) throw new Error('run setup again does not open the setup');
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });

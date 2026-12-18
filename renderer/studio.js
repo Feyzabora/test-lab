@@ -5,7 +5,7 @@
 const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', picks: {}, drafts: {}, defectEdits: {} };
 const S = () => window.lab.studio;
 // The setup: three steps for a new project (step 11). The longer builder stays for editing a project's setup, and for
-// a new one behind a flag (TEST_LAB_LEGACY_SETUP, development only) until the three steps have proven themselves.
+// a new one behind a flag (TEST_LAB_LEGACY_SETUP, development only, never in the packaged app): the studio window check builds its project through every step (workflow, application, practices) and needs it; people get the three steps, and the full steps stay for "run setup again" on an existing project.
 const LEGACY_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const QUICK_STEPS = ['jira', 'pick', 'review'];
 let BUILD_STEPS = LEGACY_STEPS;
@@ -88,7 +88,6 @@ async function openQueries(pid) {
   const r = await S().jiraConnect({ site: p.jira.site, email: p.jira.email, token: '' });
   if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else { studio.builder.step = 2; studio.builder.jira.error = r.error; }
   await enterStep(); renderStudio();
-  if (studio.builder?.step === 3) $('#studio .s-jql')?.scrollIntoView({ block: 'center' });
 }
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 function startNew() { studio.open = true; studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); renderStudio(); }
@@ -207,14 +206,8 @@ function builderStep() {
       ${D.reasons.types ? `<div class="dim s-msg">${esc(D.reasons.types)} The numbers are tickets of each type waiting in that status.</div>` : ''}
       ${field('Whose tickets', select('wf.assignedTo', [['anyone', 'every ticket in that status'], ['me', 'only tickets assigned to me'], ...(D.testerField ? [[`field:${D.testerField.id}`, `only tickets where I am the ${D.testerField.name}`]] : [])]), esc(D.reasons.assignedTo ?? ''))}
       <h3>Pickup query</h3>
-      <p class="dim">The Jira query (JQL) that decides which tickets Test Lab picks up. It is built from the choices above; write your own if you need labels, sprints, components or anything else Jira can filter on.</p>
-      ${b.customJql ? `<textarea class="s-jql" data-b="wf.jql" rows="3" spellcheck="false" placeholder="project = SHOP AND status = &quot;Ready for QA&quot; AND labels = web">${esc(b.wf.jql)}</textarea>` : `<pre class="s-jql">${esc(builtJql(b))}</pre>`}
-      ${b.customJql && b.wf.jql.trim() && !/\bproject\s*(=|in\b)/i.test(b.wf.jql) ? '<div class="g warn s-msg">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
-      <div class="frow2"><button class="btn" data-s="jql-test" data-which="pickup">test the query</button>${b.customJql ? '<button class="btn" data-s="jql-reset">go back to the built query</button>' : '<button class="btn" data-s="jql-custom">write my own</button>'}${testHtml(b.tests.pickup)}</div>
-      <h3>Saved filters <span class="faint">optional</span></h3>
-      <p class="dim">Other queries you want at hand on the board, for example "bugs fixed this sprint" or "my team's stories in review". Tickets from a filter are never picked up by themselves; you add them to the queue.</p>
-      ${b.filters.map((f, i) => `<div class="s-row"><input type="text" data-b="filters.${i}.name" value="${esc(f.name)}" placeholder="name"><input type="text" class="wide" data-b="filters.${i}.jql" value="${esc(f.jql)}" placeholder="JQL, e.g. project = ${esc(D.project)} AND issuetype = Bug AND sprint in openSprints()" spellcheck="false"><button class="btn" data-s="jql-test" data-which="${i}">test</button><button class="btn" data-s="del-filter" data-i="${i}">remove</button></div>${b.tests[i] ? `<div class="frow2">${testHtml(b.tests[i])}</div>` : ''}`).join('')}
-      <div class="frow2"><button class="btn" data-s="add-filter">+ filter</button></div>
+      <pre class="s-jql faint">${esc(b.customJql && b.wf.jql.trim() ? b.wf.jql : builtJql(b))}</pre>
+      <p class="dim">Built from the choices above. Your own query and saved filters are edited in one place: ${b.id ? '<button type="button" class="link-btn" data-s="open-queries">Settings → Jira queries</button>' : 'Settings → Jira queries, once the project exists'}.</p>
       <h3>After the test</h3>
       ${field('When it passes, move to', select('wf.onPass', names, { empty: 'leave it where it is' }), esc(D.reasons.onPass))}
       ${field('When it fails, move to', select('wf.onFail', names, { empty: 'leave it where it is' }), esc(D.reasons.onFail))}
@@ -268,6 +261,7 @@ function builderStep() {
   }
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
+    ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>` : ''}
     ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)${b.wf.posting === 'auto' ? ', or everything a run drafts while automatic posting is on' : ''}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     <div class="s-note"><ul>
@@ -480,8 +474,14 @@ function canLeave() {
   }
   return null;
 }
+// Runs need Claude: Claude Code found and signed in, or a checked API key (the demo engine always runs)
+function claudeNotReady() {
+  const d = studio.data ?? {}; if (d.demo || d.canRun) return null;
+  return d.engine?.mode === 'api-key' ? 'Claude is not ready: check and save an API key in Settings → App before finishing.' : 'Claude is not ready: Claude Code needs to be installed and signed in on this computer before finishing (see Settings → App).';
+}
 async function createProject() {
-  const b = studio.builder; studio.busy = 'create'; renderStudio();
+  const b = studio.builder;
+  if (quickSetup() && claudeNotReady()) { studio.note = claudeNotReady(); return renderStudio(); } studio.busy = 'create'; renderStudio();
   const passwords = {}; const accounts = b.accounts.filter((a) => a.label && a.username).map((a, i) => { const env = (a.env || `ACCOUNT_${i + 1}`).toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (a.password) passwords[env] = a.password; return { label: a.label, username: a.username, env }; });
   const secrets = {}; const properties = b.properties.filter((x) => x.name.trim()).map((x) => { const name = x.name.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (x.secret && x.value) secrets[name] = x.value; return { name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value }; });
   const practices = copy(b.practices);
@@ -841,6 +841,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'edit') return startEdit();
   if (a === 'builder-cancel') { studio.builder = null; return renderStudio(); }
   if (b) {
+    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; studio.builder = null; renderStudio(); await openSettings(); sheet.qedit ??= {}; document.querySelector(`#sheet [data-sheet=q-edit][data-pid="${CSS.escape(pid)}"]`)?.scrollIntoView({ block: 'center' }); return; }
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
     if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = why; return renderStudio(); } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
     if (a === 'create') return createProject();
