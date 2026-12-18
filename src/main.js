@@ -72,9 +72,8 @@ function loadPty() {
   return require('node-pty');
 }
 function closeConsole() { if (term) { const t = term; term = null; try { t.pty.kill(); } catch { /* gone */ } } }
-async function openConsole(sender, { cols = 100, rows = 30, trust = false } = {}) {
+async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
-  if (trust) return openTrust(sender, { cols, rows });
   const co = coordination(model).coordinator;
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
@@ -90,32 +89,34 @@ async function openConsole(sender, { cols = 100, rows = 30, trust = false } = {}
   return { ok: true, job: co.job, name: co.name };
 }
 
-// The owner lets Claude Code use a folder: Claude Code itself, started in that folder in the console, asks its own trust
-// prompt and the owner answers it there. Test Lab never answers it and never writes Claude Code's settings; it watches
-// for the answer, closes the terminal and starts the coordinator.
-function openTrust(sender, { cols, rows }) {
-  // the folder a start was held up by, else (the setup step, before any start) Test Lab's data folder
-  const dataDir = path.dirname(heldFile);
-  const folder = startProblem?.kind === 'trust' ? startProblem.folder : !coord.trusted(claudeConfig(), dataDir) ? dataDir : null;
-  if (!folder) return { ok: false, error: 'Claude Code already trusts the folders the coordinator needs.' };
-  try { fs.mkdirSync(folder, { recursive: true }); } catch { /* reported by the terminal */ }
-  let pty; const l = launcher(claudeBin());
-  try { pty = loadPty().spawn(l.file, [...l.pre], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: folder, env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
-  catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
-  const mine = { pty, job: null, trust: folder };
-  // the record already says trusted (Claude Code refused anyway): nothing to watch for; the owner closes it and tries again
-  const already = coord.trusted(claudeConfig(), folder);
-  term = mine;
-  pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); });
-  pty.onExit(() => { clearInterval(watch); if (term === mine) { term = null; if (!sender.isDestroyed()) sender.send('console-exit'); } });
-  const watch = setInterval(() => {
-    if (term !== mine) { clearInterval(watch); return; }
-    if (already || !coord.trusted(claudeConfig(), folder)) return;
-    clearInterval(watch); closeConsole(); if (!sender.isDestroyed()) sender.send('console-exit');
-    // one start for one answer: only if the health check has not already acted on it
-    if (startProblem?.kind === 'trust' && !startProblem.refused) { startProblem = null; ensureNow(); }
-  }, 600);
-  return { ok: true, job: null, name: `Claude Code in ${folder}`, trust: folder };
+// The owner pressed Allow in Test Lab's own question: Test Lab answers Claude Code's trust prompt for them, for the
+// coordinator's data folder only. Claude Code runs there in a hidden terminal; Test Lab waits for its trust prompt (and
+// answers nothing else: any other screen stops it and is shown), chooses "Yes", and waits until Claude Code has recorded
+// the answer itself. Test Lab never writes Claude Code's settings.
+const TRUST_MS = (!app.isPackaged && Number(process.env.TEST_LAB_TRUST_MS)) || 30000;
+let allowing = false;
+function answerTrust(folder, ms = TRUST_MS) {
+  return new Promise((resolve) => {
+    let pty; const l = launcher(claudeBin());
+    try { pty = loadPty().spawn(l.file, [...l.pre], { name: 'xterm-256color', cols: 120, rows: 40, cwd: folder, env: { ...process.env, TERM: 'xterm-256color' } }); }
+    catch (err) { resolve({ ok: false, error: `Claude Code could not be started: ${String(err.message ?? err).slice(0, 200)}` }); return; }
+    let raw = ''; let answered = false; let done = false; let quiet = null;
+    const odd = () => ({ ok: false, error: 'Claude Code showed something other than its trust prompt, so Test Lab did not answer it.', screen: tail() });
+    const tail = () => coord.readTrustScreen(raw).plain.split('\n').map((x) => x.trim()).filter(Boolean).slice(-12).join('\n').slice(-1200);
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); clearTimeout(quiet); try { pty.kill(); } catch { /* gone */ } resolve(r); };
+    pty.onData((d) => {
+      raw = (raw + d).slice(-200000);
+      if (answered || done) return;
+      const sc = coord.readTrustScreen(raw);
+      clearTimeout(quiet);
+      if (sc.prompt && sc.yes) { answered = true; setTimeout(() => { if (!done) pty.write('\r'); }, 300); return; }
+      // the screen has settled on something that is not the trust prompt with "Yes" chosen
+      quiet = setTimeout(() => finish(odd()), Math.min(4000, ms / 3));
+    });
+    pty.onExit(() => setTimeout(() => finish(coord.trusted(claudeConfig(), folder) ? { ok: true } : { ok: false, error: answered ? 'Claude Code closed without recording the answer.' : 'Claude Code closed before it asked.', screen: tail() }), 300));
+    const poll = setInterval(() => { if (answered && coord.trusted(claudeConfig(), folder)) finish({ ok: true }); }, 250);
+    const timer = setTimeout(() => finish(!answered && tail() ? odd() : { ok: false, error: answered ? `Claude Code did not record the answer within ${Math.round(ms / 1000)} seconds.` : `Claude Code did not show its trust prompt within ${Math.round(ms / 1000)} seconds.`, screen: tail() }), ms);
+  });
 }
 
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
@@ -234,7 +235,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   } finally { ensuring = false; }
 }
 async function ensureCoordinator(list, force = false, check = true) {
-  if (!AUTO_ALLOWED() || !prefs || ensuring) return;
+  if (!AUTO_ALLOWED() || !prefs || ensuring || allowing) return;
   // waiting for the owner to let Claude Code use a folder: no start is tried until Claude Code's record says it may.
   // A refusal by Claude Code itself waits for "try again": no start on every check.
   if (startProblem?.kind === 'trust' && !force) {
@@ -649,6 +650,22 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
   // try again: one real start now; Claude Code decides, not Test Lab's reading of its record
+  // Test Lab's question about the data folder: Allow answers Claude Code's prompt (that folder only), Not now waits
+  ipcMain.handle('coordinator-allow', async () => {
+    if (allowing) return { ok: false, error: 'Test Lab is already asking Claude Code.' };
+    const folder = path.dirname(heldFile);
+    prefs.set({ trustAllowed: { at: new Date().toISOString(), folder } });
+    if (!coord.trusted(claudeConfig(), folder)) {
+      allowing = true;
+      let r;
+      try { fs.mkdirSync(folder, { recursive: true }); r = await answerTrust(folder); } finally { allowing = false; }
+      if (!r.ok) return { ...r, error: `${r.error} Nothing was changed.` };
+    }
+    startProblem = null; ensureFailedAt = 0; continueFailed = null;
+    await ensureNow();
+    return { ok: true };
+  });
+  ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: path.dirname(heldFile) } }); return { ok: true }; });
   ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
   ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
