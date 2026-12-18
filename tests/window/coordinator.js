@@ -202,6 +202,15 @@ module.exports = (win, app) => {
           const fits = await js(`(() => { const b = document.querySelector('#status [data-act=coord-ok]').getBoundingClientRect(); const s = document.querySelector('#status').getBoundingClientRect(); return b.right <= s.right + 0.5 && b.left >= s.left - 0.5; })()`);
           log('t0 the ask fits in the status line:', fits); check(fits, 'the coordinator ask is cut off in the status line');
           await noOverlap('t0');
+          // the ask card reads as one paragraph: its title on one line, the sentence beside or under it, never in columns
+          for (const w of [1480, 1100]) {
+            const [w0, h0] = win.getContentSize(); win.setContentSize(w, 900); await wait(400);
+            const card = JSON.parse(await js(`(() => { const c = document.querySelector('#studio #coord-ask'); if (!c) return 'null'; const b = c.querySelector('b'); const lh = parseFloat(getComputedStyle(b).lineHeight) || 20; const text = c.querySelector('.ca-text');
+              return JSON.stringify({ titleLines: Math.round(b.getBoundingClientRect().height / lh), text: !!text, cols: text ? 0 : [...c.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).length, buttonsBeside: [...c.querySelectorAll('button')].every((x) => x.getBoundingClientRect().top < c.getBoundingClientRect().top + 60) }); })()`));
+            win.setContentSize(w0, h0); await wait(300);
+            log(`t0b ask card at ${w}:`, JSON.stringify(card));
+            check(card && card.titleLines === 1 && card.text, `the ask card breaks into columns at ${w}px: ${JSON.stringify(card)}`);
+          }
           // either button opens Test Lab's own question (no terminal); Not now leaves the folder untrusted
           await js("document.querySelector('#status [data-act=coord-ok]').click()");
           await until(() => js("!!document.querySelector('#coord-dialog [data-chat=allow]')"), 8000, 'the dialog from the status line');
