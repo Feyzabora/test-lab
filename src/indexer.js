@@ -587,7 +587,7 @@ function specScenarios(roots, keys) {
   const nums = keys.map((k) => k.toLowerCase());
   const named = (name) => nums.some((k) => new RegExp(`${k}(?!\\d)`).test(name.toLowerCase()));
   for (const root of roots) {
-    // web specs (tests/e2e) and device specs (tests/platform), flat or one folder down (tests/platform/payex-3357/…)
+    // web specs (tests/e2e) and device specs (tests/platform), flat or one folder down (tests/platform/shop-3357/…)
     for (const top of [path.join(root, 'tests', 'e2e'), path.join(root, 'tests', 'platform')]) {
       const dirs = [[top, false], ...list(top).filter((d) => d !== 'evidence' && stat(path.join(top, d))?.isDirectory()).map((d) => [path.join(top, d), named(d)])];
       for (const [dir, dirNamed] of dirs) {

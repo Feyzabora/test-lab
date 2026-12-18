@@ -424,14 +424,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
     assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
-    assert.equal(buildId('PR head CI build consumer-11.43.0.1610011667-appUk-debug.apk (~/Caches/e45ef2a3.../)'), '1610011667');
-    assert.equal(buildId('vc1610011667 / e45ef2a3'), '1610011667');
+    assert.equal(buildId('PR head CI build app-2.1.0.1700000001-appUk-debug.apk (~/Caches/a1b2c3d4.../)'), '1700000001');
+    assert.equal(buildId('vc1700000001 / a1b2c3d4'), '1700000001');
     const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
     const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
       fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
     run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/consumer-DEV.apk, versionCode 1610004286');
-    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build consumer-11.43.0.1610011667-appUk-debug.apk');
+    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build app-2.1.0.1700000001-appUk-debug.apk');
     const dc = path.join(A, 'defect-confirmations', 'DEMO-5'); fs.mkdirSync(dc, { recursive: true });
     const rec = (n, r) => fs.writeFileSync(path.join(dc, `DEMO-5-${n}.json`), JSON.stringify({ ticket: 'DEMO-5', 'defect-id': `DEMO-5-${n}`, verdict: 'bug', severity: { level: 'medium' }, summary: n, recordedBy: { run: r }, recordedAt: '2026-12-16T11:00:00Z' }));
     rec('D1', 'qa-new'); rec('D2', 'qa-old');

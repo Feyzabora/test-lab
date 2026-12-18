@@ -261,13 +261,16 @@ function menu() {
   ]));
 }
 
-// A test run opens its window behind the person's own windows: no Dock icon, no focus taken, no notifications.
+// A test run is headless: its window is never shown, the app has no Dock icon and is not in the app switcher,
+// takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window (without focus) to watch a run.
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
-if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
+const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
+function hideFromDock() { if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); app.dock?.hide(); } catch { /* older Electron */ } } }
+hideFromDock();
 
 function createWindow() {
   win = new BrowserWindow({
-    show: !HARNESS,
+    show: !HARNESS, paintWhenInitiallyHidden: true,
     width: 1480, height: 940, minWidth: 900, minHeight: 560,
     backgroundColor: '#0b0d10', title: 'Test Lab',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -276,12 +279,13 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
-  if (HARNESS) win.showInactive();
+  if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
   if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app);
 }
 
 app.whenReady().then(() => {
+  hideFromDock(); // set again once ready: the policy set at launch can be reset while the app finishes launching
   // From source, show the app icon in the Dock; a built app carries it in its bundle.
   if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
