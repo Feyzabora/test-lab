@@ -50,6 +50,9 @@ module.exports = (win, app) => {
         await wait(2500);
         log('c3 starts after 2.5 s of polls:', bgs().length, '| sessions:', jobs().length);
         check(bgs().length === 1 && jobs().length === 1, 'a second coordinator was started');
+        // c3b Start while one runs starts nothing (one loop at a time)
+        { const r = await js("window.lab.loopControl('start')"); await wait(800); log('c3b start while running →', r.ok ? 'ok' : r.error?.slice(0, 80), '| starts:', bgs().length);
+          check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop'); }
         // c4 the watcher switch: the same session is continued with the watching prompt
         const job = jobs()[0];
         await js("document.querySelector('#sheet [data-chat=watcher]').click()");
@@ -242,6 +245,15 @@ module.exports = (win, app) => {
         await wait(3500); // five checks
         const h = await health(); log('r1 refused despite the record → attempts:', bgs().length, '|', h.label, '·', h.problem.why.slice(0, 90));
         check(bgs().length === 1, `a refused start is retried by itself: ${bgs().length} attempts`);
+        // Settings → Coordinator with no session: "None yet" and a start button; it starts exactly once, behind a confirm
+        await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator] [data-chat=start]')"), 8000, 'the start button in Settings');
+        const none = await js("document.querySelector('#sheet [data-group=coordinator]').innerText.replace(/\\s+/g, ' ')");
+        await js("document.querySelector('#sheet [data-group=coordinator] [data-chat=start]').click()");
+        await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the start confirmation');
+        await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()"); await wait(2500);
+        log('r1b Settings:', none.slice(0, 60), '| start → attempts:', bgs().length);
+        check(/None yet/.test(none) && bgs().length === 2, `the Settings start is not exactly one attempt: ${bgs().length}`);
+        await js('closeSheet()');
         await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
         // the record already says trusted: no Allow to offer, only try again
         log('r2 no Allow when the record says trusted:', !(await js("!!document.querySelector('[data-chat=allow-ask]')")));
@@ -249,13 +261,13 @@ module.exports = (win, app) => {
         await js('(async () => { await refreshHealth(); renderChat(); })()');
         await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()"); await wait(2500);
         log('r3 try again (still refused) → attempts:', bgs().length);
-        check(bgs().length === 2, `try again is not exactly one attempt: ${bgs().length}`);
+        check(bgs().length === 3, `try again is not exactly one attempt: ${bgs().length}`);
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'refuse-trust'));
         await js('(async () => { await refreshHealth(); renderChat(); })()');
         await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
-        check(bgs().length === 3 && jobs().length === 1, 'not one coordinator after try again');
+        check(bgs().length === 4 && jobs().length === 1, 'not one coordinator after try again');
       } else if (which === 'project') {
         // a project is configured and the coordinator cannot start yet: the ask is not hidden behind the project's own
         // status. It shows in the header line and on Projects without opening the console, and in the console banner
@@ -283,6 +295,16 @@ module.exports = (win, app) => {
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
         await until(() => js("!document.querySelector('#status [data-act=coord-ok]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
+        // p5 with the project's auto-run on, a stopped coordinator still reads stopped (its own state, not the project's)
+        await until(async () => (await health()).own?.status === 'ready', 8000, 'the coordinator ready');
+        await js('(async () => { await openChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
+        await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');
+        await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
+        await until(async () => (await health()).own?.status === 'down', 8000, 'stopped');
+        await js('(async () => { await refreshHealth(); renderChat(); })()'); await wait(300);
+        const p5 = JSON.parse(await js(`JSON.stringify({ status: chat.health.status, pill: document.querySelector('#health').textContent, start: !!document.querySelector('#chat .c-start'), stopIcon: !!document.querySelector('#chat [aria-label="Stop coordinator"]') })`));
+        log('p5 stopped with the project on:', JSON.stringify(p5));
+        check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // Allow, but Claude Code shows something other than its trust prompt: Test Lab answers nothing and shows it;

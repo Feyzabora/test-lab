@@ -10,6 +10,8 @@ module.exports = (win, app) => {
   const fill = (sel, v, ev = 'input') => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
   const shot = async (name) => { const img = await win.webContents.capturePage(); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
   const steps = () => js(`[...document.querySelectorAll('.s-steps span')].map((s) => s.textContent.replace(/^\\S+ /, '')).join(' | ')`);
+  // every step: no control under 28px and no "trunk" on screen
+  const sweep = async (where) => { const r = JSON.parse(await js(`JSON.stringify({ tiny: [...document.querySelectorAll('#studio button, #studio select, #top button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn')).filter((b) => b.getBoundingClientRect().height < 28).map((b) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 20) + ' ' + Math.round(b.getBoundingClientRect().height)), trunk: /trunk/i.test(document.body.innerText) })`)); log('   sweep', where, JSON.stringify(r)); if (r.tiny.length || r.trunk) throw new Error(`setup step ${where}: ${JSON.stringify(r)}`); };
   const on = () => js(`document.querySelector('.s-steps .on')?.textContent ?? ''`);
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
@@ -17,6 +19,7 @@ module.exports = (win, app) => {
       await wait(1500); await until(`studio.open && !!studio.builder`);
       const names = await steps(); log('s1 first launch: the setup has three steps:', names, '| at:', await on()); await shot('1-connect');
       if (names !== 'Connect Jira | Pick status & project folder | Review' || !/Connect Jira/.test(await on())) throw new Error(`the setup is not three steps: ${names}`);
+      await sweep('1');
       // 1 Connect Jira: blocks until signed in; the project is chosen here
       await click('[data-s=next]'); await wait(200);
       const blocked = await js(`document.querySelector('.s-step .g.fail')?.textContent ?? ''`);
@@ -29,7 +32,12 @@ module.exports = (win, app) => {
       const pick = JSON.parse(await js(`JSON.stringify({ on: [...document.querySelectorAll('.s-step .s-status.on')].map((b) => b.textContent.trim()), adv: !!document.querySelector('.s-step details.s-adv'), advOpen: !!document.querySelector('.s-step details.s-adv[open]'), advFields: [...document.querySelectorAll('.s-step details.s-adv .s-field label, .s-step details.s-adv label')].map((l) => l.textContent.trim()).filter(Boolean) })`));
       await click('[data-s=next]'); await wait(200); const noFolder = await js(`studio.note`);
       await fill('[data-b="repo"]', `${process.env.T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
-      await shot('2-pick');
+      await shot('2-pick'); await js(`document.querySelector('.s-step details.s-adv').open = true`); await sweep('2');
+      // a pass move into a status the team never touches (proposed from Jira: Done) is refused here too
+      await fill('[data-b="wf.onPass"]', 'Done', 'change'); await wait(150); await click('[data-s=next]'); await wait(200);
+      const never = await js(`studio.note`); log('s3b a pass move into a never-touch status:', never);
+      if (!/never-touch/.test(never ?? '')) throw new Error(`the pick step lets a pass move into a never-touch status: ${never}`);
+      await fill('[data-b="wf.onPass"]', '', 'change'); await wait(150); await js(`document.querySelector('.s-step details.s-adv').open = false`);
       log('s3 pick: proposed status', JSON.stringify(pick.on), '| advanced (closed:', !pick.advOpen, '):', pick.advFields.join(', '), '| without a folder:', noFolder);
       if (JSON.stringify(pick.on) !== '["Ready for QA"]' || !pick.adv || pick.advOpen || !/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step does not propose the status, hide the rest under advanced, or require the folder: ${JSON.stringify({ pick, noFolder })}`);
       // advanced: automatic posting chosen there; Review then warns, and says what leaves this computer
@@ -37,16 +45,16 @@ module.exports = (win, app) => {
       await fill('[data-b="wf.posting"]', 'auto', 'change'); await wait(150);
       await click('[data-s=next]'); await wait(300);
       const review = JSON.parse(await js(`JSON.stringify({ at: document.querySelector('.s-steps .on')?.textContent, leaves: document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/What leaves this computer.{0,700}/)?.[0] ?? '', warn: [...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ') })`));
-      await shot('3-review-auto');
+      await shot('3-review-auto'); await sweep('3');
       log('s4 review:', review.at, '| leaves:', review.leaves.slice(0, 160), '| warning:', review.warn.slice(0, 140));
       if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Automatic posting is on/.test(review.warn) || !/Ask me every time/.test(review.warn)) throw new Error(`the review does not say what leaves, or does not warn about automatic posting: ${JSON.stringify(review)}`);
       await click('[data-s=back]'); await wait(200); await js(`document.querySelector('.s-step details.s-adv').open = true`); await fill('[data-b="wf.posting"]', 'confirm', 'change'); await click('[data-s=next]'); await wait(300);
       const calm = await js(`document.querySelectorAll('.s-warn').length`);
       // create: the project exists with the defaults, and the board lists its tickets
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
-      const made = JSON.parse(await js(`JSON.stringify({ name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, posting: studio.data.projects[0]?.workflow.posting, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
+      const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, posting: studio.data.projects[0]?.workflow.posting, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
       log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
-      if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
+      if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });
