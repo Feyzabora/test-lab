@@ -393,7 +393,10 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
 .s-ticket:hover { background: var(--panel); } .s-ticket.on { background: var(--raise); box-shadow: inset 2px 0 var(--accent); }
 .s-ticket .sum { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow: hidden; }
+/* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
+   than the window, and "hidden" let only focus (the chat box after an answer) move it, never the wheel */
+.s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow-y: auto; }
+.s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .s-thead { overflow-wrap: anywhere; } .s-empty { padding: 30px; max-width: 560px; }
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }

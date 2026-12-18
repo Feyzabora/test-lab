@@ -212,6 +212,23 @@ module.exports = (win, app, getProduct = () => null) => {
       })()`);
       log('8p log scroll through a redraw:', scroll);
       if (scroll !== JSON.stringify({ scrollable: true, keptUp: 40, followsEnd: true })) throw new Error(`an activity log jumps on redraw: ${scroll}`);
+      // 8r the wheel, as the trackpad sends it, on a window that is not focused (the harness window never is): a small
+      // scroll up moves the log and a redraw (a live run redraws every few hundred ms) does not snap it back to the end
+      {
+        const at = JSON.parse(await js(`(() => { const l = document.querySelector('#studio .s-log'); l.scrollTop = l.scrollHeight; const r = l.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: l.scrollTop }); })()`));
+        const focused = win.isFocused();
+        for (let i = 0; i < 3; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 10, canScroll: true }); await wait(80); }
+        await wait(300);
+        const moved = await js(`document.querySelector('#studio .s-log').scrollTop`);
+        await js(`renderStudio()`); await wait(150);
+        const kept = await js(`document.querySelector('#studio .s-log').scrollTop`);
+        await js(`(() => { const l = document.querySelector('#studio .s-log'); l.scrollTop = l.scrollHeight; l.dispatchEvent(new Event('scroll')); })()`); await wait(100);
+        await js(`(() => { studio.events.push({ kind: 'say', agent: 'orchestrator', text: 'one more line', at: new Date().toISOString() }); renderStudio(); const l = document.querySelector('#studio .s-log'); return null; })()`);
+        const follows = await js(`(() => { const l = document.querySelector('#studio .s-log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 4; })()`);
+        const res = { focused, wheelMoved: moved < at.top, small: at.top - moved < 80, keptAfterRedraw: Math.abs(kept - moved) < 2, followsAgainAtEnd: follows };
+        log('8r wheel on an unfocused window, then a redraw:', JSON.stringify(res));
+        if (JSON.stringify(res) !== JSON.stringify({ focused: false, wheelMoved: true, small: true, keptAfterRedraw: true, followsAgainAtEnd: true })) throw new Error(`a small wheel scroll is undone by a redraw: ${JSON.stringify(res)} (top ${at.top} -> ${moved} -> ${kept})`);
+      }
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);
@@ -266,6 +283,56 @@ module.exports = (win, app, getProduct = () => null) => {
         if (writes1 !== writes0) throw new Error('proposing a bug reached Jira');
         await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted' && !document.querySelector('#studio .s-draft[data-by=assistant]')`);
         log('8q nothing reached Jira (writes', writes0, '->', writes1, '); "don\'t post" put SHOP-101 back to posted');
+      }
+      // 8s the assistant's chat: one propose_bug call is one step line that names the tool once, and a small wheel
+      // scroll up in the chat survives a repaint while it is still answering
+      {
+        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 400)); const c = chatOf('SHOP-101'); c.busy = true; for (let i = 0; i < 60; i++) c.msgs.push({ role: 'note', text: 'earlier line ' + i }); c.msgs.push({ role: 'bot', key: 'SHOP-101', text: '', streaming: true }); paintAssistant('SHOP-101'); })()`);
+        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool', agent: null, tool: 'mcp__testlab__propose_bug', text: 'Remove icons have no accessible name', id: 'tu1' });
+        await wait(300);
+        const steps = await js(`JSON.stringify([...paneOf('SHOP-101').querySelectorAll('.msg.bot:last-of-type .t-steps div')].map((d) => d.textContent))`);
+        log('8s one tool call in the chat:', steps);
+        if (steps !== JSON.stringify(['› propose_bug: Remove icons have no accessible name'])) throw new Error(`a propose_bug call does not read as one step: ${steps}`);
+        const at = JSON.parse(await js(`(() => { const l = document.querySelector('#studio .t-log'); l.scrollTop = l.scrollHeight; const r = l.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: l.scrollTop, scrollable: l.scrollHeight > l.clientHeight + 100 }); })()`));
+        for (let i = 0; i < 3; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 10, canScroll: true }); await wait(80); }
+        await wait(300); const moved = await js(`document.querySelector('#studio .t-log').scrollTop`);
+        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'say', agent: null, text: 'Still answering.' }); await wait(200);
+        await js(`paintAssistant('SHOP-101')`); await wait(150);
+        const kept = await js(`document.querySelector('#studio .t-log').scrollTop`);
+        await js(`(() => { const c = chatOf('SHOP-101'); c.busy = false; c.msgs = []; studio.pane = 'activity'; renderStudio(); })()`);
+        const res = { scrollable: at.scrollable, wheelMoved: moved < at.top, kept: Math.abs(kept - moved) < 2 };
+        log('8s wheel in the assistant chat, then a new line and a repaint:', JSON.stringify(res), `(top ${at.top} -> ${moved} -> ${kept})`);
+        if (JSON.stringify(res) !== JSON.stringify({ scrollable: true, wheelMoved: true, kept: true })) throw new Error(`a small scroll in the assistant chat is undone: ${JSON.stringify(res)}`);
+      }
+      // 8t a long approval draft (four proposed bugs with evidence), the posted block and the assistant's chat below
+      // it: the Projects pane scrolls up and down under the wheel, also after the chat's box took focus (which scrolls
+      // the pane down to it), and the chat scrolls on its own
+      {
+        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
+        const product = getProduct(); const pidW = product.projects.all().projects[0].id;
+        const evd = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence');
+        const files = ['repro-a.txt', 'repro-b.json', 'shot-c.png'].map((n) => { fs.writeFileSync(path.join(evd, n), 'x'); return path.join(evd, n); });
+        const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
+        for (const n of [1, 2, 3, 4]) { const r = await tool.handler({ summary: `Long draft bug ${n}`, steps: ['Open checkout', 'Pay', 'Go back'], expected: 'Checkout again.', actual: 'A pending payment.', severity: 'medium', severityReason: 'customers contact support', origin: 'pre-existing', evidence: files }); if (r.isError) throw new Error(r.text); }
+        await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'assistant'; await loadStatus(); renderStudio(); await new Promise((r) => setTimeout(r, 500)); const c = chatOf('SHOP-101'); for (let i = 0; i < 40; i++) c.msgs.push({ role: 'note', text: 'chat line ' + i }); paintAssistant('SHOP-101'); })()`);
+        await wait(300);
+        const geo = (sel) => js(`JSON.stringify((() => { const e = document.querySelector('${sel}'); const r = e.getBoundingClientRect(); return { top: e.scrollTop, max: e.scrollHeight - e.clientHeight, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 120)) }; })())`).then(JSON.parse);
+        const wheel = async (x, y, dy, n = 4) => { for (let i = 0; i < n; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy, canScroll: true }); await wait(60); } await wait(250); };
+        const pane = await geo('#studio .s-pane');
+        await wheel(pane.x, pane.y, -40); const down = await geo('#studio .s-pane');
+        await wheel(pane.x, pane.y, 40); const up = await geo('#studio .s-pane');
+        // the box at the bottom takes focus after an answer: the pane follows it down, and the wheel must still bring it back up
+        await js(`document.querySelector('#studio #ticket-in').focus()`); await wait(200); const focused = await geo('#studio .s-pane');
+        await wheel(pane.x, 140, 60, 8); const back = await geo('#studio .s-pane');
+        const chat = await geo('#studio .t-log');
+        await wheel(chat.x, chat.y, 40); const chatUp = await geo('#studio .t-log');
+        await wheel(chat.x, chat.y, -40); const chatDown = await geo('#studio .t-log');
+        const res = { overflows: pane.max > 100, paneDown: down.top > pane.top, paneUp: up.top < down.top, focusMovedIt: focused.top > 0, wheelBack: back.top < focused.top, chatUp: chatUp.top < chat.top, chatDown: chatDown.top > chatUp.top };
+        log('8t long draft, posted block and chat: the pane and the chat scroll both ways:', JSON.stringify(res), JSON.stringify({ pane: [pane.top, down.top, up.top, focused.top, back.top, pane.max], chat: [chat.top, chatUp.top, chatDown.top] }));
+        await shot('8t-long-draft');
+        await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'activity'; })()`);
+        await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
+        if (JSON.stringify(res) !== JSON.stringify({ overflows: true, paneDown: true, paneUp: true, focusMovedIt: true, wheelBack: true, chatUp: true, chatDown: true })) throw new Error(`the Projects pane or the chat does not scroll under the wheel: ${JSON.stringify(res)}`);
       }
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));
       // secrets never reach the window or sit readable on disk

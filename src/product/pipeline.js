@@ -104,7 +104,11 @@ const outbound = (d) => JSON.stringify({ text: d.text ?? null, defects: (d.defec
 const draftSha = (d) => sha(outbound(d));
 
 // Where a ticket can be after its run is done with it: a bug the assistant proposes then opens a draft of its own.
-const BODY_MAX = 16000;
+// Jira takes a summary of 255 characters and a description of about 32k; the rest are generous for a real defect
+// write-up (an audit's steps, root cause and severity reason run to a few hundred characters each).
+const BODY_MAX = 30000;
+const LIMITS = { summary: 255, description: 8000, steps: 50, step: 2000, expected: 4000, actual: 6000, environment: 2000, build: 2000, rootCause: 8000, severityReason: 3000, originNote: 3000, evidence: 10 };
+const SEVERITIES = ['low', 'medium', 'high', 'critical'];
 const SETTLED = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped'];
 const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
 // Whether the bug came with the ticket's change: stated plainly, with the evidence for it when there is some.
@@ -408,19 +412,30 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
     const filedAs = (sm) => (t0.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && String(w.title ?? '').toLowerCase() === sm.toLowerCase());
-    const s = (v, n) => clip(mask(typeof v === 'string' ? v.trim() : ''), n);
-    const summary = s(input.summary, 200).replace(/\s+/g, ' ');
+    // Nothing is cut: a field over its limit is refused, naming the field, so the assistant can shorten it itself.
+    const over = [];
+    const s = (name, v, n) => { const t = typeof v === 'string' ? v.trim() : ''; if (t.length > n) over.push(`${name} has ${t.length} characters; the limit is ${n}`); return mask(t); };
+    const summary = s('summary', input.summary, LIMITS.summary).replace(/\s+/g, ' ');
     if (!summary) return { ok: false, error: 'A bug needs a summary: one line a developer understands at a glance.' };
     if (filedAs(summary)) return { ok: true, already: true, filed: filedAs(summary).key, key, project: project.name, summary, waiting: t0.state === 'awaiting-approval' ? t0.draft?.defects?.length ?? 0 : 0, attached: [], refused: [] };
-    const steps = (Array.isArray(input.steps) ? input.steps : typeof input.steps === 'string' ? input.steps.split('\n') : []).map((x) => s(x, 600).replace(/^\s*(\d+[.)]|[-*])\s*/, '')).filter(Boolean).slice(0, 30);
-    const description = s(input.description, 3000); const expected = s(input.expected, 1500); const actual = s(input.actual, 2000);
+    const rawSteps = (Array.isArray(input.steps) ? input.steps : typeof input.steps === 'string' ? input.steps.split('\n') : []).filter((x) => typeof x === 'string' && x.trim());
+    if (rawSteps.length > LIMITS.steps) over.push(`steps has ${rawSteps.length} items; the limit is ${LIMITS.steps}`);
+    const steps = rawSteps.map((x, i) => s(`step ${i + 1}`, x, LIMITS.step).replace(/^\s*(\d+[.)]|[-*])\s*/, ''));
+    const description = s('description', input.description, LIMITS.description); const expected = s('expected', input.expected, LIMITS.expected); const actual = s('actual', input.actual, LIMITS.actual);
+    const environment = s('environment', input.environment, LIMITS.environment); const build = s('build', input.build, LIMITS.build); const rootCause = s('rootCause', input.rootCause, LIMITS.rootCause);
+    const severityReason = s('severityReason', input.severityReason, LIMITS.severityReason); const originNote = s('originNote', input.originNote, LIMITS.originNote);
+    const severity = typeof input.severity === 'string' ? input.severity.trim().toLowerCase() : '';
+    if (severity && !SEVERITIES.includes(severity)) over.push(`severity is "${clip(input.severity, 40)}"; it is one of low, medium, high or critical, and its reason goes in severityReason`);
+    const evidence = (Array.isArray(input.evidence) ? input.evidence : []).filter((x) => typeof x === 'string');
+    if (evidence.length > LIMITS.evidence) over.push(`evidence has ${evidence.length} files; the limit is ${LIMITS.evidence}`);
+    if (over.length) return { ok: false, error: `Over a limit, so nothing was cut and nothing proposed: ${over.join('; ')}. Shorten those fields (or split the bug) and propose it again.` };
     if (!description && !steps.length && !actual) return { ok: false, error: 'A bug needs its steps, what actually happens, or a description, so a developer can reproduce it.' };
-    const environment = s(input.environment, 600); const build = s(input.build, 600); const severity = s(input.severity, 120); const rootCause = s(input.rootCause, 3000);
-    const origin = ORIGIN_LINE[input.origin] ? input.origin : 'unknown'; const originNote = s(input.originNote, 1500);
+    const origin = ORIGIN_LINE[input.origin] ? input.origin : 'unknown';
+    const sev = severity ? `Severity: ${severity}.${severityReason ? ` ${severityReason}` : ''}` : severityReason ? `Severity: ${severityReason}` : '';
     const body = [description, steps.length ? `Steps to reproduce:\n${steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '', expected ? `Expected: ${expected}` : '', actual ? `Actual: ${actual}` : '',
-      [environment ? `Environment: ${environment}` : '', build ? `Build: ${build}` : ''].filter(Boolean).join('\n'), rootCause ? `Root cause: ${rootCause}` : '', ORIGIN_LINE[origin](key, originNote), severity ? `Severity: ${severity}` : '', `Found while testing ${key}.`].filter(Boolean).join('\n\n').slice(0, BODY_MAX);
+      [environment ? `Environment: ${environment}` : '', build ? `Build: ${build}` : ''].filter(Boolean).join('\n'), rootCause ? `Root cause: ${rootCause}` : '', ORIGIN_LINE[origin](key, originNote), sev, `Found while testing ${key}.`].filter(Boolean).join('\n\n');
+    if (body.length > BODY_MAX) return { ok: false, error: `The bug's body would have ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was cut: shorten the longest fields and propose it again.` };
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
-    const evidence = (Array.isArray(input.evidence) ? input.evidence : []).filter((x) => typeof x === 'string').slice(0, 10);
     const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => clip(x, 200)) };
     const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, attachments, at: now() };
     let out = null;
@@ -474,7 +489,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     editDefect(pid, key, i, { summary, body } = {}) {
       const sm = String(summary ?? '').trim().replace(/\s+/g, ' '); const bd = String(body ?? '').trim();
       if (!sm || !bd) return { ok: false, error: 'A defect needs a summary and a body' };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = clip(sm, 200); x.body = clip(bd, BODY_MAX); x.edited = true; return true; });
+      if (sm.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
+      if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; return true; });
     },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft

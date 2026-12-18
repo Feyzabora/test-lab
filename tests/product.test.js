@@ -442,7 +442,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(!started.tools && !(started.allowedTools ?? []).includes('mcp__testlab__propose_bug'), 'a pipeline run does not get the tool');
     assert(/propose_bug/.test(ASSIST) && /approv/.test(ASSIST), 'the assistant is told to use the tool and that the owner approves');
     const seen0 = jira.seen.length; const w0 = jira.writes.length;
-    const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1610004286)', severity: 'medium', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
+    const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1610004286)', severity: 'medium', severityReason: 'every saved method is affected for screen-reader users', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
     // refused: no summary, a local path in the text, a ticket that is running
     for (const [bad, why] of [[{ ...bug, summary: '  ' }, /summary/i], [{ ...bug, actual: 'see /Users/someone/run/shot.png' }, /local file path/i], [{ summary: 'Only a title' }, /steps|actual|description/i]]) {
       const r = await tool.handler(bad); assert(r.isError && why.test(r.text), `refused: ${r.text}`);
@@ -462,10 +462,24 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // the tool is bound to its ticket: a "key" in the input changes nothing
     assert(!pB.status(P).tickets.some((y) => y.key === 'SHOP-101' && y.draft?.by === 'assistant'));
     // a bug seen only on the PR build, too rarely to compare: its origin is stated as undetermined, with the counts
-    const rx = await tool.handler({ summary: '[Android] Crash when the PayPal tab is closed with X', steps: ['Tap "Pay with PayPal"', 'Tap X as soon as it shows'], expected: 'Back on Checkout, cancel call sent.', actual: 'IllegalStateException: ViewTreeLifecycleOwner not found.', environment: 'com.example.app.debug on UK_STAGING, signed in with ACCOUNT_EMAIL_UK', build: 'PR vc1700000001; main vc1700000002', severity: 'high if it occurs', rootCause: 'InitiateOnlinePaymentChromeTabActivity never calls setContentView.', origin: 'undetermined', originNote: '2 of 20 on the PR build, 0 of 8 on main.' });
+    const rx = await tool.handler({ summary: '[Android] Crash when the PayPal tab is closed with X', steps: ['Tap "Pay with PayPal"', 'Tap X as soon as it shows'], expected: 'Back on Checkout, cancel call sent.', actual: 'IllegalStateException: ViewTreeLifecycleOwner not found.', environment: 'com.example.app.debug on UK_STAGING, signed in with ACCOUNT_EMAIL_UK', build: 'PR vc1700000001; main vc1700000002', severity: 'high', severityReason: 'if it occurs, the app dies mid-payment', rootCause: 'InitiateOnlinePaymentChromeTabActivity never calls setContentView.', origin: 'undetermined', originNote: '2 of 20 on the PR build, 0 of 8 on main.' });
     assert(!rx.isError, rx.text); const crash = t20().draft.defects.at(-1);
-    assert(/Origin: undetermined\. Not shown either way whether SHOP-104 introduced it\. 2 of 20 on the PR build, 0 of 8 on main\./.test(crash.body) && /Root cause: InitiateOnline/.test(crash.body) && /ACCOUNT_EMAIL_UK/.test(crash.body) && /Severity: high if it occurs/.test(crash.body) && !/pre-existing/.test(crash.body), crash.body);
+    assert(/Origin: undetermined\. Not shown either way whether SHOP-104 introduced it\. 2 of 20 on the PR build, 0 of 8 on main\./.test(crash.body) && /Root cause: InitiateOnline/.test(crash.body) && /ACCOUNT_EMAIL_UK/.test(crash.body) && /Severity: high\. if it occurs, the app dies mid-payment/.test(crash.body) && !/pre-existing/.test(crash.body), crash.body);
     assert(pB.dropDefect(P, 'SHOP-104', 1).ok);
+    // nothing a real bug says is cut: a severity reason, root cause or steps as long as a defect audit writes them go
+    // in whole; a field over its limit is refused, naming the field and the limit, never shortened
+    { const reason = `Medium: the customer sees a pending payment for an order they never paid, ${'and checking Orders and retrying works, but some customers will contact support first. '.repeat(3)}End of reason.`;
+      const cause = `${'The return handler reads the session state before the tab result arrives; '.repeat(12)}End of cause.`;
+      const longSteps = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}: ${'tap the control named on screen and wait for the next view to settle '.repeat(2)}`);
+      const rr = await tool.handler({ ...bug, summary: 'Pending payment after leaving the wallet', severity: 'medium', severityReason: reason, rootCause: cause, steps: longSteps, evidence: [] });
+      assert(!rr.isError, rr.text); const full = t20().draft.defects.at(-1).body;
+      assert(full.includes(`Severity: medium. ${reason}`) && full.includes(cause) && full.includes(longSteps[11].trim()), 'every field whole');
+      assert(pB.dropDefect(P, 'SHOP-104', t20().draft.defects.length - 1).ok);
+      for (const [over, field] of [[{ summary: 'x'.repeat(256) }, /summary.*256.*255/i], [{ severityReason: 'y'.repeat(3001) }, /severityReason.*3001.*3000/i], [{ rootCause: 'z'.repeat(8001) }, /rootCause.*8001.*8000/i], [{ severity: 'very bad' }, /severity.*low, medium, high or critical/i], [{ evidence: Array.from({ length: 11 }, () => path.join(ev, 'main-repro.png')) }, /evidence.*11.*10/i]]) {
+        const r = await tool.handler({ ...bug, summary: 'Over a limit', ...over }); assert(r.isError && field.test(r.text), `refused, naming the field: ${r.text}`);
+      }
+      assert(!t20().draft.defects.some((y) => y.summary === 'Over a limit'));
+      const ed2 = pB.editDefect(P, 'SHOP-104', 0, { summary: 'x'.repeat(256), body: 'b' }); assert(!ed2.ok && /255/.test(ed2.error), 'an edit over a limit is refused, not cut'); }
     // the real engine serves the tool in process to that session only, and answers its calls with the handler's text
     { const { createEngine } = require(`${APP}/src/product/engine.js`); const opts = []; let served = null;
       const fakeSdk = () => ({ query: (q) => { opts.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; }, tool: (name, desc, shape, fn) => ({ name, shape, fn }), createSdkMcpServer: (o) => { served = o; return { type: 'sdk', name: o.name }; } });
