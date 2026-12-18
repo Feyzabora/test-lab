@@ -19,7 +19,7 @@ const GROUPS = [
     id: 'machine', title: 'This machine', file: 'qa',
     intro: 'Which part of the pipeline this computer runs, and the checkout it tests from.',
     fields: [
-      { key: legacy.envKey('ROLE'), label: 'Role', options: ['tester', 'developer'], hint: 'tester: trunk, Jira and sign-off. developer: your own draft pull requests.' },
+      { key: legacy.envKey('ROLE'), label: 'Role', options: ['tester', 'developer'], hint: 'tester: the test environment, Jira and sign-off. developer: your own draft pull requests.' },
       { key: legacy.envKey('WORKSPACE'), workspace: true, label: 'Test-automation checkout', folder: true, hint: 'The folder of your test-automation clone. The QA loop keeps its state there.' },
     ],
   },

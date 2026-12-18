@@ -74,7 +74,7 @@ async function discoverJira(client, project) {
   const findAll = (re) => all.filter((x) => re.test(x) && x !== trigger && x !== pass);
   const review = findAll(/review|\bpr\b|pull request|awaiting merge/i);
   if (review.length) suggest.push({ name: 'Before merge', purpose: 'pre-merge', statuses: review, reason: `"${review.join('", "')}" ${review.length === 1 ? 'reads' : 'read'} like the change is still open, so it can be tested on its branch before it merges.` });
-  const shared = findAll(/merged|trunk|staging|deployed|acceptance|\buat\b|release candidate/i);
+  const shared = findAll(/merged|staging|deployed|acceptance|\buat\b|release candidate|test env/i);
   if (shared.length) suggest.push({ name: 'Confirm on a shared environment', purpose: 'confirm', statuses: shared, reason: `"${shared.join('", "')}" ${shared.length === 1 ? 'reads' : 'read'} like the change has reached a shared environment, where fixes can be confirmed.` });
   const prep = findAll(/refined|ready for dev|ready for development|groomed|selected for development/i);
   if (prep.length) suggest.push({ name: 'Plan the testing', purpose: 'prepare', statuses: prep, reason: `"${prep.join('", "')}" ${prep.length === 1 ? 'reads' : 'read'} like work is refined but not built yet: a good time for a test plan and questions.` });

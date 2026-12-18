@@ -21,8 +21,9 @@ const LANES = [
   { id: '0', name: 'Pre-work', hint: 'Questions on the ticket before development' },
   { id: '1', name: 'Draft PR', hint: 'Test the draft pull request' },
   { id: '3-pr', name: 'Fix on PR', hint: 'Re-test a fix on the pull request' },
-  { id: '2', name: 'Trunk', hint: 'Confirm on trunk' },
-  { id: '3-trunk', name: 'Rework on trunk', hint: 'Confirm a Rework on trunk' },
+  // lanes 2 and 3-trunk are named after the project's test environment (lanesFor); the ids stay for stored data
+  { id: '2', name: 'test env', hint: 'Confirm on test env' },
+  { id: '3-trunk', name: 'Rework on test env', hint: 'Confirm a Rework on test env' },
   { id: '4', name: 'Sign-off', hint: 'Proofs, then In test → Tested' },
   { id: 'adhoc', name: 'Ad hoc', hint: 'Runs started outside the pipeline stages' },
   { id: 'unrouted', name: 'Unrouted', hint: 'Queued events with no stage predicted' },
@@ -30,9 +31,16 @@ const LANES = [
 
 const DEFAULT_STATUSES = {
   development: ['In development', 'In code review'],
-  trunk: ['In trunk', 'In production', 'Closed'],
+  testEnv: ['In trunk', 'In production', 'Closed'],
   test: 'In test',
 };
+// the lanes, with the test environment's name ("test env" when none is set)
+const lanesFor = (env) => LANES.map((l) => (l.id === '2' ? { ...l, name: env, hint: `Confirm on ${env}` } : l.id === '3-trunk' ? { ...l, name: `Rework on ${env}`, hint: `Confirm a Rework on ${env}` } : l));
+// the pipeline config's statuses; an older config names the test-env statuses "trunk" (read as testEnv, never written)
+function statusesOf(cfg) {
+  const { trunk, ...own } = cfg?.jira?.statuses ?? {};
+  return { ...DEFAULT_STATUSES, ...own, testEnv: own.testEnv ?? trunk ?? DEFAULT_STATUSES.testEnv };
+}
 
 // ---------- safe readers ----------
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
@@ -71,7 +79,7 @@ function loadSettings(env = process.env) {
   const qaEnv = parseEnv(readText(qaEnvFile) ?? '');
   const expand = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, os.homedir()) : p);
   const workspace = expand(env.TEST_LAB_WORKSPACE ?? file.workspace ?? env[legacy.envKey('WORKSPACE')] ?? qaEnv[legacy.envKey('WORKSPACE')] ?? null);
-  return { workspace, extraRoots: (file.roots ?? []).map(expand), configPath: configPath(), role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
+  return { workspace, extraRoots: (file.roots ?? []).map(expand), configPath: configPath(), testEnv: typeof file.testEnv === 'string' ? file.testEnv : null, role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
 }
 
 // The workspace first, then its parent and siblings that hold runs or evidence.
@@ -281,10 +289,12 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const roots = discoverRoots(settings);
   const ws = roots[0] ?? null;
   const cfg = pluginConfig();
-  const statuses = { ...DEFAULT_STATUSES, ...(cfg?.jira?.statuses ?? {}) };
+  const statuses = statusesOf(cfg);
+  const env = String(settings.testEnv ?? '').trim() || 'test env';
+  const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = cfg?.jira?.site ? `https://${cfg.jira.site}/browse/` : null;
   const pipe = ws ? path.join(ws, '.achilles', 'pipeline') : null;
-  const base = { lanes: LANES, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  const base = { lanes: lanesFor(env), testEnv: env, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !exists(path.join(ws, '.achilles'))) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
@@ -445,13 +455,13 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const watchedParents = new Set(Object.keys(watch.readiness ?? {}));
   const knownParents = new Set([...ticketFiles.map((t) => t.ticket).filter((k) => !parentOf.has(k)), ...parentOf.values(), ...watchedParents]);
   const excluded = new Set(cfg?.fence?.exclude ?? []);
-  const trunkPass = (sub) => stagesBySub.get(sub)?.env === 'trunk' && stagesBySub.get(sub)?.outcome === 'pass';
+  const testEnvPass = (sub) => onTestEnv(stagesBySub.get(sub)?.env) && stagesBySub.get(sub)?.outcome === 'pass';
   const readyToSign = (parent) => {
     const subs = [...parentOf].filter(([, p]) => p === parent).map(([sub]) => sub).filter((sub) => watch.statuses?.[sub] !== undefined || stagesBySub.has(sub));
-    return subs.length > 0 && subs.every(trunkPass);
+    return subs.length > 0 && subs.every(testEnvPass);
   };
   const ranStage0 = new Set(ticketFiles.filter((t) => (t.stages ?? []).some((s) => s.stage === '0' && s.outcome !== 'blocked')).map((t) => t.ticket));
-  const testedOnTrunk = new Set(ticketFiles.flatMap((t) => (t.stages ?? []).filter((s) => s.env === 'trunk' && s.outcome !== 'blocked' && s.subtask).map((s) => s.subtask)));
+  const confirmedOnTestEnv = new Set(ticketFiles.flatMap((t) => (t.stages ?? []).filter((s) => onTestEnv(s.env) && s.outcome !== 'blocked' && s.subtask).map((s) => s.subtask)));
   const pending = new Map();
   for (const e of events.slice(cursor)) if (e.key) pending.set(e.key, e);
   for (const e of pending.values()) {
@@ -463,11 +473,11 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     let why = null;
     if (e.kind === 'pr') lane = rework ? '3-pr' : '1';
     else if (isParent) {
-      if (status === statuses.test) { if (readyToSign(e.key)) lane = '4'; else why = 'In test, but sign-off waits until every subtask has passed on trunk'; }
+      if (status === statuses.test) { if (readyToSign(e.key)) lane = '4'; else why = `In test, but sign-off waits until every subtask has passed on ${env}`; }
       else if (!ranStage0.has(e.key) && (statuses.development.includes(status) || watch.readiness?.[e.key] === 'Ready')) lane = '0';
       else why = `nothing to do for a parent in ${status ?? 'an unknown status'}`;
-    } else if (statuses.trunk.includes(status)) {
-      if (testedOnTrunk.has(e.key)) why = 'already confirmed on trunk';
+    } else if (statuses.testEnv.includes(status)) {
+      if (confirmedOnTestEnv.has(e.key)) why = `already confirmed on ${env}`;
       else lane = rework ? '3-trunk' : '2';
     } else if (statuses.development.includes(status)) lane = rework ? '3-pr' : '1';
     else why = status ? `no stage for a subtask in ${status}` : 'status unknown';
@@ -788,7 +798,7 @@ function ticketDetail(model, key) {
 
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { lanesFor, statusesOf, readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();

@@ -29,7 +29,9 @@ const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : In
 const when = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const bytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
 const lane = (id) => state.model.lanes.find((l) => l.id === id) ?? { id, name: id };
-const laneChip = (id, predicted) => `<span class="chip lane" data-lane="${esc(id)}" title="${esc(lane(id).hint ?? '')}">${esc(id.length <= 7 && id !== 'adhoc' && id !== 'unrouted' ? `${id} · ` : '')}${esc(lane(id).name)}${predicted ? ' ?' : ''}</span>`;
+// a lane's stage number as shown: the stored ids 3-pr and 3-trunk both read 3 (their names tell them apart)
+const laneTag = (id) => String(id).replace(/^3-(pr|trunk)$/, '3');
+const laneChip = (id, predicted) => `<span class="chip lane" data-lane="${esc(id)}" title="${esc(lane(id).hint ?? '')}">${esc(id.length <= 7 && id !== 'adhoc' && id !== 'unrouted' ? `${laneTag(id)} · ` : '')}${esc(lane(id).name)}${predicted ? ' ?' : ''}</span>`;
 
 function glyph(it) {
   if (it.status === 'active') return { cls: 'active', ch: '●', label: 'in progress' };
@@ -90,7 +92,7 @@ function renderSide() {
   html += row('data-lane', '', 'Every lane', count(inStatus), !state.lane, '<span class="g idle">∗</span>');
   for (const l of state.model.lanes) {
     const n = count((i) => i.lane === l.id && inStatus(i));
-    html += `<button class="side-row ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}" title="${esc(l.hint)}"><span class="chip lane" data-lane="${esc(l.id)}">${esc(l.id.length <= 7 && !['adhoc', 'unrouted'].includes(l.id) ? l.id : '~')}</span><span>${esc(l.name)}</span><span class="n">${n}</span></button>`;
+    html += `<button class="side-row ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}" title="${esc(l.hint)}"><span class="chip lane" data-lane="${esc(l.id)}">${esc(l.id.length <= 7 && !['adhoc', 'unrouted'].includes(l.id) ? laneTag(l.id) : '~')}</span><span>${esc(l.name)}</span><span class="n">${n}</span></button>`;
   }
   const t = Object.values(state.model.tickets);
   html += '<div class="side-h">TOTALS</div>';

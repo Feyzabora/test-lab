@@ -709,6 +709,16 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
+      // 13 the Loop's lanes are named after the project's test environment (staging here); "trunk" shows nowhere
+      {
+        const lanes = await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 800)); state.model = await window.lab.model(); return JSON.stringify(state.model.lanes.filter((l) => ['2', '3-trunk'].includes(l.id)).map((l) => [l.name, l.hint])); })()`);
+        await js(`(() => { closeStudio(); renderLoop(); renderSide(); renderMain(); })()`); await wait(400);
+        const shown = await js(`document.body.innerText`);
+        await shot('13-loop-test-env'); await js(`openStudio()`); await until(`studio.open`);
+        const env = await js(`(project()?.environments ?? []).find((e) => e?.name)?.name ?? null`);
+        log('13 lanes named after the test env', env, ':', lanes, '| "trunk" on screen:', /trunk/i.test(shown));
+        if (lanes !== JSON.stringify([[env, `Confirm on ${env}`], [`Rework on ${env}`, `Confirm a Rework on ${env}`]]) || /trunk/i.test(shown)) throw new Error(`the Loop still says trunk, or its lanes are not named after ${env}: ${lanes}`);
+      }
       // 3k every key the shortcuts list names works from Projects: j/k move, r is the run control, c the console, ","
       // Settings, Esc closes what is open; a key the list does not name does nothing there
       {
