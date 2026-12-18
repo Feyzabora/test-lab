@@ -42,6 +42,7 @@ SHOP-101  Checkout with a saved card                      ready for approval
 - [The board](#the-board)
 - [Safety](#safety)
 - [Attach to an existing QA loop](#attach-to-an-existing-qa-loop)
+- [Notifications](#notifications)
 - [Configuration](#configuration)
 - [Development](#development)
 - [License](#license)
@@ -248,6 +249,14 @@ Where it is kept: `coordinator-settings.json` in Test Lab's data folder (`keepRu
 
 **Console limits.** The terminal uses `node-pty`, which ships ready-made for macOS and Windows; on Linux it is compiled at install and needs build tools. Only macOS has been run. The console needs Claude Code 2.1 or later (`claude attach`).
 
+## Notifications
+
+Test Lab tells you, once per event, when a run has waited a minute for your answer, a draft (or a bug the assistant proposed) is ready for your approval, a run did not finish, posting to Jira or GitHub failed, the QA coordinator stopped or needs your OK, and when Achilles was updated. Clicking a notification opens that ticket in Projects, or the console for the coordinator. Each kind can be switched off in Settings → Notifications (all are on by default; kept in `notifications.json` in Test Lab's data folder).
+
+macOS decides whether an app may notify and does not tell the app. "send a test notification" in Settings shows what macOS did with one: taken (if you still saw nothing, notifications for Test Lab are off or a Focus mode is on), refused, or no answer. "open System Settings → Notifications → Test Lab" opens that pane.
+
+In development the app runs from Electron's own bundle, which `scripts/dev-name.js` (run at install and before `npm start`) renames to "Test Lab" and gives its own bundle id, `com.civitas-cerebrum.testlab.dev`, re-signing it ad hoc so its signature covers the change. macOS then lists, asks about and remembers notifications for Test Lab itself instead of the shared `com.github.Electron`. Anything that knew the app by its old id needs it again: macOS asks once for notification permission, and a tool that was given access to the app by bundle id (computer use, for example) needs that access again for `com.civitas-cerebrum.testlab.dev`. The window checks' headless clone of the bundle gets yet another id, `com.civitas-cerebrum.testlab.windowcheck`, so a test run never registers as your Test Lab, and its notifications are recorded, never shown.
+
 ## Configuration
 
 **Keys.** `j`/`k` move · `Enter` open · `Esc` close · `/` search · `b` board · `1`–`6` tabs · `r` refresh · `←`/`→` in the viewer · `p` projects · `c` chat · `,` settings
@@ -309,6 +318,7 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | `TEST_LAB_WORKSPACE` | The checkout the loop views read. |
 | `TEST_LAB_COORDINATOR_JOB` | Treat this Claude Code job as the loop's coordinator (unpackaged only). |
 | `TEST_LAB_SESSIONS_HOME` | Read Claude Code's background sessions from this folder instead of the home folder (unpackaged only). |
+| `TEST_LAB_NOTIFY_FAIL` | Window checks: the recorded notifications report this refusal instead of being taken. |
 | `TEST_LAB_HEALTH_MS` | Check the coordinator this often instead of every 20 seconds (unpackaged only; the window checks). |
 
 Window checks never start a real coordinator. With `TEST_LAB_HARNESS` set, Test Lab starts one only when `TEST_LAB_CLAUDE_BIN` names a stand-in: `tests/fake-claude-tui.js` keeps its sessions in `TEST_LAB_SESSIONS_HOME` and logs each call to `TEST_LAB_CLAUDE_LOG`, and `tests/fake-lets-code.js` logs relayed messages to `TEST_LAB_LETS_CODE_LOG`. `TEST_LAB_CLAUDE_CONFIG` stands in for `~/.claude.json` (unpackaged only): the stand-in refuses `--bg` in or with an untrusted folder, refuses every start while a `refuse-trust` file is in its sessions folder, and fails a start with the text of a `fail-start` file in its sessions folder.

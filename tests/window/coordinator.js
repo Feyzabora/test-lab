@@ -264,6 +264,12 @@ module.exports = (win, app) => {
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
         await until(() => js("!document.querySelector('#coord-ask')?.innerText"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
+        // the coordinator's ask notified once (over many checks), and clicking it opens the console
+        const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
+        log('p5 notified "needs your OK":', asked.length, 'time(s)');
+        check(asked.length === 1, `the coordinator's ask notified ${asked.length} times`);
+        await js('closeChat()'); await js('openStudio()'); await wait(300); asked[0].emit('click');
+        await until(() => js('chat.open && !studio.open'), 6000, 'the console opened from the notification');
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // plan B when Claude Code's settings cannot be read safely: nothing is written, the reason shows with try again;

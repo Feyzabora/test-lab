@@ -65,10 +65,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const back = projects.save(saved.project); assert(back.ok); Object.assign(saved, back);
   console.log('3c preview address: a missing one and a malformed one get different messages; a valid one is kept trimmed');
   assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
-  const notes = []; let started = null; let starts = 0;
+  const notes = []; const noteEvents = []; let started = null; let starts = 0;
   const fake = createFakeEngine();
   const engine = { start: (o) => { started = o; starts += 1; return fake.start(o); } };
-  const pipe = createPipeline({ dir: `${dir}/state`, projects, vault, engine, jiraFor: () => client, onChange: () => {}, notify: (n) => notes.push(n.title) });
+  const pipe = createPipeline({ dir: `${dir}/state`, projects, vault, engine, jiraFor: () => client, onChange: () => {}, notify: (n) => { notes.push(n.title); noteEvents.push(n); } });
   assert((await pipe.poll(pid)).ok);
   let st = pipe.status(pid);
   assert.deepEqual(st.tickets.map((t) => t.key).sort(), ['SHOP-101', 'SHOP-102', 'SHOP-104']);
@@ -91,6 +91,13 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   let t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'));
   assert.equal(jira.writes.length, 0, 'nothing is posted before approval');
   console.log('4 run asked a permission and a question, then drafted:', t.draft.verdict, '|', t.draft.summary, '| writes so far:', jira.writes.length, '| notices:', notes.join(' / '));
+  // what notifies: each question after a minute, only while it waits; the draft once, by its fingerprint; each opens the ticket
+  { const asks = noteEvents.filter((n) => n.kind === 'needs-you'); const ready = noteEvents.filter((n) => n.kind === 'approval');
+    assert.equal(asks.length, 2, 'the permission and the question'); assert(asks.every((n) => n.delayMs === 60000 && n.still() === false && n.target.key === 'SHOP-101' && n.target.pid === pid), 'a question notifies after a minute, and not once answered');
+    assert.equal(ready.length, 1); assert.equal(ready[0].id, `${pid}:SHOP-101:${t.draft.sha}`); assert.deepEqual(ready[0].target, { screen: 'ticket', pid, key: 'SHOP-101' });
+    assert(noteEvents.every((n) => n.kind && n.id && n.title), 'every notification has a kind and an id');
+    const before = noteEvents.length; assert.equal((await pipe.post(pid, 'SHOP-101', 'deadbeefdeadbeef')).ok, false); assert.equal(noteEvents.length, before, 'a refused approval click is not a failed post'); }
+  console.log('4n notifications: questions after a minute while unanswered, the draft once by its fingerprint, opening the ticket');
   assert.equal((await pipe.post(pid, 'SHOP-101', 'deadbeefdeadbeef')).ok, false);
   const edited = pipe.editDraft(pid, 'SHOP-101', `${t.draft.text}\n\n- Edited by the tester.`);
   assert.equal((await pipe.post(pid, 'SHOP-101', t.draft.sha)).ok, false, 'the old fingerprint no longer approves');
@@ -187,7 +194,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(P.practices.defects.labels, ['qa-found']);
     assert(stageJql(P, allStages(P)[0]).includes('status not in ("Done")') && stageJql(P, allStages(P)[0]).includes('labels not in ("no-qa")'));
     let spied = null; const eng = { start: (o) => { spied = o; return createFakeEngine().start(o); } };
-    const pipe5 = createPipeline({ dir: `${dir}/state5`, projects, vault, engine: eng, jiraFor: () => client, githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), onChange: () => {} });
+    const notes5 = [];
+    const pipe5 = createPipeline({ dir: `${dir}/state5`, projects, vault, engine: eng, jiraFor: () => client, githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), onChange: () => {}, notify: (n) => notes5.push(n) });
     const answer = (pp) => () => { const a = pp.status(pid).active; for (const q of a?.requests ?? []) pp.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return null; };
     jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
     await pipe5.poll(pid);
@@ -206,7 +214,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(jira.writes.length, n1);
     // the ticket was closed in Jira meanwhile: the never-touch rule holds at posting time
     jira.issues['SHOP-102'].fields.status.name = 'Done';
-    const refused = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert.equal(refused.ok, false); assert(/never touches/.test(refused.error)); assert.equal(jira.writes.length, n1);
+    const refused = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert.equal(refused.ok, false); assert(/never touches/.test(refused.error));
+    { const pf = notes5.filter((n) => n.kind === 'post-failed'); assert.equal(pf.length, 1, 'a post that did not go through notifies once'); assert(/never touches/.test(pf[0].body) && pf[0].target.key === 'SHOP-102'); } assert.equal(jira.writes.length, n1);
     jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
     const posted = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert(posted.ok, JSON.stringify(posted));
     const w = jira.writes.slice(n1);
@@ -794,5 +803,34 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');
     console.log('20d no double work: a project run refuses a ticket the coordinator holds (', queued.join(', '), '), the queue skips it with the reason; the coordinator is told what the runs hold');
   }
+  { console.log('22 notifications: one per event, a kind switched off stays quiet, a waiting one is dropped when its subject is gone, the test notification reports what macOS did');
+    const { createNotifier } = require(`${APP}/src/notify.js`);
+    const shown = []; const timers = [];
+    class N { constructor(o) { this.o = o; this.h = {}; } on(e, f) { this.h[e] = f; } show() { shown.push(this); N.after?.(this); } }
+    N.isSupported = () => true;
+    const clicks = []; const nf = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-nf-')), 'notifications.json');
+    const nt = createNotifier({ Notification: N, file: nf, onClick: (t) => clicks.push(t), setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimer: (i) => { timers[i - 1].f = null; } });
+    assert.deepEqual(Object.values(nt.prefs()), nt.kinds.map(() => true), 'every kind on by default');
+    assert(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready', target: { screen: 'ticket', pid: 'p', key: 'K-1' } }).ok);
+    assert.equal(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready' }).why, 'already'); assert.equal(shown.length, 1, 'one per event');
+    shown[0].h.click(); assert.deepEqual(clicks, [{ screen: 'ticket', pid: 'p', key: 'K-1' }], 'a click opens what it is about');
+    nt.setKind('post-failed', false); assert.equal(nt.event({ kind: 'post-failed', id: 'x', title: 'failed' }).why, 'off'); assert.equal(shown.length, 1);
+    assert.equal(createNotifier({ Notification: N, file: nf }).prefs()['post-failed'], false, 'the switch is kept');
+    let open = true; nt.event({ kind: 'needs-you', id: 'r:q1', title: 'waits', delayMs: 60000, still: () => open });
+    assert.equal(shown.length, 1, 'nothing before the minute'); assert.equal(timers.at(-1).ms, 60000);
+    let gone = false; nt.event({ kind: 'needs-you', id: 'r:q2', title: 'answered', delayMs: 60000, still: () => !gone }); gone = true;
+    for (const x of timers) x.f?.(); assert.deepEqual(shown.map((n) => n.o.title), ['K-1 ready', 'waits'], 'the answered question did not notify');
+    nt.event({ kind: 'needs-you', id: 'r:q3', title: 'cancelled', delayMs: 60000 }); nt.cancel('needs-you', 'r:q3'); for (const x of timers) x.f?.(); assert.equal(shown.length, 2);
+    N.after = (n) => n.h.show?.(); assert.equal((await nt.test()).state, 'shown');
+    N.after = (n) => n.h.failed?.({}, 'denied'); const f = await nt.test(); assert(f.state === 'failed' && /refused/.test(f.text));
+    // the development app's own identity: macOS keeps notification permission per bundle id
+    { const { brandPlist, BUNDLE_ID } = require(`${APP}/scripts/dev-name.js`);
+      const plist = '<dict>\n\t<key>CFBundleDisplayName</key>\n\t<string>Electron</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n\t<key>CFBundleExecutable</key>\n\t<string>Electron</string>\n</dict>';
+      const b = brandPlist(plist);
+      assert(b.includes(`<string>${BUNDLE_ID}</string>`) && !b.includes('com.github.Electron') && (b.match(/<string>Test Lab<\/string>/g) ?? []).length === 2 && b.includes('<key>CFBundleExecutable</key>\n\t<string>Electron</string>'), b);
+      assert.equal(brandPlist(b), b, 'safe to run again');
+      const noDisplay = brandPlist('<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n</dict>');
+      assert(/<key>CFBundleDisplayName<\/key>\n\t<string>Test Lab<\/string>/.test(noDisplay), 'a display name is added when the bundle has none'); }
+    N.after = null; const pending = nt.test({ waitMs: 1 }); timers.at(-1).f(); assert.equal((await pending).state, 'silent', 'no word from macOS: probably off'); }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

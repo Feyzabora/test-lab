@@ -27,6 +27,38 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=edit-queries]').click()`); await until(`studio.open && studio.builder?.disc`); await wait(300);
       log('2 opens at:', await js(`document.querySelector('.s-steps .on').textContent + ' | own query box: ' + document.querySelector('textarea.s-jql')?.value + ' | sheet closed: ' + (document.querySelector('#sheet').hidden || !document.querySelector('#sheet').innerHTML.trim())`));
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'studio-13-from-settings.png'), (await win.webContents.capturePage()).toPNG());
+      // Settings → Notifications: each kind switchable (on by default, kept), a test notification with what macOS did,
+      // and the way to System Settings when it was refused
+      await js('closeStudio()'); await js('openSettings()'); await until(`!!document.querySelector('#notify-settings [data-notify-kind]')`);
+      const kinds = await js(`JSON.stringify([...document.querySelectorAll('[data-notify-kind]')].map((x) => [x.dataset.notifyKind, x.checked]))`);
+      log('17 notification kinds:', kinds);
+      if (!JSON.parse(kinds).every(([, on]) => on) || JSON.parse(kinds).length < 5) throw new Error('not every kind is on by default');
+      await js(`document.querySelector('[data-notify-kind=post-failed]').click()`); await wait(400);
+      const kept = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'notifications.json'), 'utf8')).kinds;
+      log('17b switched off "post failed" → kept:', JSON.stringify(kept), '| still unchecked after redraw:', await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`));
+      if (kept['post-failed'] !== false || !(await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`))) throw new Error('the switch was not kept');
+      const n0 = (global.testLabNotifications ?? []).length;
+      await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/Sent/.test(document.querySelector('#notify-settings .n-status').innerText)`);
+      log('17c test notification →', await js(`document.querySelector('#notify-settings .n-status').innerText`), '| sent:', (global.testLabNotifications ?? []).length - n0);
+      process.env.TEST_LAB_NOTIFY_FAIL = 'Notifications are not allowed for this application';
+      await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/refused/.test(document.querySelector('#notify-settings .n-status').innerText)`);
+      delete process.env.TEST_LAB_NOTIFY_FAIL;
+      const refusedText = await js(`document.querySelector('#notify-settings').innerText.replace(/\\s+/g, ' ')`);
+      log('17d refused →', refusedText.slice(refusedText.indexOf('macOS refused')).slice(0, 220));
+      if (!/macOS refused/.test(refusedText) || !/System Settings → Notifications/.test(refusedText)) throw new Error('a refused notification is not explained');
+      // laid out as read: each switch on its label's line, the status in full lines
+      const lay = JSON.parse(await js(`JSON.stringify((() => { try {
+        const rows = [...document.querySelectorAll('#notify-settings .n-kind')].map((l) => { const c = l.querySelector('input').getBoundingClientRect(); const t = l.querySelector('span').getBoundingClientRect(); return { same: c.top < t.bottom && t.top < c.bottom, gap: t.left - c.right }; });
+        const st = document.querySelector('#notify-settings .n-status').getBoundingClientRect();
+        return { rows, statusWidth: st.width, statusLines: Math.round(st.height / (parseFloat(getComputedStyle(document.querySelector('#notify-settings .n-status')).lineHeight) || 18)) };
+      } catch (e) { return { error: String(e) }; } })())`));
+      if (lay.error) throw new Error(lay.error);
+      log('17f layout: switches on their label line:', lay.rows.every((r) => r.same && r.gap >= 0 && r.gap < 40), '| status', Math.round(lay.statusWidth), 'px,', lay.statusLines, 'lines');
+      if (!lay.rows.every((r) => r.same && r.gap >= 0 && r.gap < 40) || lay.statusWidth < 400 || lay.statusLines > 3) throw new Error(`the notifications section is laid out badly: ${JSON.stringify(lay)}`);
+      await js(`document.querySelector('[data-sheet=notify-system]').click()`); await wait(300);
+      log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
+      if (!(global.testLabOpened ?? []).includes('x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('System Settings → Notifications was not opened');
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });

@@ -42,6 +42,11 @@ contextBridge.exposeInMainWorld('lab', {
   onConsoleExit: on('console-exit'),
   onLoopHealth: on('loop-health'),
   onOpenLoop: on('open-loop'),
+  onNotificationOpen: (fn) => ipcRenderer.on('notification-open', (_e, target) => fn(target)),
+  notifyPrefs: () => ipcRenderer.invoke('notify-prefs'),
+  notifySet: (kind, on) => ipcRenderer.invoke('notify-set', kind, on),
+  notifyTest: () => ipcRenderer.invoke('notify-test'),
+  notifyOpenSystem: () => ipcRenderer.invoke('notify-open-system'),
   studio: {
     state: (...a) => ipcRenderer.invoke('studio-state', ...a),
     claudeKey: (...a) => ipcRenderer.invoke('studio-claude-key', ...a),
