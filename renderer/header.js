@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['↑ ↓  j k', 'move in the list'], ['↵', 'open'], ['Esc', 'close or clear'], ['1–7', 'ticket tabs'], ['← →', 'next tab (in the tab row)'], ['p', 'Projects'], ['c', 'console'], [',', 'Settings'], ['r', 'refresh'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–7', 'ticket tabs'], ['← →  Home End', 'move in the tab row'], ['r', 'run · pause · resume'], ['c', 'console'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
@@ -50,7 +50,7 @@ function renderStatus() {
   if (ready) parts.push(`<span>${ready} ready to post</span>`);
   if (running) parts.push(`<span>${running} running</span>`);
   if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-  parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Click to check Jira now')}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira checked ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+  parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
   const html = parts.join('<span class="sep" aria-hidden="true"> · </span>');
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } // unchanged: keep the nodes (and focus)
   renderSwitcher();
