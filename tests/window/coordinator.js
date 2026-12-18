@@ -222,6 +222,28 @@ module.exports = (win, app) => {
         log('p2 on Projects:', onProjects.slice(0, 160));
         check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
         await shot('coord-project-ask');
+        // the header with the ask, at the owner's width and a narrow one: shown once (no pill beside it), nothing drawn
+        // over anything else
+        await js('closeStudio()');
+        for (const w of [1480, 1100]) {
+          win.setSize(w, 900); await wait(500); await js('refreshHealth()'); await wait(300);
+          const lay = JSON.parse(await js(`JSON.stringify((() => {
+            const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+            const box = (e) => { const r = e.getBoundingClientRect(); return { n: e.id || e.className || e.tagName, l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+            const top = document.querySelector('#top'); const tr = top.getBoundingClientRect();
+            const items = [...top.children].filter(vis).filter((e) => !e.classList.contains('grow'));
+            // #loop clips what does not fit: its parts count as drawn, inside its own box
+            const lr = document.querySelector('#loop').getBoundingClientRect();
+            const clip = (b) => ({ ...b, l: Math.max(b.l, lr.left), r: Math.min(b.r, lr.right) });
+            const parts = [...items.filter((e) => e.id !== 'coord-ask' && e.id !== 'loop').map(box), ...[...document.querySelectorAll('#coord-ask .coord-ask > *')].filter(vis).map(box), ...[...document.querySelectorAll('#loop > *')].filter(vis).map(box).map(clip).filter((b) => b.r - b.l > 1)];
+            const hit = []; for (let i = 0; i < parts.length; i += 1) for (let j = i + 1; j < parts.length; j += 1) { const a = parts[i]; const b = parts[j]; if (a.l < b.r - 1 && b.l < a.r - 1 && a.t < b.b - 1 && b.t < a.b - 1) hit.push(a.n + ' × ' + b.n); }
+            const out = parts.filter((p) => p.r > tr.right + 1 || p.b > tr.bottom + 1).map((p) => p.n);
+            return { hit, out, pill: vis(document.querySelector('#health')), ask: document.querySelectorAll('#coord-ask .coord-ask').length + (document.querySelector('#health').hidden ? 0 : (document.querySelector('#health').innerText.match(/needs your OK/g) ?? []).length), allowShown: !!document.querySelector('#coord-ask [data-chat=allow-ask]') && vis(document.querySelector('#coord-ask [data-chat=allow-ask]')) };
+          })())`));
+          log(`p2b header at ${w}px: overlaps ${JSON.stringify(lay.hit)} | outside ${JSON.stringify(lay.out)} | pill shown ${lay.pill} | asks ${lay.ask} | allow ${lay.allowShown}`);
+          await shot(`coord-header-${w}`);
+          check(!lay.hit.length && !lay.out.length && !lay.pill && lay.ask === 1 && lay.allowShown, `the header at ${w}px draws things over each other or asks twice`);
+        }
         await js('openChat()'); await wait(600);
         const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p3 the console banner:', banner.slice(0, 120));

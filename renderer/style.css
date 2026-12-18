@@ -503,13 +503,23 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .s-dacts { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
 .s-filed, .s-dropped { opacity: .9; }
 /* the coordinator's ask (trust a folder, a failed start): header line, Projects and the console */
-#coord-ask { min-width: 0; }
+/* the header keeps its buttons whole: only the status line, the search box and the ask's title give way */
+#top > * { flex-shrink: 0; }
+#top > #loop { flex: 0 1 auto; min-width: 0; }
+#top > #search { flex: 0 1 250px; min-width: 90px; }
+#top > #coord-ask { flex: 0 1 auto; min-width: auto; }
+#coord-ask:empty { display: none; }
+.coord-ask.top .warn { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.coord-ask.top .btn { flex: none; }
 .coord-ask { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .coord-ask .warn { color: var(--yellow); white-space: nowrap; }
-.coord-ask.top .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
+.coord-ask.top { flex-wrap: nowrap; white-space: nowrap; }
 .coord-ask.studio { padding: 8px 14px; border-bottom: 1px solid var(--line, #333); flex-wrap: wrap; }
 #coord-dialog { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; }
 #coord-dialog .cd-box { background: var(--bg, #111); border: 1px solid var(--line, #333); border-radius: 8px; padding: 18px 20px; width: min(640px, 92vw); display: flex; flex-direction: column; gap: 10px; }
 #coord-dialog h3 { margin: 0; font-size: 15px; }
 #coord-dialog .cd-path { word-break: break-all; }
+#coord-dialog .cd-err { display: block; width: auto; text-align: left; white-space: normal; }
 #coord-dialog .cd-screen { max-height: 160px; overflow: auto; font-size: 11px; background: rgba(255, 255, 255, .04); padding: 8px; margin: 0; white-space: pre-wrap; }
+.coord-ask.top .narrow { display: none; }
+@media (max-width: 1300px) { .coord-ask.top .wide { display: none; } .coord-ask.top .narrow { display: inline; } }

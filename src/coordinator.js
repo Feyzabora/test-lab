@@ -213,7 +213,7 @@ function trusted(configFile, folder) {
 // are dropped and cursor moves read as spaces (Claude Code places words with them).
 function readTrustScreen(raw) {
   const plain = String(raw)
-    .replace(/\x1b\[(\d*)C/g, (_x, n) => ' '.repeat(Math.min(200, Number(n) || 1)))
+    .replace(/\x1b\[(\d*)C/g, (_x, n) => ' '.repeat(Math.min(200, Number(n) || 1))).replace(/\x1b\[\d*G/g, ' ')
     .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, '').replace(/\x1b[()][A-Za-z0-9]|\x1b[=>78DEHM]/g, '')
     .replace(/\r/g, '').replace(/[ \t]+/g, ' ');
   const prompt = /do you trust the files in this folder|trust this folder|is this a project you (created|trust)/i.test(plain);
