@@ -349,6 +349,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       return;
     }
     x.state = state; x.error = note;
+    if (moved) x.status = moved; // what Jira now says, from the post result (the ticket may have left the pickup query)
     if (state === 'posted' || early.length) x.posted = { url, at: now(), sha: approved, movedTo: moved, auto, status: moved || status || x.status, writes: [...early, ...writes] };
   }
 
@@ -397,7 +398,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         }
         if (out.length) done.set(i, out);
       }
-      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; x.posted.writes = x.posted.writes.flatMap((w, i) => done.get(i) ?? [w]); if (done.size && x.posted.writes.some((w) => w.kind === 'move' && w.ok)) x.posted.movedTo = x.posted.writes.find((w) => w.kind === 'move' && w.ok).to; x.error = failNote(x.posted.writes); });
+      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; x.posted.writes = x.posted.writes.flatMap((w, i) => done.get(i) ?? [w]); if (done.size && x.posted.writes.some((w) => w.kind === 'move' && w.ok)) { x.posted.movedTo = x.posted.writes.find((w) => w.kind === 'move' && w.ok).to; x.status = x.posted.movedTo; } x.error = failNote(x.posted.writes); });
       const left = load(pid).tickets[key].posted.writes.filter((w) => !w.ok).length;
       return { ok: true, sent: [...done.values()].flat().filter((w) => w.ok).length, left };
     } finally { retrying.delete(slot); }
