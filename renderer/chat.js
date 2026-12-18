@@ -119,15 +119,18 @@ function coordAskHtml(where) {
   return `<div class="coord-ask ${where}"><b class="warn">△ ${title}.</b> <span class="dim">${esc(pb.why)} ${esc(pb.next)}</span> ${canAllow(h) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></div>`;
 }
 // Allow is offered for the coordinator's own folder only, and only while Claude Code's record does not trust it yet
-const canAllow = (h) => h?.problem?.kind === 'trust' && !h.workspaceTrusted && !!h.workspace && h.problem.folder === h.workspace;
+// (Test Lab decides which: a folder this start needs, found by the check or named by Claude Code when it refused)
+const canAllow = (h) => h?.problem?.kind === 'trust' && !!h.problem.allow;
 // Test Lab's own question; Allow has Test Lab record the person's OK in Claude Code's settings, for that folder only
 function renderAllow() {
   let el = $('#coord-dialog');
   if (!chat.allow) { el?.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
-  const a = chat.allow; const dir = chat.health?.workspace ?? '';
+  const a = chat.allow; const pb = chat.health?.problem;
+  const dir = (pb?.allow ? pb.recordAt ?? pb.folder : null) ?? chat.health?.workspaceRecord ?? chat.health?.workspace ?? '';
+  const asked = pb?.allow ? pb.folder : chat.health?.workspace;
   el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the QA coordinator work in this folder?</h3>
-    <code class="cd-path">${esc(dir)}</code>
+    <code class="cd-path">${esc(dir)}</code>${asked && dir !== asked ? `<p class="dim">The coordinator works in ${esc(asked)}, inside that git checkout; Claude Code keeps its trust at the checkout's root.</p>` : ''}
     <p class="dim">The coordinator runs here, and Claude Code has not been told yet that you trust this folder. Trusting it lets Claude Code sessions read and act on files in it. On Allow, Test Lab records your OK in Claude Code's settings for this folder only, after keeping a copy of those settings.</p>
     ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>` : ''}
     <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
