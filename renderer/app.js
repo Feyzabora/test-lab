@@ -836,8 +836,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'needs') openNeeds();
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') openStudio();
-    else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
-    else if (act === 'health') openWaiting();
+    else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }

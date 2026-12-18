@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('lab', {
   consoleInput: (data) => ipcRenderer.send('console-input', data),
   consoleResize: (size) => ipcRenderer.send('console-resize', size),
   consoleClose: () => ipcRenderer.invoke('console-close'),
+  consolePopout: () => ipcRenderer.invoke('console-popout'),
   onConsoleData: (fn) => ipcRenderer.on('console-data', (_e, d) => fn(d)),
   onConsoleExit: on('console-exit'),
   onLoopHealth: on('loop-health'),

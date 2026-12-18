@@ -681,6 +681,22 @@ app.whenReady().then(() => {
   ipcMain.on('console-input', (_e, data) => { if (term && typeof data === 'string' && data.length < 100_000) term.pty.write(data); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('console-close', () => { closeConsole(); return true; });
+  // the coordinator in a terminal window of its own: the panel lets go first (one attach per session). Under the window
+  // checks only a stubbed terminal (TEST_LAB_TERMINAL_BIN) may run; nothing opens on the screen.
+  ipcMain.handle('console-popout', async () => {
+    const co = coordination(model).coordinator;
+    if (!co || !/^[a-f0-9]{6,12}$/.test(co.job ?? '')) return { ok: false, error: 'No coordinator session is running.' };
+    closeConsole();
+    const claude = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
+    const stub = !app.isPackaged ? process.env.TEST_LAB_TERMINAL_BIN : null;
+    if (!stub && process.env.TEST_LAB_HARNESS) return { ok: false, error: 'No terminal under the window checks.' };
+    const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
+    const [file, args] = stub ? [stub, [claude, 'attach', co.job]]
+      : process.platform === 'darwin' ? ['osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(`${q(claude)} attach ${co.job}`)}`, '-e', 'tell application "Terminal" to activate']]
+        : ['x-terminal-emulator', ['-e', claude, 'attach', co.job]];
+    try { require('node:child_process').spawn(file, args, { detached: true, stdio: 'ignore' }).unref(); } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 200) }; }
+    return { ok: true };
+  });
   ipcMain.handle('pick-folder', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Choose your test-automation checkout' });
     return r.canceled ? null : r.filePaths[0];

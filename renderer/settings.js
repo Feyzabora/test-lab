@@ -52,6 +52,18 @@ function checksHtml() {
 }
 
 // The Jira queries each project picks tickets up with, and its saved filters; edited in the project's workflow step.
+// Settings → Coordinator: the QA Loop session, the ticket watcher and whether Test Lab keeps one running
+function coordinatorHtml() {
+  const h = typeof chat !== 'undefined' ? chat.health : null; if (!h) return '';
+  const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
+  const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
+  return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet'}</span></div>
+    <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'The coordinator watches Jira and claims tickets. Off: it waits for you in the console (ready mode).' : 'Ready mode: the coordinator picks up nothing by itself. On: it watches Jira and claims tickets.')}</div>
+    <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
+    ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
+    <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
+}
 // Settings → Project: what the active project calls its test environment; the Loop's lanes and messages use it
 function projectHtml() {
   const p = (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0];
@@ -140,7 +152,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<b>SETTINGS</b>';
-    body = appHtml() + projectHtml() + queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
+    body = appHtml() + coordinatorHtml() + projectHtml() + queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
     foot = !sheet.data.legacy ? '<span class="grow"></span><span class="dim">Everything else is set up per project under ◆ projects.</span>' : `${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn" data-sheet="onboarding">run onboarding</button><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button>`;
   } else {
     const last = sheet.step === ONBOARD_STEPS.length - 1;

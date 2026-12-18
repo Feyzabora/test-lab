@@ -40,7 +40,11 @@ module.exports = (win, app) => {
         await wait(900);
         const p = await pill(); const hd = await head(); const banner = await js("document.querySelector('#chat .c-banner')?.innerText ?? ''");
         log('c2 status:', h.label, '| pill:', p, '| console:', hd.slice(0, 120), '| banner:', banner || 'none');
-        check(p === '● coordinator ready' && /QA Loop · ready/.test(hd) && /ticket watcher: off/.test(hd) && /keep running: on/.test(hd) && !/watcher not running/.test(banner + p), 'the console does not show ready');
+        // the switches live in Settings → Coordinator (step 10: the console header holds only its four icon buttons)
+        await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator]')"), 8000, 'Settings → Coordinator');
+        const sw0s = await js("JSON.stringify([...document.querySelectorAll('#sheet [data-group=coordinator] .toggle')].map((b) => b.getAttribute('aria-label') + ': ' + b.getAttribute('aria-pressed')))");
+        log('c2 Settings → Coordinator:', sw0s);
+        check(p === '● coordinator running' && /QA Loop · Claude Code session [a-f0-9]+ · ready/.test(hd) && sw0s === JSON.stringify(['Ticket watcher: false', 'Keep a coordinator running: true']) && !banner, 'the console does not show ready');
         await shot('coordinator-ready');
         // c3 later polls start nothing more
         await wait(2500);
@@ -48,16 +52,16 @@ module.exports = (win, app) => {
         check(bgs().length === 1 && jobs().length === 1, 'a second coordinator was started');
         // c4 the watcher switch: the same session is continued with the watching prompt
         const job = jobs()[0];
-        await js("document.querySelector('#chat [data-chat=watcher]').click()");
+        await js("document.querySelector('#sheet [data-chat=watcher]').click()");
         const sw0 = Date.now(); const before0 = bgs().length;
         await until(async () => { const x = await health(); return bgs().length > before0 && x.mode === 'watching' && ['idle', 'working'].includes(x.status); }, 15000, 'watching');
         log('   switched in', Date.now() - sw0, 'ms');
-        const sw = calls().slice(-2);
+        const sw = calls().filter((c) => c.argv[0] !== 'attach').slice(-2); // the open console re-attaches by itself
         log('c4 watcher on:', sw.map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill(), '| saved:', prefs().watcher);
         check(sw[0].argv.join(' ') === `stop ${job}` && sw[1].argv.includes('--resume') && /mode: watching/.test(sw[1].argv.at(-1)) && /resume the QA pipeline/.test(sw[1].argv.at(-1)), 'the switch did not continue the coordinator with the watching prompt');
         check(prefs().watcher === true && jobs().length === 1, 'the choice was not kept, or a copy was started');
         await wait(800); await js('renderChat()');
-        check(/watching Jira/.test(await head()) && /ticket watcher: on/.test(await head()), 'the console does not say watching');
+        check(/watching Jira/.test(await head()) && await js("document.querySelector('#sheet [aria-label=\"Ticket watcher\"]')?.getAttribute('aria-pressed')") === 'true', 'the console does not say watching');
         // c5 no double work: a ticket the coordinator holds is refused by the project run, and the switch is refused while it holds one
         const claim = path.join(process.env.TEST_LAB_WORKSPACE, '.achilles', 'pipeline'); fs.mkdirSync(claim, { recursive: true });
         fs.writeFileSync(path.join(claim, 'current.json'), JSON.stringify({ run: 'pipe-150', ticket: 'SHOP-150', stage: '2', claimedAt: '2026-12-18T09:00:00Z' }));
@@ -72,9 +76,9 @@ module.exports = (win, app) => {
         fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
         // c6 switched off again: ready
         const before = bgs().length;
-        await js('(async () => { await refreshHealth(); renderChat(); document.querySelector("#chat [data-chat=watcher]").click(); })()');
+        await js('(async () => { await refreshHealth(); renderChat(); renderSheet(); document.querySelector("#sheet [data-chat=watcher]").click(); })()');
         await until(async () => bgs().length > before && (await health()).status === 'ready', 10000, 'ready again');
-        log('c6 watcher off:', calls().slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
+        log('c6 watcher off:', calls().filter((c) => c.argv[0] !== 'attach').slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
         check(/mode: ready/.test(bgs().at(-1).argv.at(-1)) && prefs().watcher === false && jobs().length === 1, 'not back in ready mode in the same session');
         // r the ticket assistant hands a request to the coordinator: a card Test Lab makes, sent only on a click
         const sent = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
@@ -124,14 +128,18 @@ module.exports = (win, app) => {
           check(sent().length === n0 && /Not sent/.test(after) && !/Send to coordinator/.test(after), "Don't send sent something, or the card does not say it was not sent");
         }
         // c7 stopped by the person: stays stopped
-        await js('(async () => { await refreshHealth(); renderChat(); document.querySelector("#chat [data-chat=control][data-action=stop]").click(); })()');
-        await until(() => js("!!document.querySelector('#chat [data-chat=control-yes]')"), 4000, 'the stop confirmation');
-        await js("document.querySelector('#chat [data-chat=control-yes]').click()");
+        // the header's Stop coordinator icon, behind Test Lab's confirm
+        await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
+        await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');
+        const stopAsk = await js("document.querySelector('#overlay .dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
         await until(async () => (await health()).status === 'down', 8000, 'stopped');
         const n = bgs().length; await wait(3000);
         await js('(async () => { await refreshHealth(); renderChat(); })()');
-        log('c7 stopped by you: starts in 3 s of polls:', bgs().length - n, '| saved:', prefs().stoppedByUser, '| pill:', await pill(), '| banner:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
-        check(bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
+        const startBar = await js("document.querySelector('#chat .c-start')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('c7 stopped by you (asked:', stopAsk.slice(0, 40), '): starts in 3 s of polls:', bgs().length - n, '| saved:', prefs().stoppedByUser, '| pill:', await pill(), '| Start bar:', startBar.slice(0, 140));
+        check(/^Stop .*\?/.test(stopAsk) && bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
+        check(/is stopped/.test(startBar) && /you stopped it/.test(startBar) && /claude .*--resume/.test(startBar) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]') && !document.querySelector('#chat [aria-label=\"Stop coordinator\"]')"), 'the stopped console has no Start bar naming the command');
         await shot('coordinator-stopped-by-you');
         // r4 a request while the coordinator is off: the card offers to start it, and sends nothing
         await js(`askTicket('SHOP-101', 'please rerun it once more')`);
@@ -159,7 +167,7 @@ module.exports = (win, app) => {
         await js('openChat()'); await wait(900);
         log('s1 launch after the person stopped it: starts:', bgs().length, '| status:', h.status, h.label, '| pill:', await pill(), '| console:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
         check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
-        check(h.status === 'down' && h.stoppedByUser && /continue the loop/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the console does not say it was stopped by you, with a way to continue it');
+        check(h.status === 'down' && h.stoppedByUser && /is stopped/.test(await js("document.querySelector('#chat .c-start')?.innerText ?? ''")) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]')"), 'the console does not say it was stopped by you, with a way to continue it');
       } else if (which === 'trust') {
         // Claude Code does not trust Test Lab's data folder yet: no doomed start, the plain reason and a way to say yes
         const dataDir = path.join(data, 'coordination');
@@ -186,11 +194,13 @@ module.exports = (win, app) => {
         }
         await wait(1500);
         const h = await health();
-        await js('typeof closeStudio === "function" && closeStudio()'); await js('openChat()'); await wait(900); await js('(async () => { await refreshHealth(); renderChat(); })()');
-        const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        // no coordinator session yet: no console and no pill; the ask is on Projects and in the status line (step 10)
+        const opened = await js('openChat()'); await wait(400); await js('(async () => { await refreshHealth(); renderStudio(); })()');
+        const banner = await js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        check(!opened && !(await js('chat.open')), 'a console opened without a coordinator session');
         log('t1 data folder not trusted → starts tried:', bgs().length, '| status:', h.label, '| pill:', await pill(), '| banner:', banner.slice(0, 160));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
-        check(h.problem?.kind === 'trust' && fs.realpathSync(h.problem.folder) === fs.realpathSync(dataDir) && /needs your OK/.test(await pill()) && /let it use the folder/.test(banner) && /try again/.test(banner) && banner.includes(dataDir), 'the console does not say why and what to do');
+        check(h.problem?.kind === 'trust' && fs.realpathSync(h.problem.folder) === fs.realpathSync(dataDir) && /needs your OK/.test(await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''")) && /let it use the folder/.test(banner) && /try again/.test(banner) && banner.includes(dataDir), 'the console does not say why and what to do');
         // the setup's Review step offers the same, and its button opens Claude Code in that folder in the console
         await js('closeChat()'); await js('openStudio()'); await wait(800);
         await js('(() => { studio.builder ??= newBuilder(); studio.builder.step = BUILD_STEPS.indexOf("review"); renderStudio(); })()'); await wait(300);
@@ -218,9 +228,9 @@ module.exports = (win, app) => {
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
-        check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the real reason is not shown with try again');
+        check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''")), 'the real reason is not shown with try again');
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
-        const t0 = Date.now(); await js("document.querySelector('#chat [data-chat=retry]').click()");
+        const t0 = Date.now(); await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| args have the data folder:', bgs().at(-1).argv.includes(dataDir) || bgs().at(-1).argv.includes(fs.realpathSync(dataDir)));
         check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
@@ -237,12 +247,12 @@ module.exports = (win, app) => {
         log('r2 no Allow when the record says trusted:', !(await js("!!document.querySelector('[data-chat=allow-ask]')")));
         check(!(await js("!!document.querySelector('[data-chat=allow-ask]')")), 'Allow offered for a folder Claude Code already trusts');
         await js('(async () => { await refreshHealth(); renderChat(); })()');
-        await js("document.querySelector('#chat [data-chat=retry]').click()"); await wait(2500);
+        await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()"); await wait(2500);
         log('r3 try again (still refused) → attempts:', bgs().length);
         check(bgs().length === 2, `try again is not exactly one attempt: ${bgs().length}`);
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'refuse-trust'));
         await js('(async () => { await refreshHealth(); renderChat(); })()');
-        await js("document.querySelector('#chat [data-chat=retry]').click()");
+        await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
         check(bgs().length === 3 && jobs().length === 1, 'not one coordinator after try again');
@@ -262,10 +272,11 @@ module.exports = (win, app) => {
         log('p2 on Projects:', onProjects.slice(0, 160));
         check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
         await shot('coord-project-ask');
-        await js('openChat()'); await wait(600);
-        const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('p3 the console banner:', banner.slice(0, 120));
-        check(/needs your OK/.test(banner) && /let it use the folder/.test(banner), 'the console does not show the ask');
+        // p3 (step 10: no coordinator session, no console): the console does not open; the ask stays in the status line
+        const opened = await js('openChat()'); await wait(600);
+        const line = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''");
+        log('p3 no console without a session:', !opened, '| status line still asks:', line);
+        check(!opened && /needs your OK/.test(line), 'the ask left the status line, or a console opened without a session');
         await js('closeChat()'); await js('openStudio()'); await wait(600);
         await js("document.querySelector('#studio .coord-ask [data-chat=allow-ask]').click()"); await wait(300);
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
