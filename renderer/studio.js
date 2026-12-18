@@ -82,12 +82,16 @@ async function openQueries(pid) {
   await enterStep(); renderStudio();
   if (studio.builder?.step === 3) $('#studio .s-jql')?.scrollIntoView({ block: 'center' });
 }
-function closeStudio() { studio.open = false; renderStudio(); }
+// the project switcher's "+ New project…" and "Edit this project's setup…"
+function startNew() { studio.open = true; studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); renderStudio(); }
+async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else studio.builder.step = 2; await enterStep(); renderStudio(); }
+function closeStudio() { studio.open = false; renderStudio(); renderSwitcher(); }
 
 /* ---------- workflow builder ---------- */
 const field = (label, input, hint = '') => `<label class="field"><span class="fl">${label}</span><span class="fi">${input}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</label>`;
 const text = (path, ph = '', type = 'text') => `<input type="${type}" data-b="${path}" value="${esc(getPath(studio.builder, path) ?? '')}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
-const select = (path, options, { empty = null } = {}) => { const cur = getPath(studio.builder, path) ?? ''; return `<select data-b="${path}" data-rerender="1">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`; };
+// every select carries the icon set's chevron, with room on its right (see .sel in style.css)
+const select = (path, options, { empty = null } = {}) => { const cur = getPath(studio.builder, path) ?? ''; return `<span class="sel"><select data-b="${path}" data-rerender="1">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`; };
 
 // The same query the main process builds, shown as the person makes their choices.
 function builtJql(b) {
@@ -222,7 +226,7 @@ function coordinatorSetup() {
 function reviewWarnings(b) {
   const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
   const stages = allBuilderStages(b);
-  if (b.wf.posting === 'auto') out.push('Automatic posting is on: comments, defects and status moves go to Jira as soon as a run ends, without your approval. Choose "I approve every comment before it is posted" on the Workflow step unless that is what you want.');
+  if (b.wf.posting === 'auto') out.push('Automatic posting is on: comments, bugs and status moves go to Jira as soon as a run ends, without your approval. Choose "I approve every comment before it is posted" on the Workflow step unless that is what you want.');
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   const owner = new Map();
   for (const st of stages) {
@@ -464,7 +468,7 @@ function runRowHtml(t, active, canRun) {
 }
 function ticketPane() {
   const t = ticket(); const p = project();
-  if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while the loop is on; "check Jira now" looks at once.`}</div>`;
+  if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto-run is on; "Jira checked" in the header looks at once.`}</div>`;
   const active = studio.status.active?.key === t.key ? studio.status.active : null;
   const d = t.draft;
   const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
@@ -530,13 +534,7 @@ function boardHtml() {
     const need = t.state === 'needs-you' || t.state === 'awaiting-approval';
     list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${need ? `<span class="g need-sign" title="${t.state === 'needs-you' ? 'needs you: the run asks something' : 'ready to post'}">⚠</span>` : `<span class="g ${STATE_CLASS[t.state]}">●</span>`}<b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
   }
-  return `<div class="s-bar"><span class="g ${st.on ? 'run' : 'idle'}">●</span> <b>${st.on ? 'The loop is on' : 'The loop is off'}</b>
-      <span class="dim">${st.on ? `checking ${esc(p.jira.projectKey)} every ${p.workflow.pollMinutes} min · one ticket at a time` : 'tickets run only when you press run'}${st.lastPoll ? ` · Jira checked ${esc(ago(st.lastPoll))}` : ''}</span>
-      ${st.tickets.some((x) => x.state === 'paused') ? `<span class="s-count" data-count="paused">${st.tickets.filter((x) => x.state === 'paused').length} paused</span>` : ''}
-      ${st.lastError ? `<span class="g fail">${esc(st.lastError)}</span>` : ''}<span class="grow"></span>
-      <button class="btn" data-s="poll" ${studio.busy === 'poll' ? 'disabled' : ''}>${studio.busy === 'poll' ? 'checking…' : 'check Jira now'}</button>
-      <button class="btn ${st.on ? '' : 'primary'}" data-s="toggle">${st.on ? 'turn the loop off' : 'turn the loop on'}</button></div>
-    ${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
+  return `${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
     <div class="s-cols"><div class="s-list"><div class="filters" style="padding:6px 16px 0"><button class="${studio.filter == null ? 'on' : ''}" data-s="filter" data-i="">queue</button><button class="${studio.filter === 'sprint' ? 'on' : ''}" data-s="filter" data-i="sprint" title="Every ticket in ${esc(p.jira.projectKey)}'s open sprint">sprint</button>${(p.filters ?? []).map((f, i) => `<button class="${studio.filter === i ? 'on' : ''}" data-s="filter" data-i="${i}" title="${esc(f.jql)}">${esc(f.name)}</button>`).join('')}<input id="s-find" class="${studio.filter === 'search' ? 'on' : ''}" type="search" placeholder="find a ticket: key, number or words ↵" title="Find a ticket: a key, a number or words, then Enter" value="${esc(studio.findText ?? '')}" spellcheck="false"></div>${studio.filter != null ? filterList() : list || '<div class="dim" style="padding:12px">Nothing yet.</div>'}</div><div class="s-pane">${ticketPane()}</div></div>`;
 }
 
@@ -552,7 +550,7 @@ function restoreCaret(el, c) {
 function renderStudio() {
   const el = $('#studio');
   el.hidden = !studio.open;
-  if (!studio.open) return;
+  if (!studio.open) { renderStatus(); return; }
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
   const dEl = document.activeElement?.closest?.('#studio') && (document.activeElement.dataset.defectSummary != null ? `[data-defect-summary="${document.activeElement.dataset.defectSummary}"]` : document.activeElement.dataset.defectBody != null ? `[data-defect-body="${document.activeElement.dataset.defectBody}"]` : null); const dCaret = dEl ? caretOf(document.activeElement) : null;
   const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
@@ -562,15 +560,13 @@ function renderStudio() {
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   studio.lastView = view;
   holdScroll(el, () => {
-  el.innerHTML = `<div class="s-head"><b>PROJECTS</b>
-      ${d?.projects.length && !studio.builder ? `<select data-s-change="project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name)} · ${esc(p.jira.projectKey)}</option>`).join('')}</select><button class="btn" data-s="edit">edit setup</button><button class="btn" data-s="new">+ project</button>` : ''}
-      ${d?.demo ? '<span class="pill stale">demo engine</span>' : d?.engine ? `<span class="dim" style="letter-spacing:0" title="${esc(d.canRun ? 'Runs can start' : 'Runs cannot start yet; see the project setup')}">${d.engine.mode === 'api-key' ? 'API key' : `Claude Code${d.engine.claude?.plan ? ` · ${esc(d.engine.claude.plan)} plan` : ''}`}${d.canRun ? '' : ' <span class="g warn">not ready</span>'}</span>` : ''}<span class="grow"></span>${d?.achilles ? `<span class="dim" style="letter-spacing:0" title="${esc(d.achilles.note ?? (d.achilles.source === 'updated' ? 'Updated from the registry' : 'The copy that came with Test Lab'))}">Achilles ${esc(d.achilles.version)}${d.achilles.needsApp ? ' <span class="g warn">newer needs a Test Lab update</span>' : ''}</span><button class="btn" data-s="achilles-auto" title="Achilles is checked for a newer release each time Test Lab starts">auto-update ${d.achilles.auto ? 'on' : 'off'}</button>` : ''}<button class="x" data-s="close">esc ✕</button></div>
-    ${studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
   if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
   if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
+  renderStatus();
 }
 
 /* ---------- events ---------- */
@@ -586,7 +582,9 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.engine && studio.builder) { await S().engine({ mode: e.target.dataset.engine }); studio.builder.claude.error = null; await loadStudio(); return renderStudio(); }
   if (e.target.dataset?.bc && studio.builder) { setPath(studio.builder, e.target.dataset.bc, e.target.checked); return renderStudio(); }
   if (e.target.dataset?.sSecret != null && studio.builder) { const x = studio.builder.properties[Number(e.target.dataset.sSecret)]; x.secret = e.target.checked; if (x.secret) x.valueSet = false; return renderStudio(); }
-  if (e.target.dataset?.sChange === 'project') { studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
+  if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
+  if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
+  if (e.target.dataset?.sChange === 'project') { studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
   const path = e.target.dataset?.b;
   if (!path || !studio.builder) return;
   setPath(studio.builder, path, e.target.value);
@@ -607,12 +605,11 @@ document.addEventListener('click', async (e) => {
   const link = e.target.closest('#studio .jira[data-href]');
   if (link) { window.lab.openExternal(link.dataset.href); return; }
   const btn = e.target.closest('[data-s]');
-  if (!btn || !btn.closest('#studio')) return;
+  if (!btn || !btn.closest('#studio, #top')) return;
   const a = btn.dataset.s; const b = studio.builder;
   if (a === 'close') return closeStudio();
-  if (a === 'achilles-auto') { await S().achillesAuto(!studio.data.achilles.auto); if (!studio.data.achilles.auto) await S().achillesCheck(); await loadStudio(); return renderStudio(); }
-  if (a === 'new') { studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); return renderStudio(); }
-  if (a === 'edit') { studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else studio.builder.step = 2; await enterStep(); return renderStudio(); }
+  if (a === 'new') return startNew();
+  if (a === 'edit') return startEdit();
   if (a === 'builder-cancel') { studio.builder = null; return renderStudio(); }
   if (b) {
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
@@ -744,8 +741,8 @@ document.addEventListener('keydown', (e) => {
   e.stopPropagation();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.target.id === 's-find' && e.key === 'Enter') { findTickets(e.target.value); return; }
-  if (e.key === 'Escape' && !typing) closeStudio();
-  else if (e.key === 'Escape') e.target.blur();
+  // Projects is home: Esc never closes it, it only leaves a text box
+  if (e.key === 'Escape' && typing) e.target.blur();
   else if (e.key === 'Enter' && e.target.id === 's-say') { e.preventDefault(); $('#studio [data-s="say"]')?.click(); }
 }, true);
 

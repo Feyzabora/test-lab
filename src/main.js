@@ -550,6 +550,7 @@ app.whenReady().then(() => {
   ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) shell.openExternal(String(url)); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
+  ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));
   ipcMain.handle('settings-save', (_e, { values, target } = {}) => {
     try {
       const out = settings.save({ values, workspace: loadSettings().workspace ?? model?.workspace ?? null, roots: model?.roots ?? [], target });

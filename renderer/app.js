@@ -816,7 +816,10 @@ document.addEventListener('click', (e) => {
     else if (act === 'next') stepViewer(1);
     else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
-    else if (act === 'settings') openSettings();
+    else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
+    else if (act === 'loop') closeStudio();
+    else if (act === 'help') toggleHelp();
+    else if (act === 'needs') openNeeds();
     else if (act === 'studio') openStudio();
     else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'health') openWaiting();
@@ -888,7 +891,8 @@ async function load() {
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
   stamp();
-  if (state.model.needsOnboarding && !state.onboarded) { state.onboarded = true; openStudio(); }
+  // Projects is home: it opens at launch (the first launch starts the project setup there)
+  if (!state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
 window.lab.onChanged(() => { load(); if (chat.open) refreshCo().then(renderChat); });

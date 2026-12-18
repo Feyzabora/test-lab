@@ -9,6 +9,10 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500); await js(`closeStudio()`); await js(`openSettings()`); await until(`!!document.querySelector('[data-sheet=edit-queries]')`);
+      // 3 every select in Settings: the chevron 12px in, clear of the text, the buttons' height
+      const sels = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet select')].filter((x) => x.getClientRects().length).map((x) => { const svg = x.closest('.sel')?.querySelector(':scope > svg'); const a = x.getBoundingClientRect(); const b = svg?.getBoundingClientRect(); const cs = getComputedStyle(x); const c = document.createElement('canvas').getContext('2d'); c.font = cs.font; const text = c.measureText(x.selectedOptions[0]?.text ?? '').width; return { chevron: !!svg, inset: b ? Math.round(a.right - b.right) : null, gap: b ? Math.round(b.left - (a.left + parseFloat(cs.paddingLeft) + text)) : null, h: Math.round(a.height) }; }))`));
+      log('3 selects in Settings:', JSON.stringify(sels));
+      if (!sels.length || sels.some((x) => !x.chevron || x.inset < 10 || x.gap < 4 || x.h < 26 || x.h > 32)) throw new Error(`a select in Settings crowds its chevron: ${JSON.stringify(sels)}`);
       log('1 settings shows:', await js(`document.querySelector('.s-q').innerText.replace(/\\n/g, ' ').slice(0, 260)`));
       const leak = await js(`document.documentElement.outerHTML.includes('hunter2-fixture') || document.documentElement.outerHTML.includes('stub-token')`); log('  secrets in page:', leak);
       // inline: edit here, warning for a project-less query, test, save
@@ -27,6 +31,12 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=edit-queries]').click()`); await until(`studio.open && studio.builder?.disc`); await wait(300);
       log('2 opens at:', await js(`document.querySelector('.s-steps .on').textContent + ' | own query box: ' + document.querySelector('textarea.s-jql')?.value + ' | sheet closed: ' + (document.querySelector('#sheet').hidden || !document.querySelector('#sheet').innerHTML.trim())`));
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'studio-13-from-settings.png'), (await win.webContents.capturePage()).toPNG());
+      // 6 Settings → App: the version, and Achilles auto-update switched off and on again
+      await js(`closeStudio()`); await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=app] [aria-pressed]')`);
+      const flip = async () => { const was = await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').click()`); await until(`document.querySelector('#sheet [data-group=app] [aria-pressed]')?.getAttribute('aria-pressed') === '${was === 'true' ? 'false' : 'true'}'`); return js(`window.lab.studio.state().then((s) => String(s.achilles?.auto))`); };
+      const first = await flip(); const second = await flip();
+      log('6 auto-update round trip:', first, '->', second);
+      if (first === second || !['true', 'false'].includes(first)) throw new Error(`auto-update does not round-trip: ${first} ${second}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });

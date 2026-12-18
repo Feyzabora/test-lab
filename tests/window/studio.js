@@ -38,6 +38,13 @@ module.exports = (win, app, getProduct = () => null) => {
       if (!ring.focused || !ring.visible || !ring.ring) throw new Error(`no visible focus ring on the run controls ${where}: ${JSON.stringify(ring)}`);
     }
   };
+  // 3 every <select> carries the icon set's chevron with room on its right (inset >= 10px) and its text never runs under it
+  const selects = async (where) => {
+    const r = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('select')].filter((x) => x.getClientRects().length).map((x) => { const w = x.closest('.sel'); const svg = w?.querySelector(':scope > svg'); const a = x.getBoundingClientRect(); const b = svg?.getBoundingClientRect(); const pr = parseFloat(getComputedStyle(x).paddingRight); return { name: x.dataset.b ?? x.dataset.sChange ?? x.dataset.field ?? x.id ?? '?', chevron: !!svg, inset: b ? Math.round(a.right - b.right) : null, clear: b ? Math.round(b.left - (a.right - pr)) : null, h: Math.round(a.height) }; }))`));
+    const bad = r.filter((x) => !x.chevron || x.inset < 10 || x.clear < 0 || x.h < 26 || x.h > 32);
+    log(`3 selects ${where}:`, r.length, 'checked', bad.length ? JSON.stringify(bad) : `(inset ${[...new Set(r.map((x) => x.inset))].join('/')}px)`);
+    if (!r.length || bad.length) throw new Error(`a select ${where} lacks its chevron, crowds it or lets text run under it: ${JSON.stringify(bad)}`);
+  };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     try {
@@ -59,7 +66,7 @@ module.exports = (win, app, getProduct = () => null) => {
       await fill('[data-b="projectKey"]', 'SHOP', 'change'); await shot('3-jira'); await click('[data-s=next]');
       await until(`!!studio.builder.disc`); await wait(200);
       log('4 workflow read from Jira:', await js(`JSON.stringify({ flow: [...document.querySelectorAll('.s-status')].map(b => (b.classList.contains('on') ? '[' : '') + b.textContent.trim() + (b.classList.contains('on') ? ']' : '')), types: [...document.querySelectorAll('.s-step .filters .on')].map(b => b.textContent), pass: document.querySelector('[data-b="wf.onPass"]').value, fail: document.querySelector('[data-b="wf.onFail"]').value, team: [...document.querySelectorAll('.s-team div')].map(d => d.querySelector('span').textContent + '=' + d.querySelector('select').value) })`));
-      await shot('4-workflow'); await click('[data-s=next]'); await wait(200);
+      await shot('4-workflow'); await selects('on the workflow step'); await click('[data-s=next]'); await wait(200);
       await click('[data-s=next]'); await wait(200); log('5 application step blocks without a folder:', await js(`studio.note`));
       await fill('[data-b="repo"]', `${T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
       log('  read from the repository:', await js(`JSON.stringify({ note: document.querySelector('.s-note')?.innerText.replace(/\\n/g, ' ').slice(0, 150), envs: studio.builder.environments, accounts: studio.builder.accounts.map(a => a.label + ':' + a.env) })`));
@@ -90,13 +97,42 @@ module.exports = (win, app, getProduct = () => null) => {
       await js(`(() => { studio.builder.wf.posting = 'confirm'; renderStudio(); })()`); await wait(150);
       log('6b review warns about automatic posting:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
       if (!/Automatic posting is on/.test(warnAuto)) throw new Error('the review does not warn about automatic posting');
+      if (/defect/i.test(warnAuto)) throw new Error(`the review warning uses the old word: ${warnAuto}`);
       if (warnOff !== 0) throw new Error('the review warns although nothing is risky');
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`);
-      log('7 board after creation:', await js(`JSON.stringify({ bar: document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 110), tickets: [...document.querySelectorAll('.s-ticket')].map(b => b.querySelector('b').textContent) })`));
+      log('7 board after creation:', await js(`JSON.stringify({ bar: document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 110), tickets: [...document.querySelectorAll('.s-ticket')].map(b => b.querySelector('b').textContent) })`));
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
       { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
         if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
       await controls(['Run'], 'on a queued ticket');
+      // 3 the header: the wordmark, one status line, auto-run as the only global switch, ? and ⚙; no footer
+      {
+        const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
+        log('3 header:', JSON.stringify(h));
+        if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (checked|not checked)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
+        await selects('in the header and the board');
+        // nothing paints over the header: along its lower edge every point belongs to #top
+        const over = JSON.parse(await js(`(() => { const h = document.querySelector('#top').getBoundingClientRect(); const out = []; for (let x = 4; x < innerWidth; x += 12) for (const y of [h.bottom - 6, h.bottom - 2]) { const e = document.elementFromPoint(x, y); if (e && !e.closest('#top')) out.push(x + ',' + y + ' ' + e.tagName + (e.id ? '#' + e.id : '') + '.' + [...e.classList].join('.') + ' < ' + (e.parentElement?.className ?? '')); } return JSON.stringify([...new Set(out.map((o) => o.split(' ').slice(1).join(' ')))]); })()`));
+        log('3 over the header:', JSON.stringify(over));
+        if (over.length) throw new Error(`something paints over the header: ${JSON.stringify(over)}`);
+        // ? opens the shortcuts (the button and the ? key)
+        await click('#top [aria-label="Shortcuts"]'); const pop = await js(`document.querySelector('#help-pop:not([hidden])')?.innerText.replace(/\\s+/g, ' ') ?? null`);
+        await click('#top [aria-label="Shortcuts"]'); const popGone = await js(`!document.querySelector('#help-pop:not([hidden])')`);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))`); const byKey = await js(`!!document.querySelector('#help-pop:not([hidden])')`);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); const escGone = await js(`!document.querySelector('#help-pop:not([hidden])') && studio.open`);
+        log('3 shortcuts:', pop, '| toggles:', popGone, '| ? key:', byKey, '| esc closes it and stays on Projects:', escGone);
+        if (!pop || !/find a ticket \//.test(pop) || !/Esc/.test(pop) || !popGone || !byKey || !escGone) throw new Error('the ? popover does not list the shortcuts or does not open and close');
+        // ⚙ opens Settings and a second click returns to where you were
+        await click('#top [aria-label="Settings"]'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=app]')`);
+        const open = await js(`JSON.stringify({ exp: document.querySelector('#top [aria-label="Settings"]').getAttribute('aria-expanded'), app: document.querySelector('#sheet [data-group=app]').innerText.replace(/\\s+/g, ' ').slice(0, 200), update: document.querySelector('#sheet [data-group=app] [aria-pressed]')?.getAttribute('aria-pressed') ?? null })`);
+        await shot('3-settings-app');
+        await click('#top [aria-label="Settings"]'); await wait(200);
+        const back = await js(`JSON.stringify({ exp: document.querySelector('#top [aria-label="Settings"]').getAttribute('aria-expanded'), sheet: !!sheet.mode, studio: studio.open, sel: studio.sel })`);
+        log('3 settings by ⚙:', open, '| ⚙ again:', back);
+        if (!/"exp":"true"/.test(open) || !/Test Lab \d+\.\d+\.\d+/.test(open) || !/Achilles/.test(open) || !/"update":"(true|false)"/.test(open) || back !== JSON.stringify({ exp: 'false', sheet: false, studio: true, sel: 'SHOP-101' })) throw new Error(`⚙ does not toggle Settings, or Settings lacks the version and auto-update: ${open} ${back}`);
+      }
       await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
       // 8g run controls: a running ticket shows pause and a red stop, icons only, and no play
       await controls(['Pause', 'Stop'], 'on a running ticket');
@@ -120,9 +156,10 @@ module.exports = (win, app, getProduct = () => null) => {
       const lh = await js(`window.lab.loopStatus().then((h) => JSON.stringify({ status: h.status, key: h.product?.key, q: h.questions?.[0]?.question }))`);
       log('8b loop panel:', lh);
       if (!/"status":"needs-you","key":"SHOP-101"/.test(lh)) throw new Error(`the loop panel does not report the waiting project run: ${lh}`);
-      const banner = await js(`(async () => { chat.health = await window.lab.loopStatus(); chat.open = true; renderChat(); const b = document.querySelector('[data-chat="open-project"]'); const t = document.querySelector('.c-banner')?.innerText.replace(/\\n/g, ' ').slice(0, 160); studio.sel = null; b?.click(); await new Promise((r) => setTimeout(r, 600)); chat.open = false; renderChat(); return JSON.stringify({ t, button: b?.innerText, sel: studio.sel }); })()`);
-      log('8c loop panel banner:', banner);
-      if (!/open SHOP-101/.test(banner) || !/"sel":"SHOP-101"/.test(banner)) throw new Error(`the loop panel banner does not lead to the ticket: ${banner}`);
+      // 8c the header's status line counts the ticket that needs you, and its link leads to it
+      const banner = await js(`(async () => { await loadStatus(); renderStatus(); studio.sel = null; renderStudio(); const a = document.querySelector('#status [data-act=needs]'); const t = document.querySelector('#status').textContent.replace(/\\s+/g, ' '); a?.click(); await new Promise((r) => setTimeout(r, 600)); return JSON.stringify({ t, link: a?.textContent, sel: studio.sel }); })()`);
+      log('8c status line:', banner);
+      if (!/"link":"1 needs you"/.test(banner) || !/"sel":"SHOP-101"/.test(banner)) throw new Error(`the status line does not lead to the ticket that needs you: ${banner}`);
       // 8d the sprint tab and the search box list tickets with + queue / run now
       await click('[data-s=filter][data-i=sprint]'); await until(`studio.filterResult && studio.filterResult.ok`);
       const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group')?.innerText, rows: document.querySelectorAll('.s-list [data-s="run-key"], .s-list .s-ticket').length })`);
@@ -513,7 +550,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`studio.status.active?.key === '${a}' && studio.status.tickets.find((t) => t.key === '${a}').runs.at(-1)?.sessionId`);
         await click('#studio [data-runrow] [aria-label="Pause"]'); await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'paused' && !studio.status.active`);
         await wait(300);
-        const paused = await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent).find((g) => /paused/i.test(g)) ?? null, row: document.querySelector('.s-ticket[data-key="${a}"]')?.innerText.replace(/\\s+/g, ' '), count: /1 paused/.test(document.querySelector('#studio .s-bar').textContent) })`);
+        const paused = await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent).find((g) => /paused/i.test(g)) ?? null, row: document.querySelector('.s-ticket[data-key="${a}"]')?.innerText.replace(/\\s+/g, ' '), count: /1 paused/.test(document.querySelector('#top #status').textContent) })`);
         log('2 paused ticket:', paused); await shot('2-paused');
         if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
         await controls(['Resume', 'Stop'], 'on a paused ticket');
@@ -529,10 +566,10 @@ module.exports = (win, app, getProduct = () => null) => {
         log('2 stopped the running one and the paused one; both queued again for the loop');
       }
       await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
-      log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
+      log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
       await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }))`); log('14 app shortcut while projects is open is ignored:', await js(`state.view === 'list' && studio.open`));
-      await click('[data-s=edit]'); await until(`!!studio.builder?.disc`, 8000); log('15 edit setup reopens at:', await stepName(), '| trigger kept:', await js(`studio.builder.wf.trigger.join()`));
+      await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__edit'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.disc`, 8000); log('15 edit setup reopens at:', await stepName(), '| trigger kept:', await js(`studio.builder.wf.trigger.join()`));
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });
