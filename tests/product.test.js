@@ -285,6 +285,39 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await pC.stop(pid); pC.close();
     console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
   }
+  // 13e what a run will test (PR, build, platform, environment), known before it starts; "run again" re-runs the same
+  // scenarios; pause holds one ticket only: the queue and another ticket's run carry on; a paused ticket can be stopped
+  {
+    const { runTarget } = require(`${APP}/src/product/pipeline.js`);
+    const proj = { environments: [{ name: 'UK staging', url: 'https://staging.example.test' }, { name: 'NL staging', url: 'https://nl.example.test' }] };
+    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy PayPal', prs: [{ url: 'https://github.com/shop/app/pull/31176' }] }, {}), { pr: '#31176', build: 'latest build of PR #31176', platform: 'Android', env: 'UK staging' });
+    assert.deepEqual(runTarget({ environments: [] }, { summary: 'Checkout with a saved card' }, {}), { pr: null, build: 'latest build', platform: null, env: 'test env' });
+    assert.equal(runTarget(proj, { summary: '[iOS] x', build: '11.43.0.1610011667' }, { environment: 'NL staging' }).build, '11.43.0.1610011667', 'a known build is named');
+    assert.equal(runTarget(proj, { summary: '[web] x' }, { environment: 'NL staging' }).env, 'NL staging', 'the stage\'s environment wins');
+    assert.equal(runTarget(proj, { summary: '[web] x' }, {}).platform, 'Web');
+    let prompts = []; const fake9 = createFakeEngine();
+    const spy9 = { start: (o) => { prompts.push(o); return fake9.start(o); } };
+    const pD = createPipeline({ dir: `${dir}/state9`, projects, vault, engine: spy9, jiraFor: () => client, onChange: () => {} });
+    const tk9 = (k) => pD.status(pid).tickets.find((t) => t.key === k);
+    await pD.poll(pid); await pD.enqueue(pid, 'SHOP-104');
+    assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
+    assert((await pD.run(pid, 'SHOP-104')).ok); await until(() => tk9('SHOP-104').runs.at(-1)?.sessionId, 4000);
+    const queuedBefore = pD.status(pid).tickets.filter((t) => t.state === 'queued').map((t) => t.key).sort().join();
+    assert((await pD.pause(pid)).ok); await until(() => tk9('SHOP-104').state === 'paused', 4000);
+    assert.equal(pD.status(pid).tickets.filter((t) => t.state === 'queued').map((t) => t.key).sort().join(), queuedBefore, 'pausing one ticket leaves the queue as it was');
+    const other = pD.status(pid).tickets.find((t) => t.state === 'queued').key;
+    assert((await pD.run(pid, other)).ok, 'another ticket starts while one is paused'); assert.equal(pD.status(pid).active?.key, other);
+    assert.equal(tk9('SHOP-104').state, 'paused', 'and the paused one stays paused');
+    assert((await pD.stop(pid, 'SHOP-104')).ok, 'a paused ticket can be stopped'); assert.equal(tk9('SHOP-104').state, 'stopped'); assert.equal(pD.status(pid).active?.key, other, 'stopping the paused ticket leaves the running one');
+    assert.equal((await pD.stop(pid, 'SHOP-110')).ok, false, 'a ticket that is neither running nor paused has nothing to stop');
+    await pD.stop(pid, other); await until(() => !pD.status(pid).active, 4000);
+    prompts = []; pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104', { again: true })).ok);
+    assert(/Run again/.test(prompts[0].prompt) && /same scenarios/.test(prompts[0].prompt), 'run again asks for the same scenarios');
+    await pD.stop(pid); await until(() => !pD.status(pid).active, 4000);
+    prompts = []; pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104')).ok); assert(!/same scenarios/.test(prompts[0].prompt), 'a plain run plans afresh');
+    await pD.stop(pid); pD.close();
+    console.log('13e will test: target known before a run; run again re-runs the same scenarios; pause holds one ticket, the queue and another run carry on; a paused ticket can be stopped');
+  }
   // 13d the ticket assistant's context: the Jira ticket and its comments, the run state and draft, what the agent said,
   // and the Achilles run folders that name the ticket (not another ticket's), masked. Then the follow-up path: an
   // owner's message continues the finished run in its own session and ends with a new draft that waits for approval.

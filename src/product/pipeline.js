@@ -91,6 +91,16 @@ const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop
 Secrets: test-account passwords and secret integration properties are in environment variables or the repository's env files. Use them by reference ($NAME, process.env.NAME). Never print, echo, log, screenshot or write their values anywhere, and never put them in the verdict or a comment.`;
 
 // The checks a comment must pass before it goes out: the team's length, no tool or AI signature, no local paths.
+// What a run of this ticket will test, before it starts: the pull request, the build, the platform and the environment.
+// Unknown parts get a plain fallback ("latest build of PR #…", "test env"), never a guess dressed as a fact.
+const PLATFORMS = { android: 'Android', ios: 'iOS', web: 'Web', desktop: 'Desktop', api: 'API' };
+function runTarget(project, t, stage = {}) {
+  const pr = (t?.prs ?? []).map((x) => /\/pull\/(\d+)/.exec(String(x?.url ?? ''))?.[1]).find(Boolean);
+  const tag = /^\s*\[([A-Za-z]+)\]/.exec(String(t?.summary ?? ''))?.[1]?.toLowerCase();
+  const env = String(stage?.environment ?? '').trim() || project?.environments?.find((e) => e?.name)?.name || 'test env';
+  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env };
+}
+
 function commentWarnings(text, practices) {
   const w = []; const c = practices.comments;
   const words = String(text ?? '').split(/\s+/).filter(Boolean).length;
@@ -257,7 +267,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     starting.set(pid, key);
     try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
-  async function startRun(pid, key, { resume = false, note = null } = {}) {
+  async function startRun(pid, key, { resume = false, note = null, again = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const jira = jiraFor(project);
@@ -306,7 +316,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. A follow-up adds to the verify-change workflow and never replaces it: pass its instructions on to the orchestrator as additions to the steps they belong to (a build to use, extra checks, videos, limits), and say that every step of the workflow still runs. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, which the owner reads and approves before Test Lab sends it; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
         : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
-        : runPrompt({ project, issue, outFile, stage, history, prs });
+        : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
     } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
     slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause'); });
@@ -549,13 +559,21 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => (t.draft?.defects?.length ? { ...t, draft: { ...t.draft, defects: t.draft.defects.map((x) => ({ ...x, sha: defectSha(x) })) } } : t)).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...(t.draft?.defects?.length ? { ...t, draft: { ...t.draft, defects: t.draft.defects.map((x) => ({ ...x, sha: defectSha(x) })) } } : t), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
     send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },
     answer(pid, id, payload) { const slot = live.get(pid); return slot?.handle?.answer(id, payload) ? { ok: true } : { ok: false, error: 'That request is no longer open' }; },
-    async stop(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'stop'; await slot.handle.stop(); return { ok: true }; },
+    // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
+    async stop(pid, key = null) {
+      const slot = live.get(pid);
+      if (key && slot?.key !== key) {
+        if (load(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
+        update(pid, (st) => { st.tickets[key].state = 'stopped'; st.tickets[key].error = 'Stopped by you.'; }); return { ok: true };
+      }
+      if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'stop'; await slot.handle.stop(); return { ok: true };
+    },
     // pause: the same as stop for the engine, but the ticket stays resumable in the run's session
     async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
@@ -584,4 +602,4 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
 }
 
-module.exports = { createPipeline, runPrompt, sha, draftSha, commentWarnings };
+module.exports = { createPipeline, runTarget, runPrompt, sha, draftSha, commentWarnings };

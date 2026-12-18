@@ -1,0 +1,34 @@
+/* One icon set for every icon-only control: a 16px viewBox, 1.8 stroke, round caps, drawn in currentColor.
+   An icon button always carries its name as aria-label and tooltip; the svg itself is hidden from assistive tech. */
+'use strict';
+
+const ICON = {
+  play: '<path d="M5 3.2v9.6L12.8 8z" fill="currentColor"/>',
+  pause: '<rect x="4" y="3.2" width="2.6" height="9.6" rx=".6" fill="currentColor" stroke="none"/><rect x="9.4" y="3.2" width="2.6" height="9.6" rx=".6" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="3.5" y="3.5" width="9" height="9" rx="1.2" fill="currentColor"/>',
+  replay: '<path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M3.5 1.8v2.8h2.8"/>',
+  restart: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M12.5 1.8v2.8H9.7"/>',
+  close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  popout: '<path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>',
+  gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  help: '<circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4"/><circle cx="8" cy="11.6" r=".4" fill="currentColor"/>',
+  search: '<circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3 14 14"/>',
+  chevron: '<path d="M4.5 6.2 8 9.8l3.5-3.6"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON[name] ?? ''}</svg>`;
+// attrs: the button's action attributes, already escaped
+const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class="icon-btn ${cls}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${icon(name)}</button>`;
+
+// A confirmation over the window: a question, what it does, and the buttons (each with data-dlg). Resolves with the
+// data-dlg of the button pressed, or null on Esc or a click outside.
+function confirmDialog(html, buttons) {
+  const el = document.getElementById('overlay');
+  return new Promise((resolve) => {
+    const done = (v) => { el.innerHTML = ''; el.onclick = null; document.removeEventListener('keydown', key, true); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } };
+    el.innerHTML = `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true">${html}<div class="row">${buttons.map(([v, label, cls = '']) => `<button type="button" class="btn ${cls}" data-dlg="${esc(v)}">${esc(label)}</button>`).join('')}</div></div></div>`;
+    el.onclick = (e) => { const b = e.target.closest('[data-dlg]'); if (b) done(b.dataset.dlg); else if (e.target.classList.contains('scrim')) done(null); };
+    document.addEventListener('keydown', key, true);
+    el.querySelector('[data-dlg]:last-child')?.focus();
+  });
+}

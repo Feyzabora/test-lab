@@ -17,6 +17,27 @@ module.exports = (win, app, getProduct = () => null) => {
     log(`1v vocabulary at ${where}:`, JSON.stringify(r));
     if (r.bad.length || r.missing.length) throw new Error(`old words, or missing words, at ${where}: ${JSON.stringify(r)}`);
   };
+  // a control reached with the keyboard: it must show a ring of at least 2px
+  const keyRing = async (sel) => {
+    // the harness window is never focused (it is never shown), and an unfocused page matches no :focus: the page is
+    // told it has focus for this check only (DevTools focus emulation), then a real Tab reaches the control
+    const dbg = win.webContents.debugger; if (!dbg.isAttached()) dbg.attach('1.3');
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await js(`document.querySelector(${JSON.stringify(sel)}).focus()`);
+    for (const [k, m] of [['Tab', ['shift']], ['Tab', []]]) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: k, modifiers: m }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: k, modifiers: m }); await wait(80); }
+    try { return JSON.parse(await js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); const cs = getComputedStyle(b); const r = { focused: document.activeElement === b, visible: b.matches(':focus-visible'), ring: cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2 }; b.blur(); return JSON.stringify(r); })()`)); } finally { await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }); }
+  };
+  // 2 run controls: icons only, chosen by the ticket's state; each has its name as aria-label and tooltip, an svg and no
+  // visible text, a hit target of at least 28px, and a visible focus ring when reached from the keyboard
+  const controls = async (want, where) => {
+    const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
+    log(`2 run controls ${where}:`, c.map((x) => `${x.label} ${x.w}x${x.h}`).join(', '));
+    if (c.map((x) => x.label).join() !== want.join() || c.some((x) => x.label !== x.title || x.text || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only and at least 28px: ${JSON.stringify(c)}`);
+    if (c.length) {
+      const ring = await keyRing('#studio [data-runrow] .runctl button');
+      if (!ring.focused || !ring.visible || !ring.ring) throw new Error(`no visible focus ring on the run controls ${where}: ${JSON.stringify(ring)}`);
+    }
+  };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     try {
@@ -73,12 +94,15 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`);
       log('7 board after creation:', await js(`JSON.stringify({ bar: document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 110), tickets: [...document.querySelectorAll('.s-ticket')].map(b => b.querySelector('b').textContent) })`));
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
+      { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
+        if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
+      await controls(['Run'], 'on a queued ticket');
       await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
-      // 8g run controls: a running ticket shows pause (grey) and stop (red) as bare icons (no box), and no play
-      const ctl = await js(`JSON.stringify([...document.querySelectorAll('.s-thead .runctl button')].map(b => b.className.replace('runbtn ', '') + ':' + getComputedStyle(b).color + ':' + getComputedStyle(b).backgroundColor + ':' + getComputedStyle(b).borderTopWidth))`);
-      log('8g run controls:', ctl);
-      const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
-      if (!new RegExp(`"pause:[^"]+","stop:${red.replace(/[()]/g, '\\$&')}:rgba\\(0, 0, 0, 0\\):0px"`).test(ctl) || /play|replay/.test(ctl) || await js(`[...document.querySelectorAll('.runctl button')].some(b => b.innerText.trim() || !b.querySelector('svg') || !b.getAttribute('aria-label'))`)) throw new Error(`a running ticket should show pause and a red stop only: ${ctl}`);
+      // 8g run controls: a running ticket shows pause and a red stop, icons only, and no play
+      await controls(['Pause', 'Stop'], 'on a running ticket');
+      { const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
+        const stop = await js(`getComputedStyle(document.querySelector('#studio [data-runrow] [aria-label="Stop"]')).color`); log('8g stop colour:', stop, '| theme red:', red);
+        if (stop !== red) throw new Error(`stop is not red: ${stop}`); }
       // 8i the board's ticket pane has the same controls for the project that owns the ticket, aimed at that ticket
       // even when the Projects view has another one selected; a ticket no project owns gets none
       const board = await js(`(async () => { const keep = studio.sel; studio.sel = 'SHOP-102'; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const own = runCtlHtml(); state.ticket = 'NOPE-1'; await refreshRunCtl('NOPE-1'); const none = runCtlHtml(); state.ticket = null; state.runCtl = null; studio.sel = keep; const d = document.createElement('div'); d.innerHTML = own; return JSON.stringify({ own: [...d.querySelectorAll('button')].map((b) => b.dataset.do + '@' + b.dataset.key + (b.dataset.s ? ' data-s' : '')), none }); })()`);
@@ -253,6 +277,16 @@ module.exports = (win, app, getProduct = () => null) => {
       const draftCaret = await js(`(() => { const t = document.querySelector('[data-draft]'); t.focus(); const was = t.value; t.setSelectionRange(5, 5); renderStudio(); const n = document.querySelector('[data-draft]'); return JSON.stringify({ at: n.selectionStart, focused: document.activeElement === n, same: n.value === was }); })()`);
       log('9a draft cursor through a re-render:', draftCaret);
       if (draftCaret !== JSON.stringify({ at: 5, focused: true, same: true })) throw new Error(`a re-render moves the cursor in the draft: ${draftCaret}`);
+      // 2 a finished ticket offers Run again; with a draft waiting it asks first, and "Keep the draft" changes nothing
+      await controls(['Run again'], 'with a draft ready to post');
+      { const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
+        await click('#studio [data-runrow] [aria-label="Run again"]'); await until(`!!document.querySelector('#overlay [role=dialog]')`);
+        const dlg = await js(`JSON.stringify({ text: document.querySelector('#overlay [role=dialog]').innerText.replace(/\\s+/g, ' ').slice(0, 160), buttons: [...document.querySelectorAll('#overlay [role=dialog] button')].map((b) => b.textContent.trim()) })`);
+        await shot('2-run-again-confirm');
+        await click('#overlay [data-dlg=keep]'); await wait(300);
+        const after = await js(`(async () => { await loadStatus(); const t = studio.status.tickets.find((t) => t.key === 'SHOP-101'); return JSON.stringify({ state: t.state, same: t.draft.sha === ${JSON.stringify(sha0)}, open: !!document.querySelector('#overlay [role=dialog]') }); })()`);
+        log('2 run again with a draft waiting:', dlg, '| keep the draft:', after);
+        if (!/Keep the draft/.test(dlg) || !/Discard and run again/.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
       await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
       // 9b the same verdict on the board's ticket page, with the way to approve it
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
@@ -261,7 +295,7 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('.s-pane .s-note').innerText.replace(/\\n/g, ' ')`));
-      await shot('10-posted'); await vocab('a posted ticket', [/posted/i]);
+      await shot('10-posted'); await vocab('a posted ticket', [/posted/i]); await controls(['Run again'], 'on a posted ticket');
       // 8k after the run, the same message offers to continue the finished run in its own session, behind a yes that
       // says the new draft still waits for approval (cancelled here, so the steps below keep their state)
       const follow = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=assistant]').click(); await new Promise((r) => setTimeout(r, 600)); await askTicket('SHOP-101', 'Have it re-test step 3.'); const box = paneOf('SHOP-101'); const btn = [...box.querySelectorAll('[data-tc=send-agent]')].at(-1); const label = btn?.innerText; btn?.click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' '); paneOf('SHOP-101').querySelector('[data-tc=no]').click(); studio.pane = 'activity'; renderStudio(); return JSON.stringify({ label, confirm: confirm?.slice(0, 400), state: studio.status.tickets.find((t) => t.key === 'SHOP-101').state }); })()`);
@@ -469,6 +503,31 @@ module.exports = (win, app, getProduct = () => null) => {
       const disk = ['vault.json', 'projects.json'].map((f) => fs.readFileSync(path.join(app.getPath('userData'), f), 'utf8')).join('') + fs.readdirSync(path.join(app.getPath('userData'), 'projects'), { recursive: true }).filter((f) => /\.(json|jsonl)$/.test(f)).map((f) => fs.readFileSync(path.join(app.getPath('userData'), 'projects', f), 'utf8')).join('');
       log('11b property saved:', await js(`(async () => JSON.stringify((await window.lab.studio.state()).projects[0].properties))()`));
       log('12 secrets in the window:', JSON.stringify(leak), '| readable on disk:', JSON.stringify(['stub-token', 'hunter2-fixture', 'sk-ant-fixture', 'bs-window-secret', 'window-env-secret', 'gh-window-secret'].filter((s) => disk.includes(s))), '| vault file mode', (fs.statSync(path.join(app.getPath('userData'), 'vault.json')).mode & 0o777).toString(8));
+      // 2 pause holds one ticket: it moves to Paused "at a safe point", the bar counts it, its controls are resume and
+      // stop; another ticket still starts (nothing pauses everything); a paused ticket can be stopped
+      {
+        const queued = JSON.parse(await js(`(async () => { await loadStatus(); return JSON.stringify(studio.status.tickets.filter((t) => t.state === 'queued').map((t) => t.key)); })()`));
+        if (queued.length < 2) throw new Error(`two queued tickets are needed: ${queued}`);
+        const [a, b] = queued;
+        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await until(`studio.status.active?.key === '${a}' && studio.status.tickets.find((t) => t.key === '${a}').runs.at(-1)?.sessionId`);
+        await click('#studio [data-runrow] [aria-label="Pause"]'); await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'paused' && !studio.status.active`);
+        await wait(300);
+        const paused = await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent).find((g) => /paused/i.test(g)) ?? null, row: document.querySelector('.s-ticket[data-key="${a}"]')?.innerText.replace(/\\s+/g, ' '), count: /1 paused/.test(document.querySelector('#studio .s-bar').textContent) })`);
+        log('2 paused ticket:', paused); await shot('2-paused');
+        if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
+        await controls(['Resume', 'Stop'], 'on a paused ticket');
+        await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await until(`studio.status.active?.key === '${b}'`);
+        const still = await js(`studio.status.tickets.find((t) => t.key === '${a}').state`);
+        log('2 another ticket started while', a, 'is', still);
+        if (still !== 'paused') throw new Error(`starting another ticket changed the paused one: ${still}`);
+        await click('#studio [data-runrow] [aria-label="Stop"]'); await until(`studio.status.tickets.find((t) => t.key === '${b}').state === 'stopped' && !studio.status.active`);
+        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Stop"]');
+        await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`);
+        await js(`(async () => { for (const k of ${JSON.stringify([a, b])}) await window.lab.studio.requeue(studio.pid, k); await loadStatus(); renderStudio(); })()`);
+        log('2 stopped the running one and the paused one; both queued again for the loop');
+      }
       await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('.s-bar').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
