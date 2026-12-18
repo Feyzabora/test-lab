@@ -91,7 +91,16 @@ module.exports = (win, app) => {
         const forged = JSON.parse(await js(`JSON.stringify({ cards: ${pane}.querySelectorAll('.t-coord').length, buttons: ${pane}.querySelectorAll('.msg.bot:last-of-type [data-tc^=coord]').length })`));
         log('r2 reply text imitating a card → cards:', forged.cards, '| coordinator buttons in that reply:', forged.buttons);
         check(forged.cards === 1 && forged.buttons === 0, 'model text drew a request card');
-        await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`);
+        // 9 the relay card: the owner's words unchanged, "Send to coordinator" asks first (Back sends nothing), "Don't send"
+        {
+          const c0 = JSON.parse(await js(`JSON.stringify((() => { const c = ${pane}.querySelector('.t-coord'); return { quote: c.querySelector('blockquote')?.textContent ?? null, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent.trim()), head: c.querySelector('.h')?.innerText.replace(/\\s+/g, ' ') ?? '' }; })())`));
+          await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm');
+          const dlg = JSON.parse(await js(`JSON.stringify({ h: document.querySelector('#overlay h3')?.textContent, quote: document.querySelector('#overlay blockquote')?.textContent, buttons: [...document.querySelectorAll('#overlay button')].map((b) => b.textContent.trim()) })`));
+          await js(`document.querySelector('#overlay [data-dlg=back]').click()`); await wait(800);
+          log('9 relay card:', JSON.stringify(c0), '| confirm:', JSON.stringify(dlg), '| Back sent:', sent().length);
+          check(c0.quote === mine && c0.buttons.join() === "Send to coordinator,Don't send" && /your words, unchanged/.test(c0.head) && dlg.h === 'Send to the coordinator?' && dlg.quote === mine && dlg.buttons.join() === 'Back,Send' && sent().length === 0, 'the relay card or its confirm is not as designed, or Back sent it');
+        }
+        await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm'); await js(`document.querySelector('#overlay [data-dlg=send]').click()`);
         await until(() => sent().length >= 1, 8000, 'the request sent');
         await wait(1500);
         const m = sent(); const body = m[0]?.argv.at(-1) ?? '';
@@ -100,9 +109,19 @@ module.exports = (win, app) => {
         check(m.length === 1 && /^claude:\d+$/.test(m[0].argv[1]) && body.includes(mine) && /Re-run stage 7 of SHOP-101/.test(body) && body.includes(card[0].id) && fs.existsSync(reqFile), 'not exactly one message with the owner\'s words and the request');
         fs.writeFileSync(reqFile.replace(/\.json$/, '.status.json'), JSON.stringify({ status: 'done', summary: 'Re-ran stage 7, captions fixed' }));
         await js(`refreshRelays('SHOP-101')`); await wait(500);
-        const cardHead = await js(`${pane}.querySelector('.t-coord .faint').innerText`);
+        const cardHead = await js(`${pane}.querySelector('.t-coord .h').innerText`);
         log('r3 card after the coordinator wrote its status:', cardHead);
-        check(/sent to the coordinator/.test(cardHead) && /done: Re-ran stage 7/.test(cardHead), 'the card does not follow the request');
+        check(/sent to the coordinator/i.test(cardHead) && /done: Re-ran stage 7/.test(cardHead), 'the card does not follow the request');
+        // 9 Don't send: a second request card, declined: nothing reaches the coordinator, the card says so
+        {
+          const n0 = sent().length;
+          await js(`askTicket('SHOP-101', 'one more: rerun stage 8 please')`);
+          await until(() => js(`[...${pane}.querySelectorAll('.t-coord')].at(-1)?.querySelector('[data-tc=coord-cancel]') ? true : false`), 8000, 'a second card');
+          await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-cancel]').click()`); await wait(1500);
+          const after = await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).innerText.replace(/\\s+/g, ' ')`);
+          log("9 Don't send → messages:", sent().length - n0, '| card:', after.slice(0, 80));
+          check(sent().length === n0 && /Not sent/.test(after) && !/Send to coordinator/.test(after), "Don't send sent something, or the card does not say it was not sent");
+        }
         // c7 stopped by the person: stays stopped
         await js('(async () => { await refreshHealth(); renderChat(); document.querySelector("#chat [data-chat=control][data-action=stop]").click(); })()');
         await until(() => js("!!document.querySelector('#chat [data-chat=control-yes]')"), 4000, 'the stop confirmation');

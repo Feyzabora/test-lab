@@ -39,18 +39,19 @@ function reachLine(x) {
 // to-agent blocks become a card with one button; [[do:…]] and [[open:…]] markers become buttons
 // A request for the coordinator. Drawn only from what Test Lab stored for this reply (relayGet), never from the
 // reply's text: the request, the owner's own message, and the send / edit / cancel buttons.
-function relayCardHtml(id, editing) {
+function relayCardHtml(id) {
   const q = tk.relays.get(id); if (!q) return '';
   const co = q.coordinator ?? {};
   const prog = q.progress?.status ? ` · ${esc(q.progress.status)}${q.progress.summary ? `: ${esc(q.progress.summary)}` : ''}` : '';
-  const head = q.state === 'sent' ? `sent to the coordinator ${esc(ago(q.sentAt))}${q.via && q.via !== 'message' ? ` (${esc(q.via)})` : ''}${prog || ' · waiting for it to take it up'}` : q.state === 'cancelled' ? 'cancelled: not sent' : q.state === 'sending' ? 'sending…' : 'for the QA coordinator: sent only when you click send';
-  const body = editing === id ? `<textarea class="t-coord-edit" rows="4" spellcheck="false">${esc(q.text)}</textarea>` : `<pre>${esc(q.text)}</pre>`;
+  const words = `<blockquote>${esc(q.userText)}</blockquote>`;
+  const asks = `<div class="faint">what the assistant asks it to do</div><pre class="dim">${esc(q.text)}</pre>`;
+  if (q.state === 'sent') return `<div class="t-agent t-coord ccard relay" data-id="${esc(id)}"><div class="h"><span class="g pass">✓</span> <b>Sent to the coordinator</b><span class="dim">${esc(ago(q.sentAt))}${q.via && q.via !== 'message' ? ` (${esc(q.via)})` : ''}${prog || ' · waiting for it to take it up'}</span></div>${words}<div><button class="btn" data-tc="coord-console">see it in the console</button></div></div>`;
+  if (q.state === 'cancelled') return `<div class="t-agent t-coord ccard" data-id="${esc(id)}"><div class="h"><span class="faint">Not sent.</span></div>${words}</div>`;
   const off = q.state === 'pending' && co.off;
-  const btns = q.state === 'pending'
-    ? off ? `<div class="faint">The coordinator is not running. ${esc(co.why ?? '')}</div><button class="btn primary" data-tc="coord-start" data-id="${esc(id)}">start the coordinator</button> <button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">cancel</button>`
-      : `<button class="btn primary" data-tc="coord-send" data-id="${esc(id)}">send to coordinator →</button> ${editing === id ? '' : `<button class="btn" data-tc="coord-edit" data-id="${esc(id)}">edit</button> `}<button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">cancel</button>${co.up ? '' : '<span class="faint"> · Test Lab starts or continues the coordinator with it</span>'}`
-    : q.state === 'sent' ? '<button class="btn" data-tc="coord-console">open the console →</button>' : '';
-  return `<div class="t-agent t-coord" data-id="${esc(id)}"><div class="faint">${head}</div><div class="faint">your message</div><pre class="dim">${esc(q.userText)}</pre><div class="faint">the request</div>${body}${q.error && q.state === 'pending' ? `<div class="g fail" style="width:auto">${esc(q.error)}</div>` : ''}<div>${btns}</div></div>`;
+  const btns = q.state === 'sending' ? '<span class="faint">sending…</span>'
+    : off ? `<div class="faint">The coordinator is not running. ${esc(co.why ?? '')}</div><button class="btn primary" data-tc="coord-start" data-id="${esc(id)}">Start the coordinator</button><button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">Don't send</button>`
+      : `<button class="btn primary" data-tc="coord-send" data-id="${esc(id)}">Send to coordinator</button><button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">Don't send</button>${co.up ? '' : '<span class="faint"> · Test Lab starts or continues the coordinator with it</span>'}`;
+  return `<div class="t-agent t-coord ccard relay" data-id="${esc(id)}"><div class="h"><b>For the coordinator</b><span class="dim">your words, unchanged · sent only when you press Send</span></div>${words}${asks}${q.error && q.state === 'pending' ? `<div class="g fail" style="width:auto">${esc(q.error)}</div>` : ''}<div class="actions">${btns}</div></div>`;
 }
 async function refreshRelays(key) {
   clearTimeout(tk.relayTimer);
@@ -327,7 +328,11 @@ document.addEventListener('click', async (e) => {
   else if (a === 'coord-console') { if (typeof openChat === 'function') openChat(); }
   else if (a === 'coord-start') { b.disabled = true; const r = await window.lab.loopControl('start'); if (!r.ok) c.msgs.push({ role: 'note', bad: true, text: `The coordinator did not start: ${r.error}` }); await new Promise((res) => setTimeout(res, 1500)); for (const q of await window.lab.relayGet([b.dataset.id])) tk.relays.set(q.id, q); paintAssistant(key, { stick: false }); }
   else if (a === 'coord-send') {
-    const id = b.dataset.id; const edited = c.editing === id ? b.closest('.t-coord')?.querySelector('.t-coord-edit')?.value : undefined;
+    // the owner confirms with the words in front of them: exactly what the coordinator gets
+    const id = b.dataset.id; const q1 = tk.relays.get(id); if (!q1 || q1.state !== 'pending') return;
+    const yes = await confirmDialog(`<h3>Send to the coordinator?</h3><blockquote>${esc(q1.userText)}</blockquote><div class="dim">It may start a new run on ${esc(q1.key ?? key)}.</div>`, [['back', 'Back'], ['send', 'Send', 'primary']]);
+    if (yes !== 'send' || tk.relays.get(id)?.state !== 'pending') return;
+    const edited = undefined;
     const q0 = tk.relays.get(id); if (q0) tk.relays.set(id, { ...q0, state: 'sending' }); c.editing = null; paintAssistant(key, { stick: false });
     const r = await window.lab.relaySend(id, edited);
     if (r?.request) tk.relays.set(id, r.request);

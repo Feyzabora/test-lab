@@ -629,3 +629,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-steps { list-style: none; margin: 4px 0; padding: 0; }
 .s-steps .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .s-steps .step.now { color: var(--text); font-weight: 500; }
+.ccard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-top: 8px; background: var(--panel); }
+.ccard.relay { border-color: color-mix(in srgb, var(--blue, #6aa0ff) 50%, transparent); }
+.ccard .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.ccard blockquote, .dialog blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--line); white-space: pre-wrap; color: var(--text); }
+.ccard .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
