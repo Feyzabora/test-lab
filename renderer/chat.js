@@ -138,6 +138,10 @@ async function refreshHealth() {
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
+  renderPill();
+}
+// the coordinator's pill in the header
+function renderPill() {
   const pill = $('#health');
   if (pill) {
     const h = chat.health; const w = coordWord(h);
