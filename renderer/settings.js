@@ -86,7 +86,7 @@ function requestText() {
   const acc = missing('accounts');
   const svc = missing('services');
   const lines = ['Hi! I am setting up the QA pipeline on my machine and still need a few things:'];
-  if (acc.length) lines.push('', 'Trunk test account:', ...acc.map((l) => `- ${l}`));
+  if (acc.length) lines.push('', `${state.model?.testEnv ?? 'Test env'} test account:`, ...acc.map((l) => `- ${l}`));
   if (svc.length) lines.push('', 'Service tokens and addresses:', ...svc.map((l) => `- ${l}`));
   if (!acc.length && !svc.length) lines.push('', '(nothing: everything is filled in)');
   lines.push('', 'Please send secrets through the password manager, not in chat. Thanks!');
@@ -99,7 +99,7 @@ function onboardingBody() {
   if (id === 'welcome') {
     return `<section class="sgroup"><h3>Welcome to Test Lab</h3>
       <p>Test Lab shows what the QA loop is doing: what is in progress, what is queued and what is done, with the scenarios, evidence and bugs behind each ticket.</p>
-      <p class="dim">The next four steps collect what the loop needs on this machine: which checkout it works in, your Atlassian sign-in, the trunk test accounts, and a few service tokens. Each step says where to get the values. Skip anything you do not have yet; you can come back through Settings.</p>
+      <p class="dim">The next four steps collect what the loop needs on this machine: which checkout it works in, your Atlassian sign-in, the test environment's accounts, and a few service tokens. Each step says where to get the values. Skip anything you do not have yet; you can come back through Settings.</p>
       <p class="dim">Everything is saved in the files the workflow already reads, readable only by you. Nothing is sent anywhere except to Jira when you press “test sign-in”.</p>
       <h3 style="margin-top:18px">Where this machine stands</h3>${checksHtml()}</section>`;
   }

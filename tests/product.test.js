@@ -754,7 +754,39 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('TCPX-000999 · not this ticket', async () => {});\n");
     assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['TCPX-000201', 'TCPX-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
     console.log('18 scenarios: device specs under tests/platform (flat or in the ticket\'s folder) count, not only tests/e2e');
+  }  // 13t the test environment's name, never "trunk": lanes, hints and the loop's reasons read the project's test env
+  // ("test env" when none is set); stage records that say env "trunk" or the configured name both count; lane ids stay
+  {
+    const { buildModel } = require(`${APP}/src/indexer.js`);
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-env-')); const P = path.join(W, '.achilles', 'pipeline'); fs.mkdirSync(path.join(P, 'tickets'), { recursive: true });
+    fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'DEMO-10': 'In test', 'DEMO-11': 'In trunk', 'DEMO-12': 'In trunk', 'DEMO-13': 'In trunk' } }));
+    fs.writeFileSync(path.join(P, 'inbox.jsonl'), ['DEMO-10', 'DEMO-11', 'DEMO-12', 'DEMO-13'].map((key, i) => JSON.stringify({ id: `e${i}`, key })).join('\n'));
+    fs.writeFileSync(path.join(P, 'tickets', 'DEMO-10.json'), JSON.stringify({ ticket: 'DEMO-10', stages: [{ stage: '2', env: 'trunk', outcome: 'pass', subtask: 'DEMO-12' }, { stage: '2', env: 'acceptance', outcome: 'pass', subtask: 'DEMO-13' }, { stage: '1', env: 'pr', outcome: 'pass', subtask: 'DEMO-11' }] }));
+    const text = (m) => JSON.stringify({ lanes: m.lanes, items: m.items.map((x) => ({ lane: x.lane, why: x.why, hint: x.hint })) });
+    const named = buildModel({ workspace: W, extraRoots: [], configPath: null, testEnv: 'acceptance' }, {});
+    const t1 = text(named);
+    assert(!/trunk/i.test(t1.replace(/"3-trunk"/g, '')), `"trunk" shows: ${t1}`);
+    assert.deepEqual(named.lanes.filter((l) => ['2', '3-trunk'].includes(l.id)).map((l) => [l.id, l.name, l.hint]), [['2', 'acceptance', 'Confirm on acceptance'], ['3-trunk', 'Rework on acceptance', 'Confirm a Rework on acceptance']]);
+    const why = (k) => named.items.find((x) => x.id === `event:e${['DEMO-10', 'DEMO-11', 'DEMO-12', 'DEMO-13'].indexOf(k)}`)?.why ?? null;
+    assert.equal(why('DEMO-12'), 'already confirmed on acceptance', 'a stage record with env "trunk" counts as the test env');
+    assert.equal(why('DEMO-13'), 'already confirmed on acceptance', 'a stage record with the configured name counts');
+    assert.equal(why('DEMO-10'), 'In test, but sign-off waits until every subtask has passed on acceptance');
+    assert.equal(named.items.find((x) => x.id === 'event:e1')?.lane, '2', 'a subtask on the test env routes to lane 2 (the id stays)');
+    const plain = buildModel({ workspace: W, extraRoots: [], configPath: null }, {});
+    assert(!/trunk/i.test(text(plain).replace(/"3-trunk"/g, '')), text(plain));
+    assert.equal(plain.lanes.find((l) => l.id === '2').name, 'test env'); assert.equal(plain.lanes.find((l) => l.id === '3-trunk').hint, 'Confirm a Rework on test env');
+    const { lanesFor } = require(`${APP}/src/indexer.js`); assert.equal(typeof lanesFor, 'function');
+    // a pipeline config that names its statuses the old way still routes (read only, never written)
+    const { statusesOf } = require(`${APP}/src/indexer.js`);
+    assert.deepEqual(statusesOf({ jira: { statuses: { trunk: ['Merged'] } } }).testEnv, ['Merged'], 'statuses.trunk loads into statuses.testEnv');
+    assert.deepEqual(statusesOf({ jira: { statuses: { testEnv: ['On UAT'] } } }).testEnv, ['On UAT']);
+    assert.equal(statusesOf(null).trunk, undefined, 'no code reads statuses.trunk any more');
+    const { createSettings } = require(`${APP}/src/settings.js`);
+    const roleHint = JSON.stringify(require(`${APP}/src/settings.js`).GROUPS ?? '');
+    assert(!/tester: trunk/.test(roleHint), 'the role hint names the test environment');
+    console.log('13t test env name: lanes, hints and reasons say the project\'s test env (or "test env"), never trunk; old records and configs still count');
   }
+
   {
     const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
     assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
