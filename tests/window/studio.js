@@ -213,8 +213,10 @@ module.exports = (win, app, getProduct = () => null) => {
       log('8p log scroll through a redraw:', scroll);
       if (scroll !== JSON.stringify({ scrollable: true, keptUp: 40, followsEnd: true })) throw new Error(`an activity log jumps on redraw: ${scroll}`);
       // 8r the wheel, as the trackpad sends it, on a window that is not focused (the harness window never is): a small
-      // scroll up moves the log and a redraw (a live run redraws every few hundred ms) does not snap it back to the end
-      {
+      // scroll up moves the log and a redraw (a live run redraws every few hundred ms) does not snap it back to the end.
+      // It runs 5 times (TEST_LAB_REPEAT_8R=n for n): smooth scrolling once made it fail about 2 runs in 3; every run must pass.
+      const reps8r = Math.max(1, Number(process.env.TEST_LAB_REPEAT_8R) || 5); const bad8r = [];
+      for (let rep = 0; rep < reps8r; rep++) {
         const at = JSON.parse(await js(`(() => { const l = document.querySelector('#studio .s-log'); l.scrollTop = l.scrollHeight; const r = l.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: l.scrollTop }); })()`));
         const focused = win.isFocused();
         for (let i = 0; i < 3; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 10, canScroll: true }); await wait(80); }
@@ -227,8 +229,10 @@ module.exports = (win, app, getProduct = () => null) => {
         const follows = await js(`(() => { const l = document.querySelector('#studio .s-log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 4; })()`);
         const res = { focused, wheelMoved: moved < at.top, small: at.top - moved < 80, keptAfterRedraw: Math.abs(kept - moved) < 2, followsAgainAtEnd: follows };
         log('8r wheel on an unfocused window, then a redraw:', JSON.stringify(res));
-        if (JSON.stringify(res) !== JSON.stringify({ focused: false, wheelMoved: true, small: true, keptAfterRedraw: true, followsAgainAtEnd: true })) throw new Error(`a small wheel scroll is undone by a redraw: ${JSON.stringify(res)} (top ${at.top} -> ${moved} -> ${kept})`);
+        if (JSON.stringify(res) !== JSON.stringify({ focused: false, wheelMoved: true, small: true, keptAfterRedraw: true, followsAgainAtEnd: true })) bad8r.push(`${JSON.stringify(res)} (top ${at.top} -> ${moved} -> ${kept})`);
       }
+      log(`8r ${reps8r} run(s), ${bad8r.length} failed`);
+      if (bad8r.length) throw new Error(`a small wheel scroll is undone by a redraw in ${bad8r.length} of ${reps8r} runs: ${bad8r.join(' | ')}`);
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);
