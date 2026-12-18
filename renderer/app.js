@@ -672,16 +672,17 @@ async function askAnswer(el) {
 // verdict that was posted. Approving and editing stay in the Projects view, one click away.
 function verdictHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
-  // only a draft that waits is "waiting for your approval": a posted ticket keeps its draft as the record of what went out
-  const t = c.t; const d = t?.state === 'awaiting-approval' ? t.draft : null;
+  const t = c.t; const d = t?.draft;
   const glyph = (v) => v === 'pass' ? '<span class="g pass">✓ Passed</span>' : v === 'fail' ? '<span class="g fail">✗ Failed</span>' : '<span class="g warn">⊘ Blocked</span>';
   const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
-  if (d && d.by === 'assistant') {
+  // only a draft that waits is "waiting for your approval": a posted ticket keeps its draft as the record of what went out
+  const waiting = t?.state === 'awaiting-approval' ? d : null; const openPosted = open.replace('review, edit and post →', 'open in Projects →');
+  if (waiting?.by === 'assistant') {
     const n = d.defects?.length ?? 0;
     return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE ASSISTANT</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>
       <div class="dim" style="margin-top:6px">Waiting for your approval: nothing is posted yet. On approval Test Lab files ${n === 1 ? 'it' : 'each'} as ${esc(d.defects?.[0]?.type ?? 'an issue')}${d.defects?.[0]?.parent ? ` under ${esc(c.key)}` : ` linked to ${esc(c.key)}`}.</div><div class="frow2">${open}</div></div>`;
   }
-  if (d) {
+  if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} bug ${n === 1 ? 'ticket' : 'tickets'}${proposed ? ` (${proposed} proposed by the assistant)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
     const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] })}</div></details>` : '';
@@ -689,7 +690,7 @@ function verdictHtml() {
       <div class="dim" style="margin-top:6px">Waiting for your approval: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
   const last = (t?.draft?.verdict ? t.draft : null) ?? [...(t?.history ?? [])].reverse().find((h) => h.verdict);
-  if (t?.state === 'posted' && last) return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(last.verdict)} <span>${esc(last.summary ?? '')}</span> <span class="faint">· posted</span><div class="frow2">${open}</div></div>`;
+  if (t?.state === 'posted' && last) return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(last.verdict)} <span>${esc(last.summary ?? '')}</span> <span class="faint">· posted</span><div class="frow2">${openPosted}</div></div>`;
   return '';
 }
 function runCtlHtml() {
