@@ -320,7 +320,7 @@ module.exports = (win, app, getProduct = () => null) => {
         for (const n of [1, 2, 3, 4]) { const r = await tool.handler({ summary: `Long draft bug ${n}`, steps: ['Open checkout', 'Pay', 'Go back'], expected: 'Checkout again.', actual: 'A pending payment.', severity: 'medium', severityReason: 'customers contact support', origin: 'pre-existing', evidence: files }); if (r.isError) throw new Error(r.text); }
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'assistant'; await loadStatus(); renderStudio(); await new Promise((r) => setTimeout(r, 500)); const c = chatOf('SHOP-101'); for (let i = 0; i < 40; i++) c.msgs.push({ role: 'note', text: 'chat line ' + i }); paintAssistant('SHOP-101'); })()`);
         await wait(300);
-        const geo = (sel) => js(`JSON.stringify((() => { const e = document.querySelector('${sel}'); const r = e.getBoundingClientRect(); return { top: e.scrollTop, max: e.scrollHeight - e.clientHeight, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 120)) }; })())`).then(JSON.parse);
+        const geo = (sel) => js(`JSON.stringify((() => { const e = document.querySelector('${sel}'); const r = e.getBoundingClientRect(); return { top: e.scrollTop, max: e.scrollHeight - e.clientHeight, x: Math.round(r.left + r.width / 2), y: Math.round(Math.min(r.top + Math.min(r.height / 2, 120), innerHeight - 10)) }; })())`).then(JSON.parse);
         const wheel = async (x, y, dy, n = 4) => { for (let i = 0; i < n; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy, canScroll: true }); await wait(60); } await wait(250); };
         const pane = await geo('#studio .s-pane');
         await wheel(pane.x, pane.y, -40); const down = await geo('#studio .s-pane');
@@ -328,6 +328,9 @@ module.exports = (win, app, getProduct = () => null) => {
         // the box at the bottom takes focus after an answer: the pane follows it down, and the wheel must still bring it back up
         await js(`document.querySelector('#studio #ticket-in').focus()`); await wait(200); const focused = await geo('#studio .s-pane');
         await wheel(pane.x, 140, 60, 8); const back = await geo('#studio .s-pane');
+        // the wheel goes where the chat is on screen: a window shorter than its 940 px (a smaller display) would put the
+        // chat's middle below the window's edge, where a wheel event reaches nothing
+        await js(`document.querySelector('#studio .t-log').scrollIntoView({ block: 'nearest' })`); await wait(150);
         const chat = await geo('#studio .t-log');
         await wheel(chat.x, chat.y, 40); const chatUp = await geo('#studio .t-log');
         await wheel(chat.x, chat.y, -40); const chatDown = await geo('#studio .t-log');
