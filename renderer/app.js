@@ -748,13 +748,9 @@ async function showViewer() {
     <div class="v-body" id="vbody"></div>`;
   const body = $('#vbody');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
-  // a captioned recording carries its captions as a track the browser's player does not read from the mp4: load the
-  // .vtt sidecar Achilles writes beside it (name.captioned.mp4 -> name.vtt, or name.mp4 -> name.vtt) and show it
-  else if (f.kind === 'video') {
-    const vtt = f.path.replace(/(\.captioned)?\.(mp4|m4v|mov|webm)$/i, '.vtt');
-    const hasVtt = vtt !== f.path && await window.lab.exists?.(vtt);
-    body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay>${hasVtt ? `<track kind="captions" srclang="en" label="Captions" src="${esc(fileUrl(vtt))}" default>` : ''}</video>`;
-  }
+  // the video exactly as a tracker's player shows it: no caption track or .vtt sidecar is added, so a video whose
+  // captions are not in the picture looks uncaptioned here too, as it will once attached
+  else if (f.kind === 'video') body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay></video>`;
   else if (f.kind === 'doc' || f.kind === 'text') {
     body.classList.add('text');
     body.innerHTML = '<span class="dim">reading…</span>';

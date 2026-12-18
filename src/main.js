@@ -32,7 +32,7 @@ const VENDOR = {
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', vtt: 'text/vtt; charset=utf-8',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
 };
 const mime = (p) => MIME[path.extname(p).slice(1).toLowerCase()] ?? 'application/octet-stream';
 
@@ -326,7 +326,6 @@ app.whenReady().then(() => {
       } finally { fs.closeSync(fd); }
     } catch (err) { return { error: String(err.message ?? err) }; }
   });
-  ipcMain.handle('exists', (_e, p) => { const file = allowed(p); return !!file && fs.existsSync(file); });
   ipcMain.handle('reveal', (_e, p) => { const file = allowed(p); if (file) shell.showItemInFolder(file); return !!file; });
   ipcMain.handle('open-path', async (_e, p) => { const file = allowed(p); return file ? shell.openPath(file) : 'not allowed'; });
   ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) shell.openExternal(String(url)); });
