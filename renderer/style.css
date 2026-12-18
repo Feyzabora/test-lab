@@ -502,3 +502,33 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 
 .s-dacts { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
 .s-filed, .s-dropped { opacity: .9; }
+
+/* icon-only controls (one icon set, renderer/icons.js): a 30px hit target, the name in aria-label and the tooltip,
+   a visible ring when reached from the keyboard */
+button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon-btn { min-width: 30px; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--dim); background: transparent; display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; }
+.icon-btn:hover { color: var(--text); border-color: var(--dim); }
+.icon-btn svg { width: 16px; height: 16px; }
+.icon-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.icon-btn.primary { background: var(--accent); border-color: var(--accent); color: #1a0f08; }
+.icon-btn.primary:hover { filter: brightness(1.08); color: #1a0f08; }
+.icon-btn[aria-expanded="true"] { color: var(--text); border-color: var(--accent); }
+.icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.runctl { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+
+/* what a run of the ticket will test, with its run controls */
+.runrow { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); flex-wrap: wrap; }
+.runrow .will { color: var(--dim); }
+.runrow .will b { color: var(--text); font-weight: 500; }
+.runrow .will .sp { color: var(--faint); }
+.s-ticket .side { font-size: 11px; white-space: nowrap; }
+.s-count { color: var(--yellow); }
+
+/* a confirmation over the window */
+#overlay:empty { display: none; }
+.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 60; }
+.dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.dialog h3 { margin: 0 0 8px; font-size: 14px; }
+.dialog ul { padding-left: 18px; margin: 8px 0; }
+.dialog .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+.btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
