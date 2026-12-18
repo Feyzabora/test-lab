@@ -624,8 +624,11 @@ document.addEventListener('click', async (e) => {
     if (!value) return;
     const answers = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}), [req.questions[qi].question]: value };
     if (a === 'choose') delete studio.drafts[`${req.id}:${qi}`];
-    if (Object.keys(answers).length < req.questions.length) return renderStudio();
-    const r = await act('answer', () => S().answer(pid, req.id, answers));
+    // an answer typed into another question's box and not yet submitted counts too: pressing one "answer" (or picking
+    // the last option) sends everything once every question has something
+    const full = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(studio.drafts[`${req.id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...answers };
+    if (Object.keys(full).length < req.questions.length) return renderStudio();
+    const r = await act('answer', () => S().answer(pid, req.id, full));
     if (!r || r.ok !== false) { delete studio.picks[req.id]; for (const k of Object.keys(studio.drafts)) if (k.startsWith(`${req.id}:`)) delete studio.drafts[k]; }
     return r;
   }

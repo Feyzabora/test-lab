@@ -654,7 +654,7 @@ async function askAnswer(el) {
     const value = act === 'ask-choose' ? el.dataset.label : $(`[data-ask-text="${id}:${qi}"]`)?.value.trim();
     if (!value) return;
     state.askPicks = { ...(state.askPicks ?? {}), [id]: { ...(state.askPicks?.[id] ?? {}), [q.question]: value } };
-    const answers = state.askPicks[id];
+    const answers = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(state.askDrafts?.[`${id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...state.askPicks[id] };
     if (Object.keys(answers).length < req.questions.length) { const h = askHtml(); state.askHtml = h; const e = $('#d-ask'); if (e) e.innerHTML = h; return; }
     r = await S.answer(pid, id, answers);
   }
