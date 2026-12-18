@@ -787,6 +787,9 @@ function stamp() {
   $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
 }
 
+// the evidence viewer: a click on the empty space around the picture, video or text closes it, as esc does (the media
+// and the toolbar are not empty space)
+document.addEventListener('click', (e) => { if (state.viewer && (e.target.id === 'viewer' || e.target.id === 'vbody')) { state.viewer = null; showViewer(); } });
 document.addEventListener('click', (e) => {
   const t = e.target;
   const at = (sel) => t.closest(sel);

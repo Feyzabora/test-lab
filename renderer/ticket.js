@@ -58,16 +58,18 @@ const RUN_HOLDS = ['running', 'needs-you', 'posting', 'queued', 'paused'];
 function cardHtml(key, i) {
   const d = tk.cards.get(key);
   if (!d) return '<div class="t-card" data-card><div class="faint">reading the approval queue…</div></div>';
-  const t = d.t; const waiting = t?.state === 'awaiting-approval' ? (t.draft?.defects ?? []).filter((x) => x.by === 'assistant') : [];
-  const filed = (t?.posted?.writes ?? []).filter((w) => w.kind === 'defect' && w.by === 'assistant');
+  const t = d.t; const waiting = t?.state === 'awaiting-approval' ? (t.draft?.defects ?? []).map((x, at) => ({ ...x, at })).filter((x) => x.by === 'assistant') : [];
+  // filed: in the ticket's record, and those filed one at a time from the draft that still waits
+  const early = t?.state === 'awaiting-approval' ? (t.draft?.filed ?? []).filter((f) => f.by === 'assistant').map((f) => ({ ok: true, key: f.key, url: f.url, title: f.summary })) : [];
+  const filed = [...(t?.posted?.writes ?? []).filter((w) => w.kind === 'defect' && w.by === 'assistant'), ...early];
   const newest = chatOf(key).msgs.findLastIndex((m) => m.role === 'bot' && m.proposes) === i;
   const why = !t ? 'No project has this ticket.' : d.active || RUN_HOLDS.includes(t.state) ? `A run has ${key} (${t.state}); approve when it has finished.`
     : (d.never ?? []).includes(t.status) ? `${key} is in "${t.status}", which the project says Test Lab never touches.`
       : Object.keys(studio.defectEdits ?? {}).some((k) => k.startsWith(`${key}:`)) ? 'You have unsaved edits to these bugs in Projects: approve them there.' : null;
-  const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span></div>`;
-  const head = waiting.length ? `<div class="faint">Waiting for your approval in ${esc(d.project)}: nothing is posted yet.</div>${waiting.map(row).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
-  const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `posted · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
   const live = newest && waiting.length;
+  const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span>${live ? ` <button class="btn" data-tc="card" data-do="file" data-i="${x.at}" data-dsha="${esc(x.sha ?? '')}" ${why || d.busy ? 'disabled' : ''} title="File only this bug in Jira now; the others keep waiting">file this bug</button>` : ''}</div>`;
+  const head = waiting.length ? `<div class="faint">Waiting for your approval in ${esc(d.project)}: nothing is posted yet.</div>${waiting.map(row).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
+  const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `filed · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
   const btns = live ? `<div class="frow2"><button class="btn primary" data-tc="card" data-do="approve" data-sha="${esc(t.draft.sha)}" ${why || d.busy ? 'disabled' : ''}>${d.busy ? 'posting…' : `approve and send to ${esc(key)}`}</button><button class="btn" data-tc="card" data-do="reject" ${d.busy ? 'disabled' : ''}>don't post</button><button class="btn" data-tc="card" data-do="review">review / edit →</button></div>${why ? `<div class="g warn">${esc(why)}</div>` : ''}` : '';
   return `<div class="t-card" data-card>${head}${done}${btns}${d.note ? `<div class="g fail">${esc(d.note)}</div>` : ''}</div>`;
 }
@@ -95,7 +97,7 @@ async function cardAct(key, b) {
   if (d.busy) return;
   d.busy = true; d.note = null; paintAssistant(key, { stick: false });
   // the same calls as the approval pane: post with the fingerprint of the draft this card showed, or reject
-  const r = what === 'approve' ? await S.approve(d.pid, key, b.dataset.sha) : what === 'reject' ? await S.reject(d.pid, key) : { ok: false };
+  const r = what === 'approve' ? await S.approve(d.pid, key, b.dataset.sha) : what === 'file' ? await S.fileDefects(d.pid, key, [{ i: Number(b.dataset.i), sha: b.dataset.dsha }]) : what === 'reject' ? await S.reject(d.pid, key) : { ok: false };
   d.busy = false; d.note = r?.ok === false ? r.error ?? 'That did not work.' : r?.note ?? null;
   await refreshCard(key);
 }

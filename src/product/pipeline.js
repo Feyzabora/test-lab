@@ -102,6 +102,10 @@ function commentWarnings(text, practices) {
 // Everything one approval sends, in a fixed order: the fingerprint covers all of it.
 const outbound = (d) => JSON.stringify({ text: d.text ?? null, defects: (d.defects ?? []).map((x) => [x.type, x.summary, x.body, x.parent, x.labels, ...(x.attachments?.length ? [x.attachments.map((a) => a.path)] : [])]), attachments: (d.attachments ?? []).map((a) => a.path), move: d.move ?? null, pr: d.pr ? [d.pr.url, d.pr.text] : null });
 const draftSha = (d) => sha(outbound(d));
+// one defect's own fingerprint: filing it alone approves exactly what the owner read for it, nothing else
+const defectSha = (x) => sha(JSON.stringify([x.type, x.summary, x.body, x.parent, x.labels, x.link ?? null, (x.attachments ?? []).map((a) => a.path)]));
+// evidence left off, said without anybody's folders: a path inside the project or the run's folder, else the file name
+const refusedText = (list) => list.map((x) => `${x.name} (${x.why})`).join(', ');
 
 // Where a ticket can be after its run is done with it: a bug the assistant proposes then opens a draft of its own.
 // Jira takes a summary of 255 characters and a description of about 32k; the rest are generous for a real defect
@@ -164,7 +168,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if ((t.stage ?? 'main') !== stage.id) {
           // the ticket moved on to another stage: what the last stage found travels with it
           if (IN_HAND.includes(t.state)) continue;
-          if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.filter((w) => w.kind === 'defect' && !w.by)[k]?.key ?? null })), at: t.posted?.at ?? t.draft?.at ?? now() });
+          if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.find((w) => w.kind === 'defect' && w.ok && !w.by && w.title === b.title)?.key ?? t.posted?.writes?.filter((w) => w.kind === 'defect' && !w.by)[k]?.key ?? null })), at: t.posted?.at ?? t.draft?.at ?? now() });
           t.history = t.history.slice(-10);
           Object.assign(t, { stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), draft: null, error: null, away: false, posted: null });
           continue;
@@ -186,10 +190,15 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const roots = [real(project.repo), real(outDir), ...extraRoots.map(real)].filter(Boolean);
     const out = []; const refused = [];
     for (const raw of (Array.isArray(list) ? list : []).slice(0, 20)) {
-      const p = typeof raw === 'string' ? raw : null;
-      const r = p && path.isAbsolute(p) ? real(p) : null;
+      const p = typeof raw === 'string' ? raw : null; if (!p) continue;
+      const r = path.isAbsolute(p) ? real(p) : null;
       let st = null; try { st = r ? fs.statSync(r) : null; } catch { st = null; }
-      if (!r || !st?.isFile() || st.size > 25 * 1024 * 1024 || !ATTACH_EXT.test(r) || !roots.some((root) => inside(r, root))) { if (p) refused.push(clip(p, 200)); continue; }
+      const at = (f) => { const root = f && roots.find((x) => inside(f, x)); return root ? path.relative(root, f) : null; };
+      const name = clip(at(r) ?? at(path.resolve(p)) ?? path.basename(p), 200);
+      const ext = path.extname(r ?? p).toLowerCase();
+      const why = !path.isAbsolute(p) ? 'not a full path' : !r || !st ? 'not found' : !roots.some((root) => inside(r, root)) ? 'outside the project' : !st.isFile() ? 'not a file'
+        : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
+      if (why) { refused.push({ name, why }); continue; }
       if (out.length < 10 && !out.some((a) => a.path === r)) out.push({ path: r, name: path.basename(r), size: st.size });
     }
     return { out, refused };
@@ -217,7 +226,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
       const warnings = text ? commentWarnings(text, pr) : [];
-      const notes = refused.length ? [`Not attached (outside the project, too large or not evidence): ${refused.join(', ')}`] : [];
+      const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
@@ -298,6 +307,76 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { ok: true, runId };
   }
 
+  // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
+  // refused the issue.
+  async function fileOne(jira, project, key, x, writes) {
+    const by = x.by ? { by: x.by } : {};
+    try {
+      const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
+      if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
+      writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
+      // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
+      for (const a of made.key ? x.attachments ?? [] : []) {
+        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, error: err.message }); }
+      }
+      return true;
+    } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
+  }
+  const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
+  // The draft is done with (sent, said no to, or every part of it filed alone): the bugs already filed from it stay in
+  // the ticket's record, and an assistant's draft gives the ticket back its earlier state.
+  function closeDraft(x, { state, writes = [], sha: approved = null, url = null, moved = null, auto = false, status = null, note = null }) {
+    const early = (x.draft?.filed ?? []).flatMap((f) => f.writes);
+    if (x.draft?.by === 'assistant' && x.draft.prior) {
+      const was = x.posted; const prior = x.draft.prior;
+      x.state = prior.state; x.draft = prior.draft ?? null; x.error = note ?? prior.error ?? null;
+      if (early.length || writes.length) x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approved, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? status ?? x.status, writes: [...(was?.writes ?? []), ...early, ...writes] };
+      return;
+    }
+    x.state = state; x.error = note;
+    if (state === 'posted' || early.length) x.posted = { url, at: now(), sha: approved, movedTo: moved, auto, status: moved || status || x.status, writes: [...early, ...writes] };
+  }
+
+  // "file this bug" / "file selected": only the bugs picked, each approved by its own fingerprint, through the same
+  // checks as an approval; the rest of the draft keeps waiting. A filed bug leaves the queue for the draft's "filed"
+  // list, so a later "approve and send" cannot file it again.
+  async function fileDefects(pid, key, picks) {
+    const project = projects.get(pid);
+    const t = load(pid).tickets[key];
+    if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
+    if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
+    const list = (Array.isArray(picks) ? picks : []).map((p) => ({ i: Number(p?.i), sha: String(p?.sha ?? '') }));
+    if (!list.length || new Set(list.map((p) => p.i)).size !== list.length) return { ok: false, error: 'Pick the bugs to file' };
+    const fits = (d) => list.every((p) => d.defects?.[p.i] && defectSha(d.defects[p.i]) === p.sha);
+    if (!fits(t.draft)) return { ok: false, error: 'That bug changed after you read it, or is already filed. Read it again, then file it.' };
+    let claimed = false;
+    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft && fits(x.draft)) { x.state = 'posting'; claimed = true; } });
+    if (!claimed) return { ok: false, error: 'This draft is already being posted' };
+    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); return { ok: false, error }; };
+    const jira = jiraFor(project); const pr = project.practices;
+    let now_;
+    try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
+    if (pr.moves.never.includes(now_.status)) return giveBack(`Not filed: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
+    if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not filed: ${key} has the label "${pr.moves.skipLabel}".`);
+    const defects = load(pid).tickets[key].draft.defects;
+    const done = []; const all = [];
+    for (const p of list) {
+      const x = defects[p.i]; const writes = [];
+      if (await fileOne(jira, project, key, x, writes)) done.push({ i: p.i, filed: { summary: x.summary, key: writes[0].key, url: writes[0].url, by: x.by ?? null, at: now(), writes } });
+      all.push(...writes);
+    }
+    const note = failNote(all);
+    update(pid, (st) => {
+      const x = st.tickets[key]; const d = x.draft;
+      for (const f of [...done].sort((a, b) => b.i - a.i)) d.defects.splice(f.i, 1);
+      d.filed = [...(d.filed ?? []), ...done.map((f) => f.filed)];
+      d.sha = draftSha(d);
+      const left = d.text != null || d.defects.length || d.attachments?.length || d.move || d.pr;
+      if (left) { x.state = 'awaiting-approval'; x.error = note ? `Not filed: ${note}` : null; } else closeDraft(x, { state: 'posted', sha: d.sha, status: now_.status, note });
+    });
+    return { ok: done.length > 0, filed: done.map((f) => ({ i: f.i, key: f.filed.key, url: f.filed.url })), note, ...(done.length ? {} : { error: note ?? 'Nothing was filed' }) };
+  }
+
   async function post(pid, key, approvedSha, { auto = false } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
@@ -323,18 +402,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
     }
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
-    for (const x of d.defects ?? []) {
-      const by = x.by ? { by: x.by } : {};
-      try {
-        const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
-        if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
-        writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
-        // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
-        for (const a of made.key ? x.attachments ?? [] : []) {
-          try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, error: err.message }); }
-        }
-      } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); unfiled.push(x.summary); }
-    }
+    for (const x of d.defects ?? []) if (!(await fileOne(jira, project, key, x, writes))) unfiled.push(x.summary);
     for (const a of d.attachments ?? []) {
       try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, error: err.message }); }
     }
@@ -353,20 +421,21 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: 'No GitHub token is saved' });
       else { try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, error: err.message }); } }
     }
-    const failed = writes.filter((w) => !w.ok);
-    const note = failed.length ? failed.map((w) => `${w.kind}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null;
+    const note = failNote(writes);
     update(pid, (st) => {
       const x = st.tickets[key];
       if (x.draft?.by === 'assistant' && x.draft.prior) {
         // the assistant's bugs went out: the ticket goes back to where it was, its earlier post kept beside the new writes
-        const was = x.posted; const prior = x.draft.prior;
         const left = (x.draft.defects ?? []).filter((y) => unfiled.includes(y.summary));
-        if (left.length) { x.draft.defects = left; x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not filed, still waiting: ${note}`; }
-        else { x.state = prior.state; x.draft = prior.draft ?? null; x.error = note; }
-        x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approvedSha, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? now_.status ?? x.status, writes: [...(was?.writes ?? []), ...writes] };
+        if (left.length) {
+          // the filed ones join the record; the refused ones keep waiting
+          const was = x.posted;
+          x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approvedSha, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? now_.status ?? x.status, writes: [...(was?.writes ?? []), ...(x.draft.filed ?? []).flatMap((f) => f.writes), ...writes] };
+          x.draft.filed = []; x.draft.defects = left; x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not filed, still waiting: ${note}`;
+        } else closeDraft(x, { writes, sha: approvedSha, url, status: now_.status, note });
         return;
       }
-      x.state = 'posted'; x.error = note; x.posted = { url, at: now(), sha: approvedSha, movedTo: moved, auto, status: moved || now_.status || x.status, writes };
+      closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, auto, status: now_.status, note });
     });
     return { ok: true, url, movedTo: moved, note, writes };
   }
@@ -411,7 +480,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
-    const filedAs = (sm) => (t0.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && String(w.title ?? '').toLowerCase() === sm.toLowerCase());
+    const filedAs = (sm) => [...(t0.posted?.writes ?? []), ...(t0.state === 'awaiting-approval' ? (t0.draft?.filed ?? []).flatMap((f) => f.writes) : [])].find((w) => w.kind === 'defect' && w.ok && String(w.title ?? '').toLowerCase() === sm.toLowerCase());
     // Nothing is cut: a field over its limit is refused, naming the field, so the assistant can shorten it itself.
     const over = [];
     const s = (name, v, n) => { const t = typeof v === 'string' ? v.trim() : ''; if (t.length > n) over.push(`${name} has ${t.length} characters; the limit is ${n}`); return mask(t); };
@@ -436,7 +505,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       [environment ? `Environment: ${environment}` : '', build ? `Build: ${build}` : ''].filter(Boolean).join('\n'), rootCause ? `Root cause: ${rootCause}` : '', ORIGIN_LINE[origin](key, originNote), sev, `Found while testing ${key}.`].filter(Boolean).join('\n\n');
     if (body.length > BODY_MAX) return { ok: false, error: `The bug's body would have ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was cut: shorten the longest fields and propose it again.` };
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
-    const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => clip(x, 200)) };
+    const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => ({ name: clip(path.basename(x), 200), why: 'the project does not attach evidence' })) };
     const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, attachments, at: now() };
     let out = null;
     update(pid, (st) => {
@@ -451,14 +520,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         t.draft = { text: null, defects: [defect], attachments: [], move: null, pr: null, warnings: [], notes: [], verdict: null, summary: 'Review each bug, edit it if needed, then approve; nothing is filed before.', bugs: [], at: now(), runId: null, stage: t.stage ?? 'main', stageName: t.stageName ?? stage.name, by: 'assistant', prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } };
         t.state = 'awaiting-approval'; t.error = null;
       } else { out = { ok: false, error: `${key} is ${t.state}; a bug cannot be proposed for it now.` }; return; }
-      if (refused.length) t.draft.notes = [...(t.draft.notes ?? []), `Not attached to "${summary}" (outside the project, too large or not evidence): ${refused.join(', ')}`];
+      if (refused.length) t.draft.notes = [...(t.draft.notes ?? []), `Not attached to "${summary}": ${refusedText(refused)}`];
       t.draft.sha = draftSha(t.draft);
       out = { ok: true };
     });
     if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: load(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
     if (!out?.ok) return out ?? { ok: false, error: 'Not proposed' };
     notify({ title: `${key}: a bug waits for your approval`, body: summary });
-    return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused, waiting: load(pid).tickets[key].draft.defects.length };
+    return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused: refused.map((x) => `${x.name} (${x.why})`), waiting: load(pid).tickets[key].draft.defects.length };
   }
 
   return {
@@ -473,7 +542,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => (t.draft?.defects?.length ? { ...t, draft: { ...t.draft, defects: t.draft.defects.map((x) => ({ ...x, sha: defectSha(x) })) } } : t)).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
@@ -483,7 +552,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // pause: the same as stop for the engine, but the ticket stays resumable in the run's session
     async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
-    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; d.defects.splice(i, 1); return true; }); },
+    // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
+    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; (d.dropped ??= []).push(d.defects.splice(i, 1)[0]); return true; }); },
+    restoreDefect(pid, key, j) { return changeDraft(pid, key, (d) => { if (!d.dropped?.[j]) return false; (d.defects ??= []).push(d.dropped.splice(j, 1)[0]); return true; }); },
+    fileDefects,
     dropDefectAttachment(pid, key, i, j) { return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
     // the owner's own words for a defect before it is filed: its one-line summary and its body
     editDefect(pid, key, i, { summary, body } = {}) {
@@ -491,11 +563,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!sm || !bd) return { ok: false, error: 'A defect needs a summary and a body' };
       if (sm.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
       if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; return true; });
+      let one = null; const r = changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; one = defectSha(x); return true; });
+      return r.ok ? { ...r, defectSha: one } : r;
     },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
-    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true; if (t.draft?.by === 'assistant' && t.draft.prior) { const p = t.draft.prior; t.state = p.state; t.draft = p.draft ?? null; t.error = p.error ?? null; } else t.state = 'rejected'; }); return { ok }; },
+    // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
+    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true; closeDraft(t, { state: 'rejected' }); }); return { ok }; },
     // a ticket from a saved filter, put in the queue by hand, for the main stage
     async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
