@@ -880,6 +880,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
     assert.deepEqual(coord.requestBlocks('ok\n```to-coordinator\nRe-run stage 7\n```\n```to-agent\nx\n```'), ['Re-run stage 7']);
     const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
+    { const words = '  Re-run it on a Pixel 8 \n\t& then <b>tell me</b> — ✓ «quoted» "x" \\ $1 ```  ';
+      const m = coord.relayMessage({ id: 'rq-2', key: 'SHOP-101', request: 'Re-run', userText: words, file: '/d/requests/rq-2.json' });
+      assert.equal(m.split('<owner-message>\n')[1].split('\n</owner-message>')[0], words, 'the owner\'s words reach the coordinator byte for byte'); }
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
     console.log('20g a start needs Claude Code to trust its folders: read from Claude Code\'s own record (never written), with the plain reason and next step');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
