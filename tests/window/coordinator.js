@@ -150,11 +150,13 @@ module.exports = (win, app) => {
         log('t1 data folder not trusted → starts tried:', bgs().length, '| status:', h.label, '| pill:', await pill(), '| banner:', banner.slice(0, 160));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
         check(h.problem?.kind === 'trust' && fs.realpathSync(h.problem.folder) === fs.realpathSync(dataDir) && /needs your OK/.test(await pill()) && /let it use the folder/.test(banner) && /try again/.test(banner) && banner.includes(dataDir), 'the console does not say why and what to do');
-        // the setup step offers the same, and its button opens Claude Code in that folder in the console
-        const setup = await js("(() => { const d = document.createElement('div'); d.id = 'setup-check'; d.innerHTML = coordinatorSetup(); document.body.appendChild(d); return d.innerText.replace(/\\s+/g, ' '); })()");
-        log('t2 setup step:', setup.slice(0, 150));
-        check(setup.includes(dataDir) && /requests you send it and the status files/.test(setup), 'the setup step does not ask for the folder');
-        await js("document.querySelector('#setup-check [data-chat=trust-setup]').click()");
+        // the setup's Review step offers the same, and its button opens Claude Code in that folder in the console
+        await js('closeChat()'); await js('openStudio()'); await wait(800);
+        await js('(() => { studio.builder ??= newBuilder(); studio.builder.step = BUILD_STEPS.indexOf("review"); renderStudio(); })()'); await wait(300);
+        const setup = await js("document.querySelector('#studio #coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? document.querySelector('#coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"));
+        check(setup.includes(dataDir) && /requests you send it and the status files/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
+        await js("document.querySelector('#coord-setup [data-chat=trust-setup]').click()");
         await until(() => js('con.attached && con.trusting'), 8000, 'Claude Code in the console');
         check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'the folder was trusted before the person answered');
         await wait(800); await js("window.lab.consoleInput('1')"); // the person answers Claude Code's own prompt
@@ -162,12 +164,38 @@ module.exports = (win, app) => {
         await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
         log('t3 answered in the console → terminal closed:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
+        check(bgs().length === 1, `one answer started it ${bgs().length} times`);
         check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the real reason is not shown with try again');
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
         const t0 = Date.now(); await js("document.querySelector('#chat [data-chat=retry]').click()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| args have the data folder:', bgs().at(-1).argv.includes(dataDir) || bgs().at(-1).argv.includes(fs.realpathSync(dataDir)));
         check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
+      } else if (which === 'refused') {
+        // Claude Code's record says trusted, Claude Code refuses anyway: it decides. One attempt, then nothing until the
+        // person presses try again; each press is exactly one attempt
+        await until(() => bgs().length >= 1, 10000, 'the first start');
+        await until(async () => (await health()).problem?.kind === 'trust', 6000, 'the refusal shown');
+        await wait(3500); // five checks
+        const h = await health(); log('r1 refused despite the record → attempts:', bgs().length, '|', h.label, '·', h.problem.why.slice(0, 90));
+        check(bgs().length === 1, `a refused start is retried by itself: ${bgs().length} attempts`);
+        await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
+        // its trust button opens Claude Code there and stays open: no answer to watch for, the person closes it
+        await js("document.querySelector('#chat [data-chat=trust]').click()");
+        await until(() => js('con.attached && con.trusting'), 8000, 'Claude Code in the console'); await wait(1500);
+        log('r2 trust terminal with the record already trusted stays open:', await js('con.attached'));
+        check(await js('con.attached'), 'the trust terminal closed by itself');
+        await js('detachConsole()'); await wait(500);
+        await js('(async () => { await refreshHealth(); renderChat(); })()');
+        await js("document.querySelector('#chat [data-chat=retry]').click()"); await wait(2500);
+        log('r3 try again (still refused) → attempts:', bgs().length);
+        check(bgs().length === 2, `try again is not exactly one attempt: ${bgs().length}`);
+        fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'refuse-trust'));
+        await js('(async () => { await refreshHealth(); renderChat(); })()');
+        await js("document.querySelector('#chat [data-chat=retry]').click()");
+        await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
+        log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
+        check(bgs().length === 3 && jobs().length === 1, 'not one coordinator after try again');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();

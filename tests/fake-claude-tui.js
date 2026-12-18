@@ -37,6 +37,8 @@ if (argv.includes('--bg')) {
     if (!isTrusted(process.cwd())) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
     const no = dirs.find((d) => !isTrusted(d));
     if (no) { process.stderr.write(`Error: Added folder not trusted: ${no}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
+    // Claude Code refusing although its record says trusted (a record kept under another key, say)
+    if (dirs.length && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: Added folder not trusted: ${dirs.at(-1)}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
   }
   const failFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-start');
   if (fs.existsSync(failFile)) { process.stderr.write(fs.readFileSync(failFile, 'utf8')); process.exit(1); }
