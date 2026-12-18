@@ -138,7 +138,9 @@ function loopStatus() {
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
   // the coordinator's own problem (a folder to trust, a failed start) is kept whatever status is shown
   const problem = h.status === 'down' && startProblem ? startProblem : null;
-  return { ...pick, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
+  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
+  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -225,6 +227,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME });
     if (r.ok) startProblem = null;
+    else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? path.dirname(heldFile) : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says

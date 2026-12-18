@@ -149,8 +149,10 @@ async function refreshHealth() {
 // The console drawer: the coordinator session's own terminal (Claude Code's TUI) and nothing else, under an
 // icon-only header. Stopped: the kept scrollback and a Start bar naming the command Test Lab would run.
 const hasJob = () => !!(chat.health?.coordinator?.job ?? chat.co?.coordinator?.job);
-const coordStopped = () => chat.health?.status === 'down';
-function coordWord(h = chat.health) {
+const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the coordinator's own status, not a project's
+const coordStopped = () => ownOf(chat.health)?.status === 'down';
+function coordWord(hh = chat.health) {
+  const h = ownOf(hh);
   if (!h || !hasJob()) return null;
   if (h.status === 'needs-you' && !h.product) return ['need', '● coordinator needs you'];
   if (h.problem && h.status === 'down') return ['stale', `△ coordinator ${h.coordinatorLabel ?? h.label}`];
@@ -164,7 +166,7 @@ function renderChat() {
   if (chat.open && !hasJob()) chat.open = false; // no coordinator session: no console
   if (!chat.open) { el.hidden = true; placeConsole(); return; }
   el.hidden = false;
-  const h = chat.health; const co = h?.coordinator ?? chat.co?.coordinator;
+  const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
   const modeText = !h || stopped ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');

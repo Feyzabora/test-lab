@@ -756,6 +756,8 @@ module.exports = (win, app, getProduct = () => null) => {
         const field = await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); return JSON.stringify({ label: i.labels?.[0]?.innerText ?? i.getAttribute('aria-label'), placeholder: i.placeholder, value: i.value }); })()`);
         await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); i.value = 'acceptance'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#sheet [data-sheet=save-env]').click(); })()`);
         await until(`state.model.lanes.some((l) => l.name === 'acceptance')`, 8000);
+        // editing the setup keeps the name (the builder carries it into the save)
+        { const kept = await js(`(async () => { await loadStudio(); const b = newBuilder(studio.data.projects.find((p) => p.id === studio.pid)); return b.testEnv; })()`); log('13 edit setup keeps the name:', kept); if (kept !== 'acceptance') throw new Error(`editing the setup would drop the test env name: ${kept}`); }
         const lanes = await lanesNow();
         const inSettings = await js(`document.body.innerText`);
         // the open ticket page renames its lane link by itself (no redraw from here)

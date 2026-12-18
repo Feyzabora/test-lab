@@ -32,7 +32,7 @@ const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 function newBuilder(from = null) {
   BUILD_STEPS = from || studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
-    step: from ? 3 : 0, id: from?.id ?? null, name: from?.name ?? '',
+    step: from ? 3 : 0, id: from?.id ?? null, name: from?.name ?? '', testEnv: from?.testEnv ?? '',
     claude: { key: '', error: null, busy: false },
     jira: { site: from?.jira.site ?? '', email: from?.jira.email ?? '', token: '', me: null, projects: null, error: null, busy: false },
     projectKey: from?.jira.projectKey ?? '', disc: null, discError: null,
@@ -469,6 +469,7 @@ function canLeave() {
   if (step === 'project' && !b.repo) return 'Choose the project folder.';
   if (step === 'pick' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester.';
   if (step === 'pick' && !b.repo) return 'Choose the project folder.';
+  if (step === 'pick') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose another status under advanced.`; }
   if (step === 'practices') {
     if (b.practices.defects.mode !== 'comment' && !b.practices.defects.issueType) return 'Choose the issue type bugs are filed as.';
     const bad = b.stages.find((x) => !x.name.trim() || !x.statuses.length); if (bad) return `Give every stage a name and the status it picks tickets up in${bad.name ? ` ("${bad.name}")` : ''}.`;
