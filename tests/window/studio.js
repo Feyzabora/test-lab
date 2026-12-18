@@ -75,7 +75,8 @@ module.exports = (win, app, getProduct = () => null) => {
       await fill('[data-b="projectKey"]', 'SHOP', 'change'); await shot('3-jira'); await click('[data-s=next]');
       await until(`!!studio.builder.disc`); await wait(200);
       log('4 workflow read from Jira:', await js(`JSON.stringify({ flow: [...document.querySelectorAll('.s-status')].map(b => (b.classList.contains('on') ? '[' : '') + b.textContent.trim() + (b.classList.contains('on') ? ']' : '')), types: [...document.querySelectorAll('.s-step .filters .on')].map(b => b.textContent), pass: document.querySelector('[data-b="wf.onPass"]').value, fail: document.querySelector('[data-b="wf.onFail"]').value, team: [...document.querySelectorAll('.s-team div')].map(d => d.querySelector('span').textContent + '=' + d.querySelector('select').value) })`));
-      await shot('4-workflow'); await selects('on the workflow step'); await click('[data-s=next]'); await wait(200);
+      await shot('4-workflow'); { const tiny = await small('#studio'); log('5h controls under 28px on the workflow step:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px on the workflow step: ${tiny.join(', ')}`); }
+      await selects('on the workflow step'); await click('[data-s=next]'); await wait(200);
       await click('[data-s=next]'); await wait(200); log('5 application step blocks without a folder:', await js(`studio.note`));
       await fill('[data-b="repo"]', `${T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
       log('  read from the repository:', await js(`JSON.stringify({ note: document.querySelector('.s-note')?.innerText.replace(/\\n/g, ' ').slice(0, 150), envs: studio.builder.environments, accounts: studio.builder.accounts.map(a => a.label + ':' + a.env) })`));
@@ -732,6 +733,24 @@ module.exports = (win, app, getProduct = () => null) => {
           log('4c header fit:', JSON.stringify(fit));
           const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
           if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
+        // a11y: real Tab presses from the top of the page: every stop is on screen (nothing hidden behind Projects), the
+        // header is reached first and left to right, and each stop shows a ring (the search box too)
+        { const dbg = win.webContents.debugger; if (!dbg.isAttached()) dbg.attach('1.3');
+          await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+          await js(`(() => { document.activeElement?.blur(); const b = document.querySelector('#top .brand'); b.tabIndex = -1; b.focus(); b.removeAttribute('tabindex'); })()`);
+          const stops = [];
+          for (let i = 0; i < 40; i++) {
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' }); await wait(60);
+            const st = JSON.parse(await js(`(() => { const e = document.activeElement; if (!e || e === document.body) return 'null'; const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + Math.min(6, r.width / 2), r.top + r.height / 2); const cs = getComputedStyle(e); const wrap = e.closest('.qbox'); const wcs = wrap ? getComputedStyle(wrap) : null;
+              return JSON.stringify({ id: e.id || e.getAttribute('aria-label') || e.dataset.act || e.dataset.s || e.textContent.trim().slice(0, 16) || e.tagName, inTop: !!e.closest('#top'), x: Math.round(r.left), seen: r.width > 0 && !!at && (e === at || e.contains(at) || at.contains(e)), ring: (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2) || (wcs && wcs.outlineStyle !== 'none' && parseFloat(wcs.outlineWidth) >= 2) || /0px 0px 0px [2-9]px/.test(cs.boxShadow) }); })()`));
+            if (!st) break; if (stops.length && st.id === stops[0].id && st.x === stops[0].x) break; stops.push(st);
+          }
+          await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
+          log('4d Tab order:', stops.map((x) => `${x.id}${x.seen ? '' : '(hidden!)'}${x.ring ? '' : '(no ring)'}`).join(' → '));
+          const top = stops.filter((x) => x.inTop); const firstOut = stops.findIndex((x) => !x.inTop);
+          const unseen = stops.filter((x) => !x.seen); const noRing = stops.filter((x) => !x.ring);
+          const ordered = top.every((x, i) => i === 0 || x.x > top[i - 1].x) && stops.slice(firstOut).every((x) => !x.inTop);
+          if (unseen.length || noRing.length || !ordered || top.length < 5) throw new Error(`the Tab order is not what the screen shows: ${JSON.stringify({ unseen, noRing, ordered, top: top.map((x) => x.id) })}`); }
         { const voc = JSON.parse(await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent.trim()), row: document.querySelector('#studio .s-list [data-key="${a}"]')?.closest('.s-list > *')?.innerText ?? '', head: document.querySelector('#studio .s-thead .dim')?.innerText ?? '' })`));
           const groupOf = await js(`(() => { let g = null; for (const el of document.querySelectorAll('#studio .s-list > *')) { if (el.classList.contains('s-group')) g = el.textContent.trim(); if (el.querySelector?.('[data-key="${a}"]') || el.dataset?.key === '${a}') return g; } return g; })()`);
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));

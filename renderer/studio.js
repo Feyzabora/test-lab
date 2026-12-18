@@ -769,6 +769,7 @@ function restoreCaret(el, c) {
 }
 
 function renderStudio() {
+  for (const id of ['boardbar', 'body']) { const e = document.getElementById(id); if (e) e.inert = studio.open; } // what Projects covers is out of the Tab order
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) { renderStatus(); return; }
