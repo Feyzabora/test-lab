@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null }); await loadAppInfo(); await reloadSheet(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null }); await loadAppInfo(); await reloadSheet(); }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
 async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
 function closeSheet() { sheet.mode = null; renderSheet(); }
@@ -70,7 +70,12 @@ function projectHtml() {
   if (!p) return '';
   const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
   const v = sheet.envEdit ?? p.testEnv ?? '';
-  return `<section class="sgroup" data-group="project"><h3>Project · ${esc(p.name)}</h3>
+  const j = sheet.jira;
+  const jira = `<div class="frow2"><span class="dim">Jira</span><span>${esc(p.jira.site)} · ${esc(p.jira.email)}</span>
+      <input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="new API token" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>
+      ${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : j?.me ? `<span class="g pass" style="width:auto">Signed in as ${esc(j.me.name)}.</span>` : ''}</div>`;
+  return `<section class="sgroup" data-group="project"><h3>Project · ${esc(p.name)}</h3>${jira}
+    <div class="frow2"><button class="btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button><span class="dim">Workflow, application, how you work and the review, with what is set now.</span></div>
     <div class="frow2"><label for="sheet-env">Test environment name</label><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">
     <button class="btn" data-sheet="save-env" data-pid="${esc(p.id)}">save</button>${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</div>
     <p class="dim">What the Loop's lanes and messages call the environment tickets are confirmed on, e.g. "Rework on ${esc(v.trim() || first)}". Empty: the first environment's name.</p></section>`;
@@ -195,6 +200,17 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   const act = b.dataset.sheet;
   if (act === 'close') closeSheet();
+  else if (act === 'jira-connect') {
+    const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
+    const token = $('#sheet [data-sheet-jira-token]')?.value ?? '';
+    sheet.jira = { busy: true }; renderSheet();
+    const r = await window.lab.studio.jiraConnect({ site: p.jira.site, email: p.jira.email, token });
+    sheet.jira = r.ok ? { me: r.me } : { error: r.error }; renderSheet();
+  }
+  else if (act === 'run-setup') {
+    const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
+    closeSheet(); if (!studio.open) openStudio(); studio.builder = newBuilder(p); renderStudio(); if (typeof enterStep === 'function') await enterStep();
+  }
   else if (act === 'save-env') {
     const name = $('#sheet [data-sheet-env]')?.value ?? '';
     const r = await window.lab.studio.saveTestEnv({ pid: b.dataset.pid, name });
