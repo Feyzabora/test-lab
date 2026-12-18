@@ -291,7 +291,7 @@ module.exports = (win, app, getProduct = () => null) => {
       if (oneByOne !== JSON.stringify({ after1: { kept: true, count: true, sent: false }, after2: { sent: true } })) throw new Error(`answering one question at a time does not work: ${oneByOne}`);
       // 8p an activity log keeps its place through a redraw: at the end it follows the newest line; scrolled up it stays put
       const scroll = await js(`(async () => {
-        studio.pane = 'activity';
+        studio.pane = 'activity'; studio.showTools = true;
         for (let i = 0; i < 120; i++) studio.events.push({ kind: 'say', agent: 'orchestrator', text: 'filler line ' + i, at: new Date().toISOString() });
         renderStudio();
         const log = () => document.querySelector('#studio .s-log');
@@ -326,6 +326,7 @@ module.exports = (win, app, getProduct = () => null) => {
       }
       log(`8r ${reps8r} run(s), ${bad8r.length} failed`);
       if (bad8r.length) throw new Error(`a small wheel scroll is undone by a redraw in ${bad8r.length} of ${reps8r} runs: ${bad8r.join(' | ')}`);
+      await js(`(() => { studio.showTools = false; renderStudio(); })()`);
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run needs you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);
@@ -626,6 +627,18 @@ module.exports = (win, app, getProduct = () => null) => {
         }
       }
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
+      // 7 plain activity: the run as plain steps, no expert names or commands; "show details" shows the raw lines
+      {
+        await js(`(async () => { studio.sel = 'SHOP-101'; studio.showTools = false; studio.eventsRun = undefined; await loadStatus(); studio.pane = 'activity'; renderStudio(); })()`);
+        const plain = await until(`(() => { const l = document.querySelector('#studio .s-steps'); return l && /Finished|Didn't finish/.test(l.innerText) ? l.innerText.replace(/\\s+/g, ' ') : null; })()`);
+        const btn = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
+        await click('#studio [data-s=tools]'); const raw = await until(`(() => { const w = [...document.querySelectorAll('#studio .s-log .ev .who')].map((e) => e.textContent); return w.length ? w.join(' > ') : null; })()`);
+        const btn2 = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
+        await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-steps') && !document.querySelector('#studio .s-log .ev')`);
+        log('7 plain activity:', plain, '| button:', btn, '→', btn2, '| details:', raw.slice(0, 120), '| hidden again:', back);
+        await shot('7-plain-activity');
+        if (/orchestrator|inspector|delegat|mcp__|Bash|tool/i.test(plain) || !/Started the run/.test(plain) || btn !== 'show details' || btn2 !== 'hide details' || !/inspector|orchestrator/.test(raw) || !back) throw new Error(`the activity is not plain, or show details does not show the raw lines: ${JSON.stringify({ plain, btn, btn2, raw, back })}`);
+      }
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));
       // secrets never reach the window or sit readable on disk
       const leak = await js(`(async () => { const all = document.documentElement.outerHTML + JSON.stringify(await window.lab.studio.state()) + JSON.stringify(await window.lab.studio.status(studio.pid)) + JSON.stringify(studio); return ['stub-token', 'hunter2-fixture', 'sk-ant-fixture', 'bs-window-secret', 'window-env-secret', 'gh-window-secret'].filter(s => all.includes(s)); })()`);

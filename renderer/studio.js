@@ -484,6 +484,13 @@ function requestHtml(q) {
   }).join('')}${progress}</div>`;
 }
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
+// The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
+function stepsHtml2(t, active) {
+  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).length });
+  if (!steps.length) return '<div class="s-steps dim">No run yet.</div>';
+  const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
+  return `<ol class="s-steps">${steps.map((x) => `<li class="step ${x.state}"><span class="g ${g[x.state][0]}" aria-hidden="true">${g[x.state][1]}</span><span class="grow">${esc(x.label)}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>`;
+}
 function eventHtml(e) {
   if (e.kind === 'tool-result' || e.kind === 'request-closed' || e.kind === 'question' || e.kind === 'permission') return '';
   if (e.kind === 'status' && e.live) return '';
@@ -580,14 +587,15 @@ function ticketPane() {
   };
   const body = tab === 'overview' ? overviewHtml(t, active, canRun)
     : tab === 'assistant' ? assistantHtml(t.key)
-    : tab === 'activity' ? `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>
+    : tab === 'activity' ? (studio.showTools ? `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>` : stepsHtml2(t, active))
+      + `
       ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`
     : tab === 'bugs' ? (bugs.length ? bugs.map((b) => `<div class="s-item"><span class="grow">${b.by === 'assistant' ? '<span class="chip info">proposed by the assistant</span> ' : ''}<b>${esc(b.title ?? '')}</b> <span class="faint">${esc(b.note)}</span>${b.url ? ` · <a class="jira" data-href="${esc(b.url)}">open in Jira</a>` : ''}</span></div>`).join('') + (t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : '') : '<div class="dim">No bugs on this ticket.</div>')
     : detPanel(tab, t);
   const runBugs = tab === 'bugs' && (dd?.bugs?.length || dd?.reworks?.length) ? `<div class="sec">FOUND BY THE RUNS</div>${tabBugs(dd)}` : '';
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
       <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}</div></div>
-    <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools">${studio.showTools ? 'hide' : 'show'} commands</button>` : ''}</div>
+    <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}${runBugs}</div>`;
 }
 // One defect to file: its summary and body are the owner's to edit before approving; one the ticket assistant
