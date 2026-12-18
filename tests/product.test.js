@@ -495,6 +495,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // proposing again and saying no: the ticket returns to where it was
     assert(!(await tool.handler({ ...bug, summary: 'Something else' })).isError); assert.equal(t20().state, 'awaiting-approval');
     assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass'); assert.equal(jira.writes.length, w0 + w.length);
+    // asked again for a bug already filed: it says so and proposes nothing
+    const again = await tool.handler({ ...bug, summary: 'Remove icons have no accessible name' }); assert(!again.isError && new RegExp(`already filed as ${w[0].key}`).test(again.text), again.text); assert.equal(t20().state, 'posted');
+    // Jira refuses one of two: the filed one leaves the queue, the refused one stays for another try, nothing is lost
+    assert(!(await tool.handler({ ...bug, summary: 'Filed fine', evidence: [path.join(ev, 'main-repro.png')] })).isError); assert(!(await tool.handler({ ...bug, summary: 'Refused [stub:refuse]', evidence: [] })).isError);
+    assert(pB.dropDefectAttachment(P, 'SHOP-104', 0, 0).ok && t20().draft.defects[0].attachments.length === 0, 'one evidence file can be left off');
+    const part = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(part.ok);
+    tk = t20(); assert.equal(tk.state, 'awaiting-approval', 'the refused bug still waits'); assert.deepEqual(tk.draft.defects.map((y) => y.summary), ['Refused [stub:refuse]']); assert(/Not filed/.test(tk.error) && /Component/.test(tk.error), tk.error);
+    assert(tk.posted.writes.some((y) => y.kind === 'defect' && y.ok && y.title === 'Filed fine' && y.by === 'assistant'));
+    assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass');
+    const wN = jira.writes.length;
     // the team's rules: no issue type, or a stage that files no defects, refuse
     projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: '' } } });
     const noType = await tool.handler(bug); assert(noType.isError && /issue type/i.test(noType.text), noType.text);
@@ -503,9 +513,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     projects.save({ ...projects.get(P), workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: true, move: false, pr: false } } });
     // a ticket a run is working on: the run's draft would replace the proposal
     pB.requeue(P, 'SHOP-104'); const busy = await tool.handler(bug); assert(busy.isError && /run/i.test(busy.text), busy.text);
-    assert.equal(jira.writes.length, w0 + w.length, 'nothing else was sent');
+    assert.equal(jira.writes.length, wN, 'nothing else was sent');
     pB.close(); agents.close(); projects.remove?.(P);
-    console.log('21 ticket assistant proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; saying no restores the ticket');
+    console.log('21 ticket assistant proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; a bug Jira refuses stays queued; one already filed is not proposed again; saying no restores the ticket');
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
