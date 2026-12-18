@@ -397,6 +397,7 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .s-thead { overflow-wrap: anywhere; } .s-empty { padding: 30px; max-width: 560px; }
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }
+#d-ask:empty { display: none; } #d-ask .s-req { margin: 8px 0 4px; } #d-ask .ask-text { flex: 1; min-width: 140px; }
 .s-draft textarea { width: 100%; margin: 8px 0; resize: vertical; line-height: 1.45; }
 .s-acthead { display: flex; align-items: center; color: var(--dim); letter-spacing: .1em; font-size: 11px; }
 .s-log { flex: 1; min-height: 80px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }

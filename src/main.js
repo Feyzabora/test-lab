@@ -115,7 +115,7 @@ function productHealth() {
         const questions = reqs.flatMap((r) => (r.kind === 'permission'
           ? [{ question: `Allow ${r.tool ?? 'a tool'}: ${String(r.text ?? '').slice(0, 300)}`, options: ['allow', 'deny'] }]
           : (r.questions ?? []).map((q) => ({ question: String(q.question ?? ''), options: (q.options ?? []).map((o) => String(o?.label ?? o)) }))));
-        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: answer it on the ticket in the Projects view.`, questions, product: { ...ref, key } };
+        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: open the ticket to answer it (the board's ticket page or the Projects view).`, questions, product: { ...ref, key } };
       }
       return { status: 'working', label: `running ${key}`, reason: `${proj.name} is testing ${key}.`, product: { ...ref, key } };
     }
