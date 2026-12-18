@@ -175,7 +175,10 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   const runIds = active.map((i) => i.runId).filter(Boolean);
   let c = null;
   try {
-    c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : findCoordinator(model.workspace, runIds, home);
+    // the remembered coordinator first, wherever it is: another session that happens to own a run is not taken for it
+    if (!forcedJob && memoryFile && remembered === undefined) remembered = json(memoryFile)?.job ?? null;
+    const known = !forcedJob && remembered ? sessions(home).find((x) => x.job === remembered) ?? null : null;
+    c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : known ?? findCoordinator(model.workspace, runIds, home);
     if (c && !forcedJob) remember(c); else if (!c && !forcedJob) { c = lastCoordinator(model.workspace, home); if (c) remember(c); }
   } catch { c = null; }
   const tickets = active.map((i) => ({

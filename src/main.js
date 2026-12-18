@@ -154,7 +154,7 @@ async function watchHealth() {
 // Test runs (TEST_LAB_HARNESS) only do this against a stand-in claude, never the real one.
 let prefs = null; // coordinator-settings.json
 let heldFile = null; // tickets the project runs hold, for the coordinator to leave alone
-let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null;
+let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
 const AUTO_ALLOWED = () => !HARNESS || !!process.env.TEST_LAB_CLAUDE_BIN;
 const claudeBin = () => findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
 const loopWorkspace = () => loadSettings().workspace ?? model?.workspace ?? null;
@@ -188,12 +188,12 @@ async function startCoordinator(c, request = null) {
 async function ensureCoordinator(list) {
   if (!AUTO_ALLOWED() || !prefs || ensuring) return;
   const c = coordination(model).coordinator;
-  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey });
+  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
   ensureWhy = d.why; ensureKey = d.key ?? null;
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null);
   ensureKey = null;
-  if (!r.ok) { ensureFailedAt = Date.now(); ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
+  if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue') continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
   setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
 }
 // The ticket watcher switch. A running coordinator is stopped and continued in its own conversation with the other
@@ -206,7 +206,9 @@ async function setWatcher(on) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
   if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
-  const held = co.tickets.find((t) => t.item === 'current');
+  let own = null; try { own = JSON.parse(fs.readFileSync(path.join(path.dirname(heldFile), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
+  const cur = co.tickets.find((t) => t.item === 'current');
+  const held = cur ?? (own ? { ticket: own.key ?? String(own) } : null);
   if (held) return { ok: false, error: `The coordinator holds ${held.subtask ?? held.ticket} right now. Switching the watcher restarts its session, which would interrupt that ticket. Let it finish, or tell it in the console.` };
   if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
   ensuring = true;
@@ -436,7 +438,11 @@ app.whenReady().then(() => {
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
   heldFile = path.join(app.getPath('userData'), 'coordination', 'held-by-projects.json');
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
-  const heldElsewhere = (key) => (model ? coord.coordinatorHold(coordination(model), key) : null);
+  const heldElsewhere = (key) => {
+    if (!model) return null;
+    const co = coordination(model);
+    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(path.dirname(heldFile), 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
+  };
   product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
