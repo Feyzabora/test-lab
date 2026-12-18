@@ -13,8 +13,10 @@ const chatOf = (key) => { if (!tk.chats.has(key)) tk.chats.set(key, { msgs: [], 
 const tkey = (el) => el?.closest?.('.t-chat')?.dataset.key ?? state.ticket;
 const paneOf = (key) => document.querySelector(`.t-chat[data-key="${CSS.escape(key)}"]`);
 const panesOf = (key) => [...document.querySelectorAll(`.t-chat[data-key="${CSS.escape(key)}"]`)];
-// the model's words are text only: no buttons, forms or data attributes (every control in this pane is Test Lab's)
-const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], ALLOW_DATA_ATTR: false });
+// the model's words are text only: no buttons or forms, and no class, id, style or data attribute, so a reply can
+// neither act nor dress up as one of Test Lab's own cards, chips or buttons
+const MD_SAFE = { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false };
+const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), MD_SAFE);
 // the [[do:…]] / [[open:…]] markers the assistant may write: anything else stays plain text
 const ACTS = new Set(['do:replay', 'open:project', 'open:evidence', 'open:settings']);
 
