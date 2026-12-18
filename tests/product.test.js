@@ -5,7 +5,7 @@ const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSyn
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
 const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
 const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);
-const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
+const { createPipeline, commentWarnings, leadWithVerdict } = require(`${APP}/src/product/pipeline.js`);
 const { createFakeEngine } = require(`${APP}/src/product/engine.js`);
 const { createVault } = require(`${APP}/src/product/vault.js`);
 const { publishes } = require(`${APP}/src/product/engine.js`);
@@ -91,13 +91,32 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   let t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'));
   assert.equal(jira.writes.length, 0, 'nothing is posted before approval');
   console.log('4 run asked a permission and a question, then drafted:', t.draft.verdict, '|', t.draft.summary, '| writes so far:', jira.writes.length, '| notices:', notes.join(' / '));
+  assert(t.draft.text.startsWith('✓ Passed: Works as described.\n\n**Works on staging.**'), `the comment opens with the verdict line: ${t.draft.text.split('\n')[0]}`); assert.deepEqual(t.draft.warnings, []);
+  assert(started.prompt.includes('Its first line is the verdict line') && started.prompt.includes('"⊘ Needs context: …"'), 'the run is told the comment opens with the verdict');
+  console.log('4b a comment without a verdict line gets one from the verdict and the summary:', t.draft.text.split('\n')[0]);
+  {
+    // 4c the verdict line comes first in every comment: kept when the run wrote it, added when it did not, warned when an edit loses or contradicts it
+    const pr = { comments: {} };
+    for (const [v, line] of [['pass', '✓ Passed with notes: works; two leftovers to clean up.'], ['pass', '**Passed**: works.'], ['fail', '✗ Failed: AC2 fails on the PR build.'], ['blocked', '⊘ Blocked: the build does not install.'], ['blocked', '⊘ Needs context: AC3 reads two ways.']]) {
+      const body = `${line}\n\n## QA: SHOP-1\n\n- checked.`;
+      assert.equal(leadWithVerdict(body, v, 'ignored'), body, `kept as written: ${line}`); assert.deepEqual(commentWarnings(body, pr, v), [], line);
+    }
+    const late = '## QA: SHOP-1\n\n**PR:** #12 | **Build:** 1.2.3\n\n### Verdict\n\n**Pass with notes.**';
+    assert.equal(leadWithVerdict(late, 'fail', 'AC2\n fails   on staging.'), `✗ Failed: AC2 fails on staging.\n\n${late}`);
+    assert.equal(leadWithVerdict(`\n\n${late}`, 'blocked', ''), `⊘ Blocked: details below.\n\n${late}`);
+    assert.match(commentWarnings(late, pr, 'pass').join(' '), /does not open with its verdict line/);
+    assert.match(commentWarnings('✓ Passed: fine.\n\nrest', pr, 'fail').join(' '), /opens with "passed" but the verdict is fail/);
+    assert.match(commentWarnings('✗ Passed: fine.', pr, 'pass').join(' '), /takes ✓/);
+    assert.deepEqual(commentWarnings('⊘ Needs context: AC3 reads two ways.', pr, 'blocked'), []);
+    console.log('4c the verdict line: kept when written, added from the verdict and summary when missing, warned when an edit loses or contradicts it');
+  }
   assert.equal((await pipe.post(pid, 'SHOP-101', 'deadbeefdeadbeef')).ok, false);
   const edited = pipe.editDraft(pid, 'SHOP-101', `${t.draft.text}\n\n- Edited by the tester.`);
   assert.equal((await pipe.post(pid, 'SHOP-101', t.draft.sha)).ok, false, 'the old fingerprint no longer approves');
   assert.equal(jira.writes.length, 0);
   const [a, b] = await Promise.all([pipe.post(pid, 'SHOP-101', edited.sha), pipe.post(pid, 'SHOP-101', edited.sha)]);
   assert.equal([a, b].filter((x) => x.ok).length, 1, 'two approvals post once');
-  assert.deepEqual(jira.writes.map((w) => w.kind), ['comment', 'attachment', 'move']); assert(adfText(jira.writes[0].body).includes('Edited by the tester')); assert.equal(jira.writes[1].name, 'step-1.png'); assert.equal(jira.writes[1].token, 'no-check'); assert.equal(jira.writes[2].to, 'Tested');
+  assert.deepEqual(jira.writes.map((w) => w.kind), ['comment', 'attachment', 'move']); assert(adfText(jira.writes[0].body).includes('Edited by the tester')); assert(adfText(jira.writes[0].body).trimStart().startsWith('✓ Passed: Works as described.'), 'Jira gets the verdict line first'); assert.equal(jira.writes[1].name, 'step-1.png'); assert.equal(jira.writes[1].token, 'no-check'); assert.equal(jira.writes[2].to, 'Tested');
   t = pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101'); assert.equal(t.state, 'posted'); assert.equal(t.posted.movedTo, 'Tested');
   console.log('5 gate: wrong fingerprint refused, stale fingerprint refused after an edit, double approval posted once; Jira got:', jira.writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '));
 
@@ -424,14 +443,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
     assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
-    assert.equal(buildId('PR head CI build consumer-11.43.0.1610011667-appUk-debug.apk (~/Caches/e45ef2a3.../)'), '1610011667');
-    assert.equal(buildId('vc1610011667 / e45ef2a3'), '1610011667');
+    assert.equal(buildId('PR head CI build app-2.1.0.1700000001-appUk-debug.apk (~/Caches/a1b2c3d4.../)'), '1700000001');
+    assert.equal(buildId('vc1700000001 / a1b2c3d4'), '1700000001');
     const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
     const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
       fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
     run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/consumer-DEV.apk, versionCode 1610004286');
-    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build consumer-11.43.0.1610011667-appUk-debug.apk');
+    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build app-2.1.0.1700000001-appUk-debug.apk');
     const dc = path.join(A, 'defect-confirmations', 'DEMO-5'); fs.mkdirSync(dc, { recursive: true });
     const rec = (n, r) => fs.writeFileSync(path.join(dc, `DEMO-5-${n}.json`), JSON.stringify({ ticket: 'DEMO-5', 'defect-id': `DEMO-5-${n}`, verdict: 'bug', severity: { level: 'medium' }, summary: n, recordedBy: { run: r }, recordedAt: '2026-12-16T11:00:00Z' }));
     rec('D1', 'qa-new'); rec('D2', 'qa-old');
