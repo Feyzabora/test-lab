@@ -196,6 +196,32 @@ module.exports = (win, app) => {
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
         check(bgs().length === 3 && jobs().length === 1, 'not one coordinator after try again');
+      } else if (which === 'project') {
+        // a project is configured and the coordinator cannot start yet: the ask is not hidden behind the project's own
+        // status. It shows in the header line and on Projects without opening the console, and in the console banner
+        const dataDir = path.join(data, 'coordination');
+        await wait(3500);
+        const h = await health();
+        const head = await js("document.querySelector('#coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
+        check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
+        check(h.product && h.problem?.kind === 'trust', "the project's status replaced the coordinator's problem");
+        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), 'the header line does not ask');
+        await js('openStudio()'); await wait(1200);
+        const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('p2 on Projects:', onProjects.slice(0, 160));
+        check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
+        await shot('coord-project-ask');
+        await js("document.querySelector('#studio .coord-ask [data-chat=trust]').click()");
+        await until(() => js('chat.open && con.attached && con.trusting'), 8000, 'Claude Code in the console');
+        const banner = await js("document.querySelector('#chat .c-banner')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        log('p3 its button → console with the trust prompt | Projects closed:', !(await js('studio.open')), '| banner:', banner.slice(0, 120));
+        check(!(await js('studio.open')) && /needs your OK/.test(banner), 'the console does not show the ask');
+        await wait(800); await js("window.lab.consoleInput('1')");
+        await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
+        await until(() => js("!document.querySelector('#coord-ask')?.innerText"), 6000, 'the ask gone from the header');
+        log('p4 answered → starts:', bgs().length, '| header ask gone');
+        check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();

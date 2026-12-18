@@ -110,9 +110,20 @@ function waitingRows(h) {
   return (named.length ? named : active).map((i) => i.id);
 }
 
+// The coordinator's ask (a folder to trust, a failed start), wherever the person is: the header line, Projects, the console.
+function coordAskHtml(where) {
+  const h = chat.health; const pb = h?.problem;
+  if (!pb) return '';
+  const title = pb.kind === 'trust' ? 'Coordinator needs your OK' : 'Coordinator could not start';
+  return `<div class="coord-ask ${where}"><b class="warn">△ ${title}.</b> <span class="dim">${esc(pb.why)} ${esc(pb.next)}</span> ${pb.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(pb.folder ?? '')}">let it use the folder…</button>` : ''}<button class="btn" data-chat="retry">try again</button></div>`;
+}
+function renderCoordAsk() { const el = $('#coord-ask'); if (el) el.innerHTML = coordAskHtml('top'); }
 async function refreshHealth() {
   const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
+  const askWas = JSON.stringify(chat.health?.problem ?? null) + (chat.health?.dataTrusted ?? '');
   chat.health = await window.lab.loopStatus();
+  renderCoordAsk();
+  if (askWas !== JSON.stringify(chat.health?.problem ?? null) + (chat.health?.dataTrusted ?? '') && typeof studio !== 'undefined' && studio.open && typeof renderStudio === 'function') renderStudio();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
@@ -121,8 +132,8 @@ async function refreshHealth() {
     const h = chat.health;
     const cls = { working: 'ok', idle: 'ok', ready: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
     pill.className = `pill ${cls}`; pill.hidden = false;
-    if (h.status === 'down' && h.problem && !h.product) pill.className = 'pill stale';
-    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' && h.problem && !h.product ? `△ coordinator ${h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
+    if (h.problem && h.status !== 'needs-you') pill.className = 'pill stale';
+    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.problem ? `△ coordinator ${h.coordinatorLabel ?? h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
     pill.title = h.reason ?? '';
   }
 }
@@ -137,7 +148,7 @@ function renderChat() {
   const banner = !h ? '' : h.status === 'needs-you'
     ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
     : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
-    : h.status === 'down' && h.problem
+    : h.problem
       ? `<div class="c-banner down"><b>${h.problem.kind === 'trust' ? 'The coordinator needs your OK.' : 'The coordinator could not start.'}</b> ${esc(h.problem.why)}<div class="dim q">${esc(h.problem.next)}</div><div class="frow2">${h.problem.kind === 'trust' ? `<button class="btn primary" data-chat="trust" title="${esc(h.problem.folder)}">let it use the folder…</button>` : ''}<button class="btn ${h.problem.kind === 'trust' ? '' : 'primary'}" data-chat="retry">try again</button></div></div>`
     : h.status === 'down'
       ? `<div class="c-banner down"><b>${h.stoppedByUser ? 'You stopped the coordinator.' : h.starting ? 'Starting the coordinator…' : 'The loop is not running.'}</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
@@ -248,7 +259,7 @@ document.addEventListener('click', async (e) => {
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
   else if (act === 'attach') attachConsole();
-  else if (act === 'trust') attachConsole(true);
+  else if (act === 'trust') { if (typeof studio !== 'undefined' && studio.open && typeof closeStudio === 'function') closeStudio(); if (!chat.open) await openChat(); attachConsole(true); }
   else if (act === 'trust-setup') { if (typeof closeStudio === 'function') closeStudio(); await openChat(); attachConsole(true); }
   else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
   else if (act === 'run-send') sendToRun();
