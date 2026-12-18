@@ -820,6 +820,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'loop') closeStudio();
     else if (act === 'help') toggleHelp();
     else if (act === 'needs') openNeeds();
+    else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') openStudio();
     else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'health') openWaiting();
