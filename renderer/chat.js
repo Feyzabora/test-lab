@@ -117,19 +117,19 @@ function waitingRows(h) {
   return (named.length ? named : active).map((i) => i.id);
 }
 
-// Allow is offered for Test Lab's data folder only, and only while Claude Code's record does not trust it yet
-const canAllow = (h) => h?.problem?.kind === 'trust' && !h.dataTrusted && h.problem.folder === h.dataDir;
-// Test Lab's own question; Allow has Test Lab answer Claude Code's trust prompt for the person, out of sight
+// Allow is offered for the coordinator's own folder only, and only while Claude Code's record does not trust it yet
+const canAllow = (h) => h?.problem?.kind === 'trust' && !h.workspaceTrusted && !!h.workspace && h.problem.folder === h.workspace;
+// Test Lab's own question; Allow has Test Lab record the person's OK in Claude Code's settings, for that folder only
 function renderAllow() {
   let el = $('#coord-dialog');
   if (!chat.allow) { el?.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
-  const a = chat.allow; const dir = chat.health?.dataDir ?? '';
-  el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the QA coordinator use Test Lab's data folder?</h3>
+  const a = chat.allow; const dir = chat.health?.workspace ?? '';
+  el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the QA coordinator work in this folder?</h3>
     <code class="cd-path">${esc(dir)}</code>
-    <p class="dim">The coordinator keeps the requests you send it and the status it writes back there. Allowing tells Claude Code you trust this folder, which lets Claude Code sessions read and act on files in it. Test Lab answers Claude Code's trust prompt for you, for this folder only.</p>
-    ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>${a.screen ? `<pre class="cd-screen">${esc(a.screen)}</pre>` : ''}` : ''}
-    <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'asking Claude Code…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
+    <p class="dim">The coordinator runs here, and Claude Code has not been told yet that you trust this folder. Trusting it lets Claude Code sessions read and act on files in it. On Allow, Test Lab records your OK in Claude Code's settings for this folder only, after keeping a copy of those settings.</p>
+    ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>` : ''}
+    <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
 }
 async function refreshHealth() {
   const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
@@ -241,7 +241,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'allow') {
     chat.allow = { busy: true, error: null }; renderAllow();
     const r = await window.lab.coordinatorAllow();
-    chat.allow = r.ok ? null : { busy: false, error: r.error, screen: r.screen }; renderAllow();
+    chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
   else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
