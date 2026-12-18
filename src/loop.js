@@ -147,7 +147,9 @@ function pendingQuestion(events) {
 }
 
 // Up, working, waiting for a person, quiet for too long, or not there at all.
-function health({ model, coordinator, events = [], running = null, now = Date.now(), home = os.homedir() }) {
+// mode: what the person chose for the coordinator, 'ready' (waits in the console, picks up no ticket) or 'watching'.
+// seeWatcher: whether Test Lab can see a running watcher at all (it knows the QA pipeline's script name).
+function health({ model, coordinator, events = [], running = null, now = Date.now(), home = os.homedir(), mode = 'watching', seeWatcher = true }) {
   if (!coordinator) return { status: 'down', label: 'not running', reason: 'No coordinator session is running on this machine.' };
   // Claude Code's own list of live sessions decides whether it is up; the job file can be stale.
   const live = running?.get?.(coordinator.job) ?? null; // Claude Code's own, freshest word on the session
@@ -164,10 +166,12 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   if (ask) return { status: 'needs-you', label: 'waiting for you', reason: 'The loop asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
   if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'waiting for you', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || live?.waitingFor || 'The session says it is blocked.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
   const pollMin = model.loop?.lastPoll ? Math.round((now - Date.parse(model.loop.lastPoll)) / 60e3) : null;
-  if (!coordinator.watching) return { status: 'stale', label: 'watcher not running', reason: 'The session is up, but it is not running the ticket watcher, so no new work will arrive.', detail, at };
-  if (pollMin != null && pollMin > 45) return { status: 'stale', label: 'not polling', reason: `Jira was last polled ${pollMin} minutes ago.`, detail, at };
-  if (state === 'working' && quietMin != null && quietMin > 90) return { status: 'stale', label: 'quiet', reason: `Nothing has moved for ${quietMin} minutes.`, detail, at };
-  return { status: state === 'working' ? 'working' : 'idle', label: state === 'working' ? 'working' : (state ?? 'idle'), reason: detail, detail, at };
+  // ready: up and waiting for the person; no watcher is expected, so its absence is not a warning
+  if (!coordinator.watching && mode !== 'watching') return { status: 'ready', mode: 'ready', label: state === 'working' ? 'ready · working' : 'ready', reason: 'The coordinator is up and waiting for you in the console. It picks up no Jira ticket by itself; switch the ticket watcher on to have it watch Jira.', detail, at };
+  if (!coordinator.watching && seeWatcher) return { status: 'stale', mode: 'watching', label: 'watcher not running', reason: 'The session is up, but it is not running the ticket watcher, so no new work will arrive.', detail, at };
+  if (pollMin != null && pollMin > 45) return { status: 'stale', mode: 'watching', label: 'not polling', reason: `Jira was last polled ${pollMin} minutes ago.`, detail, at };
+  if (state === 'working' && quietMin != null && quietMin > 90) return { status: 'stale', mode: 'watching', label: 'quiet', reason: `Nothing has moved for ${quietMin} minutes.`, detail, at };
+  return { status: state === 'working' ? 'working' : 'idle', mode: 'watching', label: state === 'working' ? 'working' : 'watching', reason: detail || 'The coordinator watches Jira for tickets to test.', detail, at };
 }
 
 function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
@@ -187,27 +191,27 @@ async function listSessions(claudeBin) {
   try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
 }
 
-const START_PROMPT = 'start the QA pipeline';
-const RESUME_PROMPT = 'resume the QA pipeline';
-// A loop that was stopped is continued under its own id, with its conversation; only a machine without one starts fresh.
-const startArgs = (stopped) => (stopped ? ['--bg', '--resume', stopped.sessionId, RESUME_PROMPT] : ['--bg', '--name', 'QA Loop', '--permission-mode', 'auto', START_PROMPT]);
-
 // Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.
 function sessionsNear(sessions, workspace) {
   return sessions.filter((s) => s.cwd && workspace && (workspace === s.cwd || workspace.startsWith(s.cwd + path.sep)));
 }
 
-async function control({ action, claudeBin, workspace, job, coordinator = null }) {
-  const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
+// The short id `claude --bg` prints for the session it started (eight hex digits, not part of a session uuid).
+const printedJob = (out) => [...String(out ?? '').matchAll(/(?<![\w-])([a-f0-9]{8})(?![\w-])/g)].map((m) => m[1]).at(-1) ?? null;
+
+// args(stopped): the command line for continuing the stopped coordinator, or (null) for starting a new one.
+// cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args }) {
+  const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
     if (!workspace) return { ok: false, error: 'Choose the test-automation checkout in Settings first' };
     const live = await listSessions(claudeBin);
     if (!live) return { ok: false, error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
     if (coordinator && live.some((s) => s.id === coordinator.job)) return { ok: false, error: `${coordinator.name ?? 'The loop'} is already running` };
-    if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return ok(await run(claudeBin, startArgs(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
-    const near = sessionsNear(live, workspace).filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
+    if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return ok(await run(claudeBin, args(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
+    const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
     if (near.length) return { ok: false, error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the console instead of starting a second one: two loops would claim and post twice.` };
-    return ok(await run(claudeBin, startArgs(null), { cwd: workspace, timeoutMs: 60000 }), 'Started.');
+    return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
   if (!((await listSessions(claudeBin)) ?? []).some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' };
@@ -216,4 +220,4 @@ async function control({ action, claudeBin, workspace, job, coordinator = null }
   return { ok: false, error: 'Unknown action' };
 }
 
-module.exports = { transcript, health, pendingQuestion, control, listSessions, sessionsNear, startArgs, START_PROMPT, parseTranscript, tailLines };
+module.exports = { transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };

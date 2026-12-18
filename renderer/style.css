@@ -336,6 +336,9 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .pill.stale { color: var(--yellow, #d9a441); border-color: currentColor; }
 #chat.wide { width: min(1100px, 96vw); }
 .c-head .seg { letter-spacing: 0; }
+.c-head .tog { letter-spacing: 0; font-size: 11px; padding: 2px 8px; }
+.c-head .tog.on { border-color: var(--green); color: var(--green); }
+.c-note { padding: 6px 14px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .c-banner { padding: 10px 14px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .c-banner.need { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .c-banner.down { background: color-mix(in srgb, var(--red) 10%, transparent); }
