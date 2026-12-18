@@ -66,6 +66,9 @@ function renderLoop() {
     const quiet = minutesSince(loop.current.activityAt) > 30;
     parts.push(`<span><span class="g active">●</span><b>${esc(loop.current.subtask ?? loop.current.ticket)}</b> in ${esc(lane(loop.current.lane).name)} · <span class="${quiet ? 'warn' : ''}">${quiet ? 'quiet since' : 'active'} ${esc(ago(loop.current.activityAt))}</span></span>`);
   } else parts.push('<span><span class="g idle">○</span>nothing in flight</span>');
+  // the coordinator: ready (waits for you, picks up no ticket) or watching Jira
+  const ch = typeof chat !== 'undefined' ? chat.health : null;
+  if (ch?.coordinator && ['ready', 'idle', 'working', 'stale', 'needs-you'].includes(ch.status) && !ch.product) parts.push(`<span id="loop-mode" title="${esc(ch.reason ?? '')}">coordinator ${ch.status === 'ready' ? 'ready · watcher off' : ch.mode === 'watching' ? 'watching Jira' : esc(ch.label ?? '')}</span>`);
   parts.push(`<span><b>${loop.queued ?? 0}</b> events queued</span>`);
   const stale = minutesSince(loop.lastPoll) > 45;
   parts.push(`<span class="${stale ? 'warn' : ''}">${loop.lastPoll ? `${stale ? 'no poll since' : 'polled'} ${esc(ago(loop.lastPoll))}` : 'never polled'}</span>`);

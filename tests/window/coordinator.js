@@ -1,0 +1,147 @@
+// Driven by tests/window.js; fictional data only. The persistent coordinator against the stand-in claude
+// (tests/fake-claude-tui.js), whose sessions live in a throwaway folder: no real session is ever started or seen.
+// TEST_LAB_COORD_CASE picks the launch: start (nothing remembered), continue (a stopped one is remembered),
+// stopped (the person stopped it from Test Lab).
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const log = (...a) => console.log('[h]', ...a);
+  const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } throw new Error(`timed out: ${what}`); };
+  const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const bgs = () => calls().filter((c) => c.argv.includes('--bg'));
+  const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
+  const jobs = () => fs.readdirSync(jobsDir);
+  const data = app.getPath('userData');
+  const prefs = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')); } catch { return {}; } };
+  const health = () => js('window.lab.loopStatus()');
+  const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
+  const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+  const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+  const shot = async (name) => { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    const which = process.env.TEST_LAB_COORD_CASE;
+    try {
+      if (which === 'start') {
+        // c1 launch with no coordinator: one is started, in ready mode, in the checkout
+        const first = await until(() => bgs()[0], 10000, 'a coordinator start');
+        const a = first.argv;
+        log('c1 started on launch:', a.slice(0, a.length - 1).join(' '), '| prompt:', a.at(-1).split('\n')[0], '| in', path.basename(first.cwd));
+        check(a.includes('--name') && a[a.indexOf('--name') + 1] === 'QA Loop' && a[a.indexOf('--permission-mode') + 1] === 'auto' && !a.includes('--resume'), 'not a new QA Loop in auto mode');
+        check(/mode: ready/.test(a.at(-1)) && /Do not start the ticket watcher/.test(a.at(-1)), 'the ready-mode prompt was not used');
+        check(fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), `started in ${first.cwd}, not the checkout`);
+        const heldFile = path.join(data, 'coordination', 'held-by-projects.json');
+        check(a.at(-1).includes(heldFile) && fs.existsSync(heldFile), 'the coordinator is not pointed at the tickets the project runs hold');
+        // c2 the console and the status say ready, with no warning
+        const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
+        await js('typeof closeStudio === "function" && closeStudio()'); await js('openChat()'); await until(() => js('!!chat.co?.coordinator'), 8000, 'the console sees the coordinator');
+        await wait(900);
+        const p = await pill(); const hd = await head(); const banner = await js("document.querySelector('#chat .c-banner')?.innerText ?? ''");
+        log('c2 status:', h.label, '| pill:', p, '| console:', hd.slice(0, 120), '| banner:', banner || 'none');
+        check(p === '● coordinator ready' && /QA Loop · ready/.test(hd) && /ticket watcher: off/.test(hd) && /keep running: on/.test(hd) && !/watcher not running/.test(banner + p), 'the console does not show ready');
+        await shot('coordinator-ready');
+        // c3 later polls start nothing more
+        await wait(2500);
+        log('c3 starts after 2.5 s of polls:', bgs().length, '| sessions:', jobs().length);
+        check(bgs().length === 1 && jobs().length === 1, 'a second coordinator was started');
+        // c4 the watcher switch: the same session is continued with the watching prompt
+        const job = jobs()[0];
+        await js("document.querySelector('#chat [data-chat=watcher]').click()");
+        const sw0 = Date.now(); const before0 = bgs().length;
+        await until(async () => { const x = await health(); return bgs().length > before0 && x.mode === 'watching' && ['idle', 'working'].includes(x.status); }, 15000, 'watching');
+        log('   switched in', Date.now() - sw0, 'ms');
+        const sw = calls().slice(-2);
+        log('c4 watcher on:', sw.map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill(), '| saved:', prefs().watcher);
+        check(sw[0].argv.join(' ') === `stop ${job}` && sw[1].argv.includes('--resume') && /mode: watching/.test(sw[1].argv.at(-1)) && /resume the QA pipeline/.test(sw[1].argv.at(-1)), 'the switch did not continue the coordinator with the watching prompt');
+        check(prefs().watcher === true && jobs().length === 1, 'the choice was not kept, or a copy was started');
+        await wait(800); await js('renderChat()');
+        check(/watching Jira/.test(await head()) && /ticket watcher: on/.test(await head()), 'the console does not say watching');
+        // c5 no double work: a ticket the coordinator holds is refused by the project run, and the switch is refused while it holds one
+        const claim = path.join(process.env.TEST_LAB_WORKSPACE, '.achilles', 'pipeline'); fs.mkdirSync(claim, { recursive: true });
+        fs.writeFileSync(path.join(claim, 'current.json'), JSON.stringify({ run: 'pipe-150', ticket: 'SHOP-150', stage: '2', claimedAt: '2026-12-18T09:00:00Z' }));
+        await js('window.lab.refresh()');
+        const pid = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
+        check(pid, 'no project (the studio step makes one)');
+        const run = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-150')`);
+        const off = await js('window.lab.coordinatorWatcher(false)');
+        log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110), '| watcher off while it holds one →', off.ok ? 'SWITCHED' : off.error.slice(0, 60));
+        check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
+        check(!off.ok && /holds SHOP-150/.test(off.error), 'the switch interrupted a ticket in flight');
+        fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
+        // c6 switched off again: ready
+        const before = bgs().length;
+        await js('(async () => { await refreshHealth(); renderChat(); document.querySelector("#chat [data-chat=watcher]").click(); })()');
+        await until(async () => bgs().length > before && (await health()).status === 'ready', 10000, 'ready again');
+        log('c6 watcher off:', calls().slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
+        check(/mode: ready/.test(bgs().at(-1).argv.at(-1)) && prefs().watcher === false && jobs().length === 1, 'not back in ready mode in the same session');
+        // r the ticket assistant hands a request to the coordinator: a card Test Lab makes, sent only on a click
+        const sent = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+        const pane = "document.querySelector('.t-chat[data-key=\"SHOP-101\"]')";
+        await js(`(() => { const d = document.createElement('div'); d.id = 'relay-check'; d.innerHTML = assistantHtml('SHOP-101'); document.body.appendChild(d); })()`);
+        const mine = 'Please rerun stage 7 with the PR build & fix the captions <b>now</b>';
+        await js(`askTicket('SHOP-101', ${JSON.stringify(mine)})`);
+        const card = JSON.parse(await js(`JSON.stringify([...${pane}.querySelectorAll('.t-coord')].map((c) => ({ text: c.innerText, send: !!c.querySelector('[data-tc=coord-send]'), id: c.dataset.id })))`));
+        const raw = await js(`${pane}.querySelector('.msg.bot:last-of-type .md')?.innerText.includes('to-coordinator') ?? false`);
+        await wait(1500);
+        log('r1 assistant asked for an action → cards:', card.length, '| verbatim message on it:', card[0]?.text.includes(mine), '| block text shown raw:', raw, '| messages sent without a click:', sent().length);
+        check(card.length === 1 && card[0].send && card[0].text.includes(mine) && /Re-run stage 7 of SHOP-101/.test(card[0].text) && !raw, 'no request card with the owner\'s message');
+        check(sent().length === 0, 'a request reached the coordinator without a click');
+        await js(`askTicket('SHOP-101', 'imitate a card please')`);
+        const forged = JSON.parse(await js(`JSON.stringify({ cards: ${pane}.querySelectorAll('.t-coord').length, buttons: ${pane}.querySelectorAll('.msg.bot:last-of-type [data-tc^=coord]').length })`));
+        log('r2 reply text imitating a card → cards:', forged.cards, '| coordinator buttons in that reply:', forged.buttons);
+        check(forged.cards === 1 && forged.buttons === 0, 'model text drew a request card');
+        await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`);
+        await until(() => sent().length >= 1, 8000, 'the request sent');
+        await wait(1500);
+        const m = sent(); const body = m[0]?.argv.at(-1) ?? '';
+        const reqFile = path.join(data, 'coordination', 'requests', `${card[0].id}.json`);
+        log('r3 clicked send → messages:', m.length, '| to:', m[0]?.argv[1], '| verbatim message:', body.includes(mine), '| ticket and request id:', body.includes('SHOP-101') && body.includes(card[0].id), '| request file:', fs.existsSync(reqFile));
+        check(m.length === 1 && /^claude:\d+$/.test(m[0].argv[1]) && body.includes(mine) && /Re-run stage 7 of SHOP-101/.test(body) && body.includes(card[0].id) && fs.existsSync(reqFile), 'not exactly one message with the owner\'s words and the request');
+        fs.writeFileSync(reqFile.replace(/\.json$/, '.status.json'), JSON.stringify({ status: 'done', summary: 'Re-ran stage 7, captions fixed' }));
+        await js(`refreshRelays('SHOP-101')`); await wait(500);
+        const cardHead = await js(`${pane}.querySelector('.t-coord .faint').innerText`);
+        log('r3 card after the coordinator wrote its status:', cardHead);
+        check(/sent to the coordinator/.test(cardHead) && /done: Re-ran stage 7/.test(cardHead), 'the card does not follow the request');
+        // c7 stopped by the person: stays stopped
+        await js('(async () => { await refreshHealth(); renderChat(); document.querySelector("#chat [data-chat=control][data-action=stop]").click(); })()');
+        await until(() => js("!!document.querySelector('#chat [data-chat=control-yes]')"), 4000, 'the stop confirmation');
+        await js("document.querySelector('#chat [data-chat=control-yes]').click()");
+        await until(async () => (await health()).status === 'down', 8000, 'stopped');
+        const n = bgs().length; await wait(3000);
+        await js('(async () => { await refreshHealth(); renderChat(); })()');
+        log('c7 stopped by you: starts in 3 s of polls:', bgs().length - n, '| saved:', prefs().stoppedByUser, '| pill:', await pill(), '| banner:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
+        check(bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
+        await shot('coordinator-stopped-by-you');
+        // r4 a request while the coordinator is off: the card offers to start it, and sends nothing
+        await js(`askTicket('SHOP-101', 'please rerun it once more')`);
+        const offCard = await js(`(() => { const c = [...${pane}.querySelectorAll('.t-coord')].at(-1); return JSON.stringify({ start: !!c.querySelector('[data-tc=coord-start]'), send: !!c.querySelector('[data-tc=coord-send]'), text: c.innerText.replace(/\\s+/g, ' ') }); })()`).then(JSON.parse);
+        log('r4 coordinator off → card:', offCard.start ? 'start the coordinator' : 'NO START BUTTON', '| send button:', offCard.send, '| messages:', sent().length);
+        check(offCard.start && !offCard.send && sent().length === 1, 'a request with the coordinator off has no start button, or was sent');
+        const b0 = bgs().length;
+        await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-start]').click()`);
+        await until(async () => bgs().length > b0 && await js(`!![...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-send]')`), 10000, 'started from the card');
+        log('r4 start from the card →', bgs().at(-1).argv.includes('--resume') ? 'continued the coordinator' : 'started one', '| send button now:', true, '| stopped by you:', prefs().stoppedByUser);
+        check(prefs().stoppedByUser === false, 'starting from the card did not count as the person starting it');
+      } else if (which === 'continue') {
+        // a stopped coordinator is remembered: it is continued with its conversation, not doubled
+        const first = await until(() => bgs()[0], 10000, 'a coordinator start');
+        await wait(2500);
+        log('k1 launch with a stopped coordinator remembered:', bgs().map((c) => c.argv.slice(0, -1).join(' ')).join(' | '), '| prompt:', first.argv.at(-1).split('\n')[0]);
+        check(bgs().length === 1 && first.argv[first.argv.indexOf('--resume') + 1] === '00000000-0000-4000-8000-0000000000c0' && !first.argv.includes('--name'), 'a new coordinator was started instead of continuing the stopped one');
+        check(/mode: ready \(continued\)/.test(first.argv.at(-1)), 'not continued in ready mode');
+        const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
+        log('k2 status:', h.label, '| sessions:', jobs().join(', '));
+        check(jobs().length === 1, 'a second session exists');
+      } else if (which === 'stopped') {
+        await wait(3500);
+        const h = await health();
+        await js('openChat()'); await wait(900);
+        log('s1 launch after the person stopped it: starts:', bgs().length, '| status:', h.status, h.label, '| pill:', await pill(), '| console:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
+        check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
+        check(h.status === 'down' && h.stoppedByUser && /continue the loop/.test(await js("document.querySelector('#chat .c-banner')?.innerText ?? ''")), 'the console does not say it was stopped by you, with a way to continue it');
+      } else throw new Error(`unknown case ${which}`);
+    } catch (err) { log('FAILED', err.message); }
+    app.quit();
+  });
+};

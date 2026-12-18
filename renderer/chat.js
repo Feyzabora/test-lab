@@ -92,8 +92,8 @@ function actionBox() {
   const a = chat.act;
   const name = chat.co?.coordinator?.name ?? 'the coordinator';
   const text = a === 'stop' ? `<b>Stop ${esc(name)}?</b><div class="dim">The session stops where it is and its conversation is kept, so it can be continued later. A ticket stage in flight stays claimed, and work the session was waiting on may be left unfinished. No ticket is picked up until the loop runs again.</div>`
-    : a === 'restart' ? `<b>Restart ${esc(name)}?</b><div class="dim">Claude Code restarts the session on the installed version, with its conversation. The restarted session does nothing by itself: commands it had started keep running, but it may no longer be listening for them. Afterwards, open the console and type “resume the QA pipeline”.</div>`
-      : chat.startInfo?.resume ? `<b>Continue ${esc(chat.startInfo.resume)}?</b><div class="dim">This wakes the stopped session in the background, with its conversation and its saved options, and tells it to resume the pipeline.</div><pre>${esc(`cd ${chat.startInfo.workspace}\n${chat.startInfo.command}`)}</pre>` : `<b>Start the QA loop?</b><div class="dim">This starts a new background Claude Code session in the checkout, in auto permission mode, and tells it to start the pipeline. It will poll Jira, claim tickets, run tests and draft comments; anything it posts still waits for your yes while posting mode is "confirm".</div>${chat.startInfo ? `<pre>${esc(`cd ${chat.startInfo.workspace ?? '(no checkout chosen)'}\n${chat.startInfo.command}`)}</pre>${chat.startInfo.sessions.length ? `<div class="dim">Sessions already in this folder: ${chat.startInfo.sessions.map((x) => `${esc(x.name ?? x.id)} (${esc(x.state ?? '?')})`).join(', ')}. If one of them is the loop, open it instead: two loops would claim and post twice.</div>` : ''}` : ''}`;
+    : a === 'restart' ? `<b>Restart ${esc(name)}?</b><div class="dim">Claude Code restarts the session on the installed version, with its conversation. The restarted session does nothing by itself: commands it had started keep running, but it may no longer be listening for them. ${chat.health?.watcher ? 'Afterwards, open the console and type “resume the QA pipeline”.' : 'In ready mode that is all it needs: it waits for you in the console.'}</div>`
+      : chat.startInfo?.resume ? `<b>Continue ${esc(chat.startInfo.resume)}?</b><div class="dim">This wakes the stopped session in the background, with its conversation and its saved options, ${chat.startInfo.mode === 'watching' ? 'and tells it to resume the pipeline (ticket watcher on).' : 'in ready mode: it waits for you in the console and picks up no ticket.'}</div><pre>${esc(`cd ${chat.startInfo.workspace}\n${chat.startInfo.command}`)}</pre>` : `<b>Start the QA coordinator?</b><div class="dim">This starts a new background Claude Code session in the checkout, in auto permission mode. ${chat.startInfo?.mode === 'watching' ? 'The ticket watcher is on: it will poll Jira, claim tickets, run tests and draft comments; anything it posts still waits for your yes while posting mode is "confirm".' : 'It starts in ready mode: it waits for you in the console and picks up no Jira ticket until you switch the ticket watcher on.'}</div>${chat.startInfo ? `<pre>${esc(`cd ${chat.startInfo.workspace ?? '(no checkout chosen)'}\n${chat.startInfo.command}`)}</pre>${chat.startInfo.sessions.length ? `<div class="dim">Sessions already in this folder: ${chat.startInfo.sessions.map((x) => `${esc(x.name ?? x.id)} (${esc(x.state ?? '?')})`).join(', ')}. If one of them is the loop, open it instead: two loops would claim and post twice.</div>` : ''}` : ''}`;
   return `<div class="c-confirm">${text}${chat.actError ? `<div class="g fail" style="width:auto">${esc(chat.actError)}</div>` : ''}<div class="frow2"><button class="btn primary" data-chat="control-yes" ${chat.acting ? 'disabled' : ''}>${chat.acting ? 'working…' : a === 'start' ? (chat.startInfo?.resume ? 'continue it' : 'start it') : `${a} it`}</button><button class="btn" data-chat="control-no">cancel</button></div></div>`;
 }
 
@@ -110,15 +110,17 @@ function waitingRows(h) {
 }
 
 async function refreshHealth() {
+  const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
   chat.health = await window.lab.loopStatus();
+  if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
   const pill = $('#health');
   if (pill) {
     const h = chat.health;
-    const cls = { working: 'ok', idle: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
+    const cls = { working: 'ok', idle: 'ok', ready: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
     pill.className = `pill ${cls}`; pill.hidden = false;
-    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' ? '○ loop not running' : h.status === 'stale' ? `△ ${h.label}` : `● loop ${h.label}`;
+    pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
     pill.title = h.reason ?? '';
   }
 }
@@ -134,17 +136,20 @@ function renderChat() {
     ? h.product ? `<div class="c-banner need"><b>${esc(h.product.key)} is waiting for you.</b> ${esc(h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}</div>`).join('')}<div class="frow2"><button class="btn primary" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key)}">open ${esc(h.product.key)}</button></div></div>`
     : `<div class="c-banner need"><b>The loop is waiting for you.</b> ${esc(h.questions?.length ? '' : h.reason ?? '')}${(h.questions ?? []).map((q) => `<div class="q">${esc(q.question)}${q.options?.length ? `<span class="faint"> · ${q.options.map(esc).join(' / ')}</span>` : ''}</div>`).join('')}${h.text ? `<div class="dim q">${esc(h.text)}</div>` : ''}<div class="dim q">Answer it in the console below.</div></div>`
     : h.status === 'down'
-      ? `<div class="c-banner down"><b>The loop is not running.</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
+      ? `<div class="c-banner down"><b>${h.stoppedByUser ? 'You stopped the coordinator.' : h.starting ? 'Starting the coordinator…' : 'The loop is not running.'}</b> ${esc(h.reason ?? '')}<div class="frow2"><button class="btn primary" data-chat="control" data-action="start">${h.stopped ? 'continue the loop…' : 'start the loop…'}</button></div></div>`
       : h.status === 'stale' ? `<div class="c-banner stale"><b>The loop may be stuck: ${esc(h.label)}.</b> ${esc(h.reason ?? '')}</div>` : '';
   const actBox = chat.act ? actionBox() : '';
   const body = !up && h?.product?.key ? runConsoleHtml() : '<div class="c-log con"></div>';
   el.classList.add('wide');
   applyPanelWidth(el);
-  el.innerHTML = `<div class="c-head"><b>CONSOLE</b><span class="dim c-sub">${up ? esc(chat.co.coordinator.name ?? 'the coordinator') : h?.product?.key ? `${esc(h.product.project ?? '')} · ${esc(h.product.key)}` : 'the QA loop'}</span><span class="grow"></span>
+  const modeText = !h ? '' : h.status === 'ready' ? ' · ready' : h.mode === 'watching' ? ' · watching Jira' : '';
+  // the two switches: the ticket watcher (ready vs watching) and whether Test Lab keeps a coordinator running at all
+  const toggles = !h ? '' : `<button class="btn tog ${h.watcher ? 'on' : ''}" data-chat="watcher" data-on="${h.watcher ? '0' : '1'}" ${chat.acting ? 'disabled' : ''} title="${h.watcher ? 'The coordinator watches Jira and claims tickets. Switch off: it waits for you in the console (ready mode).' : 'Ready mode: the coordinator picks up no ticket by itself. Switch on to have it watch Jira and work tickets.'}">ticket watcher: ${h.watcher ? 'on' : 'off'}</button><button class="btn tog ${h.keepRunning ? 'on' : ''}" data-chat="keep" data-on="${h.keepRunning ? '0' : '1'}" title="${h.keepRunning ? 'Test Lab starts or continues the coordinator whenever none runs. Switch off to start it only by hand.' : 'Test Lab does not start the coordinator by itself. Switch on to keep one running.'}">keep running: ${h.keepRunning ? 'on' : 'off'}</button>`;
+  el.innerHTML = `<div class="c-head"><b>CONSOLE</b><span class="dim c-sub">${up ? `${esc(chat.co.coordinator.name ?? 'the coordinator')}${modeText}` : h?.product?.key ? `${esc(h.product.project ?? '')} · ${esc(h.product.key)}` : 'the QA loop'}</span><span class="grow"></span>${toggles}
       ${!up && h?.product ? `<button class="btn" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key ?? '')}" title="This loop is a project's runs: open them in the Projects view">open ${esc(h.product.key ?? h.product.project)}</button>` : up ? '<button class="btn" data-chat="control" data-action="restart" title="Restart the coordinator session">restart</button><button class="btn" data-chat="control" data-action="stop" title="Stop the coordinator session">stop</button>' : `<button class="btn" data-chat="control" data-action="start">${h?.stopped ? 'continue the loop…' : 'start the loop…'}</button>`}
       <button class="x" data-chat="close">esc ✕</button></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${banner ? banner.replace(/^<div class="c-banner/, `<div ${sizeStyle('banner')} class="c-banner`) + '<div class="c-split" data-resize="banner" title="Drag to resize · double-click to reset"></div>' : ''}${actBox}${body}`;
+    ${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}${banner ? banner.replace(/^<div class="c-banner/, `<div ${sizeStyle('banner')} class="c-banner`) + '<div class="c-split" data-resize="banner" title="Drag to resize · double-click to reset"></div>' : ''}${actBox}${body}`;
   placeConsole();
 }
 
@@ -243,6 +248,15 @@ document.addEventListener('click', async (e) => {
   else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(b.dataset.pid, b.dataset.key || null); }
   else if (act === 'control') { chat.act = b.dataset.action; chat.actError = null; chat.startInfo = null; renderChat(); if (chat.act === 'start') { chat.startInfo = await window.lab.loopStartInfo(); renderChat(); } }
   else if (act === 'control-no') { chat.act = null; renderChat(); }
+  else if (act === 'watcher' || act === 'keep') {
+    const on = b.dataset.on === '1';
+    chat.acting = true; chat.togNote = act === 'watcher' ? (on ? 'Switching the ticket watcher on…' : 'Switching the ticket watcher off…') : null; renderChat();
+    const r = act === 'watcher' ? await window.lab.coordinatorWatcher(on) : await window.lab.coordinatorKeep(on);
+    chat.acting = false;
+    chat.togNote = r.ok ? (r.note ?? null) : `Not switched: ${r.error}`;
+    if (r.ok && act === 'watcher') con.attached = false;
+    await Promise.all([refreshCo(), refreshHealth()]); renderChat();
+  }
   else if (act === 'control-yes') {
     chat.acting = true; chat.actError = null; renderChat();
     const r = await window.lab.loopControl(chat.act);

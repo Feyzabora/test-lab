@@ -12,7 +12,9 @@ const { buildModel, ticketDetail, publicModel, loadSettings } = require('./index
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
-const { coordination, forceCoordinator, rememberIn, sessionsHome } = require('./coordination');
+const { coordination, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
+const coord = require('./coordinator');
+const legacy = require('./legacy');
 const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
 const { ticketContext } = require('./product/ticket');
 const os = require('node:os');
@@ -94,12 +96,16 @@ let running = null; // job ids Claude Code lists as live; null until first asked
 function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
-  const h = loop.health({ model, coordinator: co.coordinator, events, running });
+  const pr = prefs?.read() ?? {};
+  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
+  if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
+  else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
+  else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
   // A project's own runs (the Projects view) are a loop too: without a coordinator session, or when a run
   // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
   let p = null; try { p = productHealth(); } catch { /* the product is not set up yet */ }
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
-  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null };
+  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -124,7 +130,11 @@ function productHealth() {
   return watching;
 }
 async function watchHealth() {
-  try { const list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
+  let list = null;
+  try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
+  writeHolds();
+  takeProposals();
+  ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
   const was = lastHealth; lastHealth = h.status;
   if (was && was !== h.status) win?.webContents.send('loop-health');
@@ -136,6 +146,139 @@ async function watchHealth() {
     n.on('click', () => { if (win) { win.show(); win.focus(); win.webContents.send('open-loop'); } });
     n.show();
   }
+}
+
+// The persistent coordinator. By default Test Lab keeps one running: when none runs it continues the remembered one
+// (with its conversation) or, on a machine without one, starts one in ready mode. It never fights the person: a
+// coordinator they stopped from Test Lab stays stopped until they start it, and "keep running" switches all of it off.
+// Test runs (TEST_LAB_HARNESS) only do this against a stand-in claude, never the real one.
+let prefs = null; // coordinator-settings.json
+let heldFile = null; // tickets the project runs hold, for the coordinator to leave alone
+let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null;
+const AUTO_ALLOWED = () => !HARNESS || !!process.env.TEST_LAB_CLAUDE_BIN;
+const claudeBin = () => findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
+const loopWorkspace = () => loadSettings().workspace ?? model?.workspace ?? null;
+// One coordinator in the checkout (or the active project's folder); the other projects' folders are passed to it.
+// It runs in the folder that holds the projects, so the owner's project memory and CLAUDE.md apply (src/coordinator.js).
+function coordinatorPlan() {
+  const checkout = loopWorkspace();
+  let folders = [];
+  try { folders = (product?.projects.all().projects ?? []).map((x) => x.repo).filter(Boolean); } catch { folders = []; }
+  const pr = prefs.read();
+  const cwd = coord.chooseFolder({ workspace: checkout, folders, home: os.homedir(), override: pr.folder ?? null });
+  return { cwd, checkout, folders, heldFile, mode: coord.modeOf(pr) };
+}
+const argsFor = (stopped, request = null) => coord.startArgs({ stopped, ...coordinatorPlan(), request });
+function writeHolds() {
+  if (!heldFile || !product) return;
+  try { coord.writeHolds(heldFile, coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })))); } catch { /* next tick */ }
+}
+// Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
+// request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
+async function startCoordinator(c, request = null) {
+  if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  ensuring = true;
+  try {
+    writeHolds();
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
+    if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME });
+    return r;
+  } finally { ensuring = false; }
+}
+async function ensureCoordinator(list) {
+  if (!AUTO_ALLOWED() || !prefs || ensuring) return;
+  const c = coordination(model).coordinator;
+  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey });
+  ensureWhy = d.why; ensureKey = d.key ?? null;
+  if (d.action === 'none') return;
+  const r = await startCoordinator(d.action === 'continue' ? c : null);
+  ensureKey = null;
+  if (!r.ok) { ensureFailedAt = Date.now(); ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
+  setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
+}
+// The ticket watcher switch. A running coordinator is stopped and continued in its own conversation with the other
+// mode's prompt (Claude Code has no way to hand a running session a prompt). One that is not running only has the
+// choice stored; it gets it when it next starts.
+async function setWatcher(on) {
+  const want = !!on;
+  const co = coordination(model);
+  const c = co.coordinator;
+  const list = await loop.listSessions(claudeBin());
+  if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
+  if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
+  const held = co.tickets.find((t) => t.item === 'current');
+  if (held) return { ok: false, error: `The coordinator holds ${held.subtask ?? held.ticket} right now. Switching the watcher restarts its session, which would interrupt that ticket. Let it finish, or tell it in the console.` };
+  if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
+  ensuring = true;
+  try {
+    closeConsole();
+    const stop = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job });
+    if (!stop.ok) return stop;
+    // continuing a session Claude Code still lists would start a copy of it: wait until it is gone
+    let gone = false;
+    for (let i = 0; i < 40 && !gone; i += 1) { const l = await loop.listSessions(claudeBin()); gone = !!l && !l.some((x) => x.id === c.job); if (!gone) await new Promise((r) => setTimeout(r, 500)); }
+    prefs.set({ watcher: want, stoppedByUser: false });
+    if (!gone) return { ok: false, error: 'The coordinator was stopped but Claude Code still lists it; Test Lab continues it with the new mode once it is gone.' };
+  } finally { ensuring = false; }
+  const r = await startCoordinator(c);
+  setTimeout(() => { refresh(true); watchHealth(); }, 1500);
+  return r.ok ? { ok: true, note: want ? 'The coordinator now watches Jira for tickets.' : 'The coordinator is in ready mode: it waits for you and picks up no ticket.' } : r;
+}
+
+// Bugs the coordinator proposes join a ticket's approval queue through the pipeline's propose path (the one the ticket
+// assistant uses), on a ticket a project here has. This Test Lab may not have that path yet: the proposal is then
+// answered with why, and nothing else happens.
+function proposeFor(key, input) {
+  if (typeof product?.pipeline?.propose !== 'function') return { ok: false, error: 'This Test Lab cannot take proposed bugs yet (it needs the ticket assistant\'s propose-bugs change). Show the bug to the owner instead.' };
+  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
+  return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
+}
+function takeProposals() { if (heldFile) { try { coord.takeProposals(path.join(path.dirname(heldFile), 'proposals'), proposeFor); } catch { /* next tick */ } } }
+
+// Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
+// with the owner's own message attached here (not by the model), and is sent only when the owner clicks send.
+const relays = new Map(); // id -> request
+const relayDir = () => path.join(path.dirname(heldFile), 'requests');
+function relayPublic(q) {
+  let status = null; try { status = JSON.parse(fs.readFileSync(path.join(relayDir(), `${q.id}.status.json`), 'utf8')); } catch { /* not yet */ }
+  const pr = prefs.read(); const co = coordination(model).coordinator;
+  const up = !!co && !!running?.has(co.job);
+  return { id: q.id, key: q.key, text: q.text, userText: q.userText, state: q.state, sentAt: q.sentAt ?? null, via: q.via ?? null, error: q.error ?? null,
+    progress: status ? { status: String(status.status ?? '').slice(0, 20), summary: String(status.summary ?? '').slice(0, 300) } : null,
+    coordinator: { up, name: co?.name ?? null, off: !up && (!pr.keepRunning || pr.stoppedByUser), why: !pr.keepRunning ? 'Keep running is off.' : pr.stoppedByUser ? 'You stopped it.' : null } };
+}
+function relaysFrom(key, userText, reply) {
+  return coord.requestBlocks(reply).map((text) => {
+    const id = `rq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const q = { id, key, text: text.slice(0, 2000), userText: String(userText).slice(0, 4000), state: 'pending', at: new Date().toISOString() };
+    relays.set(id, q); if (relays.size > 200) relays.delete(relays.keys().next().value);
+    return relayPublic(q);
+  });
+}
+async function sendRelay(id, edited) {
+  const q = relays.get(String(id));
+  if (!q) return { ok: false, error: 'That request is gone; ask the assistant again.' };
+  if (q.state !== 'pending') return { ok: false, error: `That request was already ${q.state}.` };
+  if (typeof edited === 'string' && edited.trim()) q.text = edited.trim().slice(0, 2000);
+  const pr = prefs.read();
+  const co = coordination(model);
+  const list = await loop.listSessions(claudeBin());
+  const c = co.coordinator; const up = !!c && !!list?.some((x) => x.id === c.job);
+  if (!up && (!pr.keepRunning || pr.stoppedByUser)) return { ok: false, off: true, error: 'The coordinator is not running and Test Lab is not keeping it running. Start it first.' };
+  const flight = co.tickets.find((t) => t.ticket === q.key || t.subtask === q.key);
+  let project = null; let runs = [];
+  try { for (const p of product.projects.all().projects ?? []) { const t = product.pipeline.status(p.id).tickets.find((x) => x.key === q.key); if (t) { project = p.name; runs = (t.runs ?? []).slice(-3).map((r) => r.id); } } } catch { /* no projects */ }
+  if (flight?.run?.run) runs.push(flight.run.run);
+  const file = path.join(relayDir(), `${q.id}.json`);
+  fs.mkdirSync(relayDir(), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ id: q.id, ticket: q.key, request: q.text, ownerMessage: q.userText, confirmedAt: new Date().toISOString() }, null, 2));
+  const body = coord.relayMessage({ id: q.id, key: q.key, request: q.text, userText: q.userText, runs, project, file });
+  q.state = 'sending';
+  let r;
+  if (up) { r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: body }); q.via = 'message'; }
+  else { r = await startCoordinator(c?.sessionId ? c : null, body); q.via = c?.sessionId ? 'continued the coordinator with it' : 'started the coordinator with it'; setTimeout(() => { refresh(true); watchHealth(); }, 1500); }
+  if (r.ok) { q.state = 'sent'; q.sentAt = new Date().toISOString(); } else { q.state = 'pending'; q.error = r.error; try { fs.rmSync(file); } catch { /* gone */ } }
+  return r.ok ? { ok: true, request: relayPublic(q) } : { ok: false, error: r.error, request: relayPublic(q) };
 }
 
 // What the assistant is told each turn: only what the window already shows. No file contents, no secret values.
@@ -290,7 +433,11 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
+  heldFile = path.join(app.getPath('userData'), 'coordination', 'held-by-projects.json');
+  // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
+  const heldElsewhere = (key) => (model ? coord.coordinatorHold(coordination(model), key) : null);
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -377,18 +524,21 @@ app.whenReady().then(() => {
     if (agents?.covers(k) && !process.env.TEST_LAB_ASSISTANT_BIN) {
       if (agents.busy(k)) return { ok: false, error: 'Still answering the previous message' };
       const { context } = await readTicket(k);
-      return agents.ask(k, body, context, toWindow);
+      const r = await agents.ask(k, body, context, toWindow);
+      return { ...r, requests: relaysFrom(k, body, r.text) };
     }
     const a = ticketChat(k);
     if (a.busy()) return { ok: false, error: 'Still answering the previous message' };
     const { context } = await readTicket(k);
-    return a.ask(body, context, toWindow);
+    const r = await a.ask(body, context, toWindow);
+    return { ...r, requests: relaysFrom(k, body, r.text) };
   });
   ipcMain.handle('ticket-answer', (_e, key, id, payload) => product?.ticketAgents?.answer(String(key), String(id), payload) ?? { ok: false, error: 'No assistant session' });
   ipcMain.handle('ticket-stop', (_e, key) => { assistants.get(String(key))?.stop(); product?.ticketAgents?.stop(String(key)); return true; });
   ipcMain.handle('ticket-reset', (_e, key) => { assistants.get(String(key))?.reset(); assistants.delete(String(key)); product?.ticketAgents?.reset(String(key)); return true; });
   ipcMain.handle('coordinator-send', (_e, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), sessionId: coordination(model).coordinator?.sessionId ?? null, text }));
-  setInterval(watchHealth, 20_000); watchHealth();
+  // tests shorten the poll (unpackaged only)
+  setInterval(watchHealth, !app.isPackaged && Number(process.env.TEST_LAB_HEALTH_MS) >= 200 ? Number(process.env.TEST_LAB_HEALTH_MS) : 20_000); watchHealth();
   ipcMain.handle('loop-status', () => loopStatus());
   ipcMain.handle('loop-transcript', (_e, agentId) => {
     const co = coordination(model);
@@ -398,18 +548,40 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('loop-control', async (_e, action) => {
     const co = coordination(model).coordinator;
-    const r = await loop.control({ action: String(action), claudeBin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), workspace: loadSettings().workspace ?? model?.workspace ?? null, job: co?.job ?? null, coordinator: co });
-    if (action !== 'start') closeConsole();
+    let r;
+    if (action === 'start') {
+      // the person starts it: their earlier stop no longer holds
+      r = await startCoordinator(co);
+      if (r.ok) prefs.set({ stoppedByUser: false });
+    } else {
+      r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
+      // stopped from Test Lab: it stays stopped until the person starts it again
+      if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
+      closeConsole();
+    }
     await watchHealth();
     setTimeout(() => { refresh(true); watchHealth(); }, 4000);
     return r;
   });
   ipcMain.handle('loop-start-info', async () => {
-    const workspace = loadSettings().workspace ?? model?.workspace ?? null;
-    const near = loop.sessionsNear((await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN))) ?? [], workspace ?? '');
+    const workspace = loopWorkspace();
+    const near = loop.sessionsNear((await loop.listSessions(claudeBin())) ?? [], workspace ?? '');
     const stopped = coordination(model).coordinator;
-    if (stopped) return { workspace: stopped.cwd, resume: stopped.name ?? 'the loop', command: `claude ${loop.startArgs(stopped).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`, sessions: [] };
-    return { workspace, command: `claude ${loop.startArgs(null).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`, sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
+    // the prompt is long: the command shows its first line
+    const show = (args) => `claude ${args.map((a) => (a.includes('\n') ? `"${a.split('\n')[0]} …"` : /\s/.test(a) ? `"${a}"` : a)).join(' ')}`;
+    const mode = coord.modeOf(prefs.read());
+    if (stopped) return { workspace: stopped.cwd, mode, resume: stopped.name ?? 'the loop', command: show(argsFor(stopped)), sessions: [] };
+    return { workspace, mode, command: show(argsFor(null)), sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
+  });
+  ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
+  ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
+  ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
+  ipcMain.handle('relay-cancel', (_e, id) => { const q = relays.get(String(id)); if (q?.state === 'pending') q.state = 'cancelled'; return q ? { ok: true, request: relayPublic(q) } : { ok: false }; });
+  ipcMain.handle('coordinator-keep', (_e, on) => {
+    // switching it on is the person asking for a coordinator, so an earlier stop no longer holds
+    prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });
+    setTimeout(() => watchHealth(), 200);
+    return { ok: true };
   });
   ipcMain.handle('console-open', (e, size) => openConsole(e.sender, size ?? {}));
   ipcMain.on('console-input', (_e, data) => { if (term && typeof data === 'string' && data.length < 100_000) term.pty.write(data); });

@@ -7,7 +7,7 @@
    Activity: what the agents that tested this ticket said and did, run by run. */
 'use strict';
 
-const tk = { chats: new Map(), ctx: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
+const tk = { relays: new Map(), relayTimer: null, chats: new Map(), ctx: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
 const chatOf = (key) => { if (!tk.chats.has(key)) tk.chats.set(key, { msgs: [], busy: false, draft: '', confirm: null, acting: false }); return tk.chats.get(key); };
 // the ticket an assistant control belongs to: its own pane (board or Projects view), else the board's open ticket
 const tkey = (el) => el?.closest?.('.t-chat')?.dataset.key ?? state.ticket;
@@ -32,9 +32,33 @@ function reachLine(x) {
 }
 
 // to-agent blocks become a card with one button; [[do:…]] and [[open:…]] markers become buttons
+// A request for the coordinator. Drawn only from what Test Lab stored for this reply (relayGet), never from the
+// reply's text: the request, the owner's own message, and the send / edit / cancel buttons.
+function relayCardHtml(id, editing) {
+  const q = tk.relays.get(id); if (!q) return '';
+  const co = q.coordinator ?? {};
+  const prog = q.progress?.status ? ` · ${esc(q.progress.status)}${q.progress.summary ? `: ${esc(q.progress.summary)}` : ''}` : '';
+  const head = q.state === 'sent' ? `sent to the coordinator ${esc(ago(q.sentAt))}${q.via && q.via !== 'message' ? ` (${esc(q.via)})` : ''}${prog || ' · waiting for it to take it up'}` : q.state === 'cancelled' ? 'cancelled: not sent' : q.state === 'sending' ? 'sending…' : 'for the QA coordinator: sent only when you click send';
+  const body = editing === id ? `<textarea class="t-coord-edit" rows="4" spellcheck="false">${esc(q.text)}</textarea>` : `<pre>${esc(q.text)}</pre>`;
+  const off = q.state === 'pending' && co.off;
+  const btns = q.state === 'pending'
+    ? off ? `<div class="faint">The coordinator is not running. ${esc(co.why ?? '')}</div><button class="btn primary" data-tc="coord-start" data-id="${esc(id)}">start the coordinator</button> <button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">cancel</button>`
+      : `<button class="btn primary" data-tc="coord-send" data-id="${esc(id)}">send to coordinator →</button> ${editing === id ? '' : `<button class="btn" data-tc="coord-edit" data-id="${esc(id)}">edit</button> `}<button class="btn" data-tc="coord-cancel" data-id="${esc(id)}">cancel</button>${co.up ? '' : '<span class="faint"> · Test Lab starts or continues the coordinator with it</span>'}`
+    : q.state === 'sent' ? '<button class="btn" data-tc="coord-console">open the console →</button>' : '';
+  return `<div class="t-agent t-coord" data-id="${esc(id)}"><div class="faint">${head}</div><div class="faint">your message</div><pre class="dim">${esc(q.userText)}</pre><div class="faint">the request</div>${body}${q.error && q.state === 'pending' ? `<div class="g fail" style="width:auto">${esc(q.error)}</div>` : ''}<div>${btns}</div></div>`;
+}
+async function refreshRelays(key) {
+  clearTimeout(tk.relayTimer);
+  const ids = [...tk.relays.values()].filter((q) => q.key === key && q.state !== 'cancelled' && q.progress?.status !== 'done' && q.progress?.status !== 'failed').map((q) => q.id);
+  if (!ids.length) return;
+  for (const q of await window.lab.relayGet(ids)) tk.relays.set(q.id, q);
+  paintAssistant(key, { stick: false });
+  if ([...tk.relays.values()].some((q) => q.key === key && (q.state === 'sent' || q.state === 'pending') && !['done', 'failed'].includes(q.progress?.status))) tk.relayTimer = setTimeout(() => refreshRelays(key), 4000);
+}
 function botHtml(m, i) {
   const blocks = []; const acts = [];
-  let body = (m.text || '').replace(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g, (_x, inner) => { blocks.push(inner.trim()); return `\n\n@@AGENT${blocks.length - 1}@@\n\n`; });
+  // a to-coordinator block is the assistant asking Test Lab for a request card; the card comes from Test Lab, not this text
+  let body = (m.text || '').replace(/```to-coordinator[^\n]*\n[\s\S]*?(```|$)/g, '').replace(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g, (_x, inner) => { blocks.push(inner.trim()); return `\n\n@@AGENT${blocks.length - 1}@@\n\n`; });
   body = body.replace(/\[\[(do|open):([a-z]+)(?::([A-Za-z0-9-]+))?\]\]/g, (_x, kind, what, arg) => { acts.push([kind, what, arg ?? '']); return ''; });
   let html = body.trim() ? MD(body) : '';
   const r = tk.ctx.get(m.key)?.reach;
@@ -43,7 +67,8 @@ function botHtml(m, i) {
   const label = ([kind, what, arg]) => (kind === 'do' ? (what === 'replay' ? 'start a fresh run' : what) : what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : `open ${what === 'project' ? 'in Projects' : what}`);
   const think = m.streaming ? `<div class="c-think" role="status"><span class="spin" aria-hidden="true">…</span><span class="lbl">${html ? '' : 'reading the ticket'}</span></div>` : '';
   const steps = (m.steps ?? []).length ? `<div class="t-steps faint">${m.steps.slice(-8).map((x) => `<div>› ${esc(x)}</div>`).join('')}${m.steps.length > 8 ? `<div>… ${m.steps.length - 8} earlier</div>` : ''}</div>` : '';
-  return `<div class="msg bot">${steps}${html ? `<div class="md">${html}</div>` : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
+  const cards = m.streaming ? '' : (m.requests ?? []).map((id) => relayCardHtml(id, chatOf(m.key).editing)).join('');
+  return `<div class="msg bot">${steps}${html ? `<div class="md">${html}</div>` : ''}${cards}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
 }
 function msgHtml2(m, i) {
   if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
@@ -110,7 +135,7 @@ async function askTicket(key, text) {
   const bot = c.msgs.findLast((m) => m.role === 'bot');
   bot.streaming = false; c.busy = false;
   if (r.ok && r.stopped) { if (!bot.text) c.msgs.splice(c.msgs.indexOf(bot), 1); c.msgs.push({ role: 'note', text: 'Stopped.' }); }
-  else if (r.ok) { if (!bot.text) bot.text = r.text; }
+  else if (r.ok) { if (!bot.text) bot.text = r.text; for (const q of r.requests ?? []) tk.relays.set(q.id, q); bot.requests = (r.requests ?? []).map((q) => q.id); if (bot.requests.length) setTimeout(() => refreshRelays(key), 4000); }
   else { if (!bot.text) c.msgs.splice(c.msgs.indexOf(bot), 1); c.msgs.push({ role: 'note', bad: true, text: r.error }); }
   await loadCtx(key);
   paintAssistant(key);
@@ -239,6 +264,18 @@ document.addEventListener('click', async (e) => {
   else if (a === 'reset') { await window.lab.ticketReset(key); Object.assign(c, { msgs: [], busy: false, confirm: null }); paintAssistant(key); }
   else if (a === 'send-agent') { const m = c.msgs[Number(b.dataset.i)]; const blocks = [...(m?.text ?? '').matchAll(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g)].map((x) => x[1].trim()); const text = blocks[Number(b.dataset.j)]; if (text) { c.confirm = { kind: 'message', text }; paintAssistant(key); } }
   else if (a === 'yes') confirmYes(key);
+  else if (a === 'coord-edit') { c.editing = b.dataset.id; paintAssistant(key, { stick: false }); }
+  else if (a === 'coord-cancel') { const r = await window.lab.relayCancel(b.dataset.id); if (r?.request) tk.relays.set(r.request.id, r.request); c.editing = null; paintAssistant(key, { stick: false }); }
+  else if (a === 'coord-console') { if (typeof openChat === 'function') openChat(); }
+  else if (a === 'coord-start') { b.disabled = true; const r = await window.lab.loopControl('start'); if (!r.ok) c.msgs.push({ role: 'note', bad: true, text: `The coordinator did not start: ${r.error}` }); await new Promise((res) => setTimeout(res, 1500)); for (const q of await window.lab.relayGet([b.dataset.id])) tk.relays.set(q.id, q); paintAssistant(key, { stick: false }); }
+  else if (a === 'coord-send') {
+    const id = b.dataset.id; const edited = c.editing === id ? b.closest('.t-coord')?.querySelector('.t-coord-edit')?.value : undefined;
+    const q0 = tk.relays.get(id); if (q0) tk.relays.set(id, { ...q0, state: 'sending' }); c.editing = null; paintAssistant(key, { stick: false });
+    const r = await window.lab.relaySend(id, edited);
+    if (r?.request) tk.relays.set(id, r.request);
+    if (!r?.ok) c.msgs.push({ role: 'note', bad: true, text: `Not sent: ${r?.error ?? 'that did not work'}` });
+    paintAssistant(key, { stick: false }); refreshRelays(key);
+  }
   else if (a === 'req-allow' || a === 'req-deny') { const q = c.request; if (q) { c.request = null; paintAssistant(key); await window.lab.ticketAnswer(key, q.id, { allow: a === 'req-allow' }); } }
   else if (a === 'req-opt') {
     const q = c.request; if (!q) return;

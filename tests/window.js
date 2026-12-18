@@ -3,7 +3,7 @@
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const root = path.join(__dirname, '..');
-const T = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'));
+const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'))); // real path: a session's folder is recorded as one
 fs.mkdirSync(path.join(T, 'shots'));
 const repo = path.join(T, 'prod1', 'repo'); fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-shop', scripts: { 'db:seed': 'node seed.js' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
@@ -55,10 +55,32 @@ function electronBin() {
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
   const tuiBin = standIn('fake-claude-tui.js');
   const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log') } };
+  // The persistent coordinator, three launches against the stand-in claude, each with its own sessions folder and log:
+  //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
+  //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
+  //   coordinator-stopped  the person stopped it: nothing is started
+  const coHome = (name, stoppedJob) => {
+    const home = path.join(T, `home-${name}`); fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true });
+    if (stoppedJob) { fs.mkdirSync(path.join(home, '.claude', 'jobs', stoppedJob), { recursive: true }); fs.writeFileSync(path.join(home, '.claude', 'jobs', stoppedJob, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-0000000000c0', cwd: repo, name: 'QA Loop', state: 'stopped', updatedAt: '2026-12-17T10:00:00Z' })); }
+    return home;
+  };
+  const coData = (name, files) => { const d = path.join(T, `userdata-${name}`); fs.mkdirSync(d, { recursive: true }); for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(d, f), JSON.stringify(v)); return d; };
+  const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
+  Object.assign(extra, {
+    coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
+    'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
+    'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
+  });
+  // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
+  const emptyHome = path.join(T, 'home-empty'); fs.mkdirSync(path.join(emptyHome, '.claude', 'jobs'), { recursive: true });
   const only = process.argv.slice(2); // e.g. node tests/window.js console
-  for (const step of ['studio', 'jql', 'settings', 'console'].filter((x) => !only.length || only.includes(x))) {
+  // the coordinator step tests the no-double-work check on the project the studio step makes
+  if (only.includes('coordinator') && !only.includes('studio')) only.unshift('studio');
+  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped'];
+  for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
+    const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });

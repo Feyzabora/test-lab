@@ -152,18 +152,22 @@ let memoryFile = null;
 let remembered;
 function rememberIn(file) { memoryFile = file; remembered = undefined; }
 function lastCoordinator(workspace, home) {
-  if (!workspace) return null;
-  const near = sessions(home).filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
   if (memoryFile && remembered === undefined) remembered = json(memoryFile)?.job ?? null;
-  const noted = remembered && near.find((x) => x.job === remembered);
+  // the remembered session wherever it runs: the workspace follows the active project, and a coordinator started
+  // for one project is still the coordinator after the person switches to another
+  const all = sessions(home);
+  const noted = remembered && all.find((x) => x.job === remembered);
   if (noted) return noted;
+  if (!workspace) return null;
+  const near = all.filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
   // no note yet (first launch): a session named like the loop, most recently active first
   return near.filter((x) => /\bqa\b.*\b(loop|pipeline)\b/i.test(x.name ?? '')).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null;
 }
+// The note keeps whatever else is in the file; only the session it names changes.
 function remember(c) {
-  if (!memoryFile || !c || remembered === c.job) return;
+  if (!memoryFile || !c?.job || remembered === c.job) return;
   remembered = c.job;
-  try { fs.writeFileSync(memoryFile, JSON.stringify({ job: c.job, name: c.name, at: new Date().toISOString() })); } catch { /* next time */ }
+  try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, at: new Date().toISOString() })); } catch { /* next time */ }
 }
 
 function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
@@ -172,7 +176,7 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   let c = null;
   try {
     c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : findCoordinator(model.workspace, runIds, home);
-    if (c && !forcedJob) remember(c); else if (!c && !forcedJob) c = lastCoordinator(model.workspace, home);
+    if (c && !forcedJob) remember(c); else if (!c && !forcedJob) { c = lastCoordinator(model.workspace, home); if (c) remember(c); }
   } catch { c = null; }
   const tickets = active.map((i) => ({
     item: i.id, ticket: i.ticket, subtask: i.subtask ?? null, lane: i.lane, title: i.title ?? null, claimedAt: i.at ?? null, activityAt: i.activityAt ?? null,
@@ -184,4 +188,4 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   };
 }
 
-module.exports = { sessionsHome, forceCoordinator, rememberIn, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
