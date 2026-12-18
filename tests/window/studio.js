@@ -208,14 +208,11 @@ module.exports = (win, app, getProduct = () => null) => {
       if (!(JSON.parse(fit).w >= 200) || /rgba\(0, 0, 0, 0\)/.test(JSON.parse(fit).c)) throw new Error(`the search box is not open and readable in a narrow list: ${fit}`);
       log('8d sprint chip:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
-      // 8d without a coordinator, the console follows the project's run: its live log, and text sent to its agent; the
-      // top bar's button is now "console" and opens only that (no assistant, no activity tabs)
-      const conTab = await js(`(async () => { const btn = document.querySelector('#top [data-act=console]'); const chatBtn = !!document.querySelector('#top [data-act=chat]'); btn.click(); await new Promise((r) => setTimeout(r, 1500)); const log = document.querySelector('#run-con-log')?.innerText ?? ''; const head = document.querySelector('#chat .c-head')?.innerText.replace(/\\n/g, ' ') ?? ''; const tabs = document.querySelectorAll('#chat [data-chat=mode]').length; document.querySelector('#run-con-in').value = 'Use the staging environment.'; await sendToRun(); await new Promise((r) => setTimeout(r, 300)); const note = runCon.note; return JSON.stringify({ button: btn.innerText.trim(), chatBtn, head: head.slice(0, 60), tabs, handed: /Handing SHOP-101/.test(log), waiting: /waiting for you/.test(log), question: /may it run|Which environment/i.test(document.querySelector('#chat')?.innerText ?? ''), note }); })()`);
-      await js(`(() => { studio.open = false; renderStudio(); placeConsole(); })()`); await wait(300); await shot('8d-run-console'); await js(`(() => { studio.open = true; renderStudio(); })()`);
-      await js(`(() => { closeChat(); })()`);
-      log('8d console button and console:', conTab);
-      if (!/"question":false/.test(conTab)) throw new Error(`the console repeats the run's question (it is asked once, on the ticket): ${conTab}`);
-      if (!/"button":"▸_ console","chatBtn":false/.test(conTab) || !/"head":"CONSOLE/.test(conTab) || !/"tabs":0/.test(conTab) || !/"handed":true/.test(conTab) || !/"note":"Sent/.test(conTab)) throw new Error(`the console button does not open the run's console: ${conTab}`);
+      // 8d no coordinator session: no console and no pill (step 10). The project's run is followed and told things in
+      // its ticket's Activity (the say box), so nothing here offers the old run console
+      const conTab = await js(`(async () => { const opened = await openChat(); return JSON.stringify({ button: !!document.querySelector('#top [data-act=console]'), pill: !document.querySelector('#health')?.hidden, opened, open: chat.open, drawer: !document.querySelector('#chat').hidden, runLog: !!document.querySelector('#run-con-log') }); })()`);
+      log('8d without a coordinator session:', conTab);
+      if (conTab !== JSON.stringify({ button: false, pill: false, opened: false, open: false, drawer: false, runLog: false })) throw new Error(`a console or pill shows without a coordinator session: ${conTab}`);
       // 8h the ticket's own Activity tab shows that ticket's project run (the agent's messages and its Achilles delegation)
       const actTab = await js(`(async () => { await openTicket('SHOP-101'); document.querySelector('#detail .tabs [data-tab=activity]').click(); await new Promise((r) => setTimeout(r, 1500)); const el = document.querySelector('#t-actlog'); const txt = el?.innerText ?? ''; return JSON.stringify({ tabs: [...document.querySelectorAll('#detail .tabs [data-tab]')].map((b) => b.dataset.tab).join(','), head: document.querySelector('.t-act > .faint')?.innerText, runs: document.querySelectorAll('.t-act [data-tc=run]').length, delegated: /delegated/i.test(txt), waiting: /asked you/.test(txt) }); })()`);
       await js(`(() => { studio.open = false; renderStudio(); })()`); await wait(300); await shot('8h-ticket-activity');
@@ -787,11 +784,12 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`document.activeElement?.blur()`);
         const want = await ctl(); await key('r'); const r = await js(`window.__rk`);
         await js(`window.removeEventListener('click', window.__rkStop, true)`);
-        await key('c'); const c = await until(`chat.open`); await key('Escape'); const cEsc = await js(`!chat.open`);
+        // c with no coordinator session opens nothing (no session, no console); the console harness presses c with one
+        await key('c'); await wait(600); const c = await js(`!chat.open && document.querySelector('#chat').hidden`); const cEsc = true;
         await key(','); const comma = await until(`!document.querySelector('#sheet').hidden`); await js(`closeSheet()`); await wait(150);
         { const tiny = await small(); log('5h controls under 28px on Projects:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px: ${tiny.join(', ')}`); }
         { const fit = JSON.parse(await js(`JSON.stringify((() => { const e = document.querySelector('#status'); return { sw: e.scrollWidth, cw: e.clientWidth, text: e.innerText.replace(/\\s+/g, ' ') }; })())`)); log('5s the status line fits:', fit.sw <= fit.cw, fit.text); if (fit.sw > fit.cw) throw new Error(`the status line is cut off: ${JSON.stringify(fit)}`); }
-        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r pressed:', r, '(the first control is', want + ') | c opens the console:', c, 'Esc closes it:', cEsc, '| , opens Settings:', comma);
+        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r pressed:', r, '(the first control is', want + ') | c without a session opens nothing:', c, '| , opens Settings:', comma);
         const keysShown = listed.join(' ');
         if (!/j k/.test(keysShown) || !/\br\b/.test(keysShown) || !/\bc\b/.test(keysShown) || !keysShown.includes(',') || /\bp\b|↵/.test(keysShown)) throw new Error(`the shortcuts list does not match what works in Projects: ${keysShown}`);
         if (j1 !== rows[1] || j2 !== rows[2] || k1 !== rows[1] || !want || r !== want || !c || !cEsc || !comma) throw new Error(`a listed shortcut does nothing in Projects: ${JSON.stringify({ rows, j1, j2, k1, r, want, c, cEsc, comma })}`);
