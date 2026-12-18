@@ -520,7 +520,6 @@ function renderStudio() {
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) return;
-  const log = $('#studio .s-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
   const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
@@ -528,14 +527,14 @@ function renderStudio() {
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   studio.lastView = view;
+  holdScroll(el, () => {
   el.innerHTML = `<div class="s-head"><b>PROJECTS</b>
       ${d?.projects.length && !studio.builder ? `<select data-s-change="project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name)} · ${esc(p.jira.projectKey)}</option>`).join('')}</select><button class="btn" data-s="edit">edit setup</button><button class="btn" data-s="new">+ project</button>` : ''}
       ${d?.demo ? '<span class="pill stale">demo engine</span>' : d?.engine ? `<span class="dim" style="letter-spacing:0" title="${esc(d.canRun ? 'Runs can start' : 'Runs cannot start yet; see the project setup')}">${d.engine.mode === 'api-key' ? 'API key' : `Claude Code${d.engine.claude?.plan ? ` · ${esc(d.engine.claude.plan)} plan` : ''}`}${d.canRun ? '' : ' <span class="g warn">not ready</span>'}</span>` : ''}<span class="grow"></span>${d?.achilles ? `<span class="dim" style="letter-spacing:0" title="${esc(d.achilles.note ?? (d.achilles.source === 'updated' ? 'Updated from the registry' : 'The copy that came with Test Lab'))}">Achilles ${esc(d.achilles.version)}${d.achilles.needsApp ? ' <span class="g warn">newer needs a Test Lab update</span>' : ''}</span><button class="btn" data-s="achilles-auto" title="Achilles is checked for a newer release each time Test Lab starts">auto-update ${d.achilles.auto ? 'on' : 'off'}</button>` : ''}<button class="x" data-s="close">esc ✕</button></div>
     ${studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
-  const l = $('#studio .s-log'); if (l && stick) l.scrollTop = l.scrollHeight;
+  });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
-  const tl = $('#studio .t-log'); if (tl) tl.scrollTop = tl.scrollHeight;
   if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
 }
 

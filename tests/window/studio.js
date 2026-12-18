@@ -195,6 +195,22 @@ module.exports = (win, app) => {
       })()`);
       log('8o answering one question at a time:', oneByOne);
       if (oneByOne !== JSON.stringify({ after1: { kept: true, count: true, sent: false }, after2: { sent: true } })) throw new Error(`answering one question at a time does not work: ${oneByOne}`);
+      // 8p an activity log keeps its place through a redraw: at the end it follows the newest line; scrolled up it stays put
+      const scroll = await js(`(async () => {
+        studio.pane = 'activity';
+        for (let i = 0; i < 120; i++) studio.events.push({ kind: 'say', agent: 'orchestrator', text: 'filler line ' + i, at: new Date().toISOString() });
+        renderStudio();
+        const log = () => document.querySelector('#studio .s-log');
+        const scrollable = log().scrollHeight > log().clientHeight + 100;
+        log().scrollTop = 40; renderStudio();
+        const keptUp = log().scrollTop;
+        log().scrollTop = log().scrollHeight; renderStudio();
+        const followsEnd = log().scrollHeight - log().scrollTop - log().clientHeight < 80;
+        studio.events.splice(-120); renderStudio();
+        return JSON.stringify({ scrollable, keptUp, followsEnd });
+      })()`);
+      log('8p log scroll through a redraw:', scroll);
+      if (scroll !== JSON.stringify({ scrollable: true, keptUp: 40, followsEnd: true })) throw new Error(`an activity log jumps on redraw: ${scroll}`);
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);

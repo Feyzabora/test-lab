@@ -530,7 +530,8 @@ function tabPosts(d) {
   return html;
 }
 
-function renderDetail() {
+function renderDetail() { return holdScroll($('#detail'), drawDetail); }
+function drawDetail() {
   const el = $('#detail');
   document.body.classList.toggle('has-detail', !!state.ticket);
   if (!state.ticket) { el.hidden = true; return; }
