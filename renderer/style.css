@@ -613,3 +613,16 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .t-card-sum { margin-bottom: 4px; }
 #coord-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--warn, #d9a441) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
+
+/* the preview in place, over the ticket's panel */
+.preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #05070a; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.preview[hidden] { display: none; }
+.preview .p-head { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; min-width: 0; }
+.preview .p-head .pth { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; color: var(--faint); }
+.preview .p-body { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.preview .p-body img, .preview .p-body video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.preview .p-body.text { display: block; }
+.egrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 8px 0; }
+.etile { display: flex; flex-direction: column; gap: 4px; }
+.etile.on .tile { border-color: var(--accent); }
+.erow { display: flex; gap: 8px; align-items: center; } .erow > .frow { flex: 1; min-width: 0; }

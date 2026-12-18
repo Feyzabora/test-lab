@@ -89,12 +89,51 @@ function startNew() { studio.open = true; studio.builder = newBuilder(); const d
 async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else studio.builder.step = 2; await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click into the assistant the
 // focus goes to its box.
+// The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
+async function fetchDet(key, force = false) {
+  if (!key || (!force && studio.det?.key === key) || studio.detLoading === key) return;
+  studio.detLoading = key;
+  let d = null; try { d = await window.lab.ticket(key); } catch { d = null; }
+  if (studio.detLoading === key) studio.detLoading = null;
+  if (studio.sel !== key) return;
+  const sig = JSON.stringify(d);
+  if (studio.det?.key === key && studio.det.sig === sig) return;
+  studio.det = { key, d, sig }; if (studio.open) renderStudio();
+}
+const DET_TABS = ['scenarios', 'evidence', 'bugs', 'docs'];
+// evidence a draft can carry: screenshots and videos first, then logs and documents; never run scratch files
+const evidenceOf = (d) => (d?.files ?? []).filter((f) => !f.foreign && !f.working && !f.runNote && f.owner === d.key);
+const mediaOf = (d) => evidenceOf(d).filter((f) => f.kind === 'image' || f.kind === 'video');
+function evidencePanel(t, d) {
+  const media = mediaOf(d); const rest = evidenceOf(d).filter((f) => f.kind !== 'image' && f.kind !== 'video');
+  if (!media.length && !rest.length) return `<div class="dim">No evidence was kept for ${esc(t.key)} yet.</div>`;
+  const draft = t.state === 'awaiting-approval' ? t.draft : null;
+  const on = (f) => (draft?.attachments ?? []).some((a) => a.path === f.path);
+  const att = (f) => draft ? `<button class="btn${on(f) ? ' on' : ''}" data-s="attach-file" data-path="${esc(f.path)}" title="${on(f) ? 'Leave it off the post' : `Attach it to what is posted to ${esc(t.key)}`}">${on(f) ? "don't attach" : 'attach'}</button>` : '';
+  mediaList('s-ev:media', media); mediaList('s-ev:rest', rest);
+  return `${draft ? `<div class="dim">Attach what the post to ${esc(t.key)} should carry; it is sent with the post, nothing before.</div>` : ''}
+    ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}">${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
+    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow">${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
+}
+function detPanel(tab, t) {
+  const det = studio.det?.key === t.key ? studio.det : null;
+  if (!det) return '<div class="dim loading">reading the run\'s files…</div>';
+  const d = det.d;
+  if (tab === 'evidence') return evidencePanel(t, d);
+  if (!d) return `<div class="dim">${t.runs?.length ? `The runs of ${esc(t.key)} left no ${tab === 'scenarios' ? 'scenarios' : 'documents'} on disk.` : `Nothing yet: ${esc(t.key)} has not run.`}</div>`;
+  state.lazy ??= {}; state.lists ??= {};
+  const html = tab === 'scenarios' ? tabScenarios(d) : tabDocs(d);
+  requestAnimationFrame(() => hydrateSteps());
+  return html;
+}
 function setPane(id, { focusTab = false, focusInput = false } = {}) {
+  if (studio.pane !== id && state.viewer) { state.viewer = null; showViewer(); }
   studio.pane = id; renderStudio();
+  if (DET_TABS.includes(id) && studio.sel) fetchDet(studio.sel, true);
   if (focusTab) document.getElementById(`s-tab-${id}`)?.focus();
   if (id === 'assistant' && studio.sel) { loadCtx(studio.sel); const box = paneOf(studio.sel); const l = box?.querySelector('.t-log'); if (l) l.scrollTop = l.scrollHeight; if (focusInput) box?.querySelector('#ticket-in')?.focus(); }
 }
-function closeStudio() { studio.open = false; renderStudio(); renderSwitcher(); }
+function closeStudio() { studio.open = false; if (state.viewer) { state.viewer = null; showViewer(); } renderStudio(); renderSwitcher(); }
 
 /* ---------- workflow builder ---------- */
 const field = (label, input, hint = '') => `<label class="field"><span class="fl">${label}</span><span class="fi">${input}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</label>`;
@@ -531,23 +570,25 @@ function ticketPane() {
   const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
   const tab = TICKET_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
   const mark = overviewMark(t, active); const bugs = bugsOf(t);
-  const count = { bugs: bugs.length };
+  if (studio.det?.key !== t.key) fetchDet(t.key);
+  const dd = studio.det?.key === t.key ? studio.det.d : null;
+  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: mediaOf(dd).length };
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');
     return `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" aria-label="${esc(label)}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}${n ? `<span class="n" aria-hidden="true">${n}</span>` : ''}${m ? `<span class="mk ${m[0]}" aria-hidden="true">${m[1]}</span>` : ''}</button>`;
   };
-  const later = (what) => `<div class="dim">${t.runs?.length ? `The run's ${what} open in the ticket's own view for now.` : `Nothing yet: ${esc(t.key)} has not run.`}</div>${t.runs?.length ? `<div class="frow2"><button class="btn" data-s="open-evidence">open the ${what}</button></div>` : ''}`;
   const body = tab === 'overview' ? overviewHtml(t, active, canRun)
     : tab === 'assistant' ? assistantHtml(t.key)
     : tab === 'activity' ? `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>
       ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`
     : tab === 'bugs' ? (bugs.length ? bugs.map((b) => `<div class="s-item"><span class="grow">${b.by === 'assistant' ? '<span class="chip info">proposed by the assistant</span> ' : ''}<b>${esc(b.title ?? '')}</b> <span class="faint">${esc(b.note)}</span>${b.url ? ` · <a class="jira" data-href="${esc(b.url)}">open in Jira</a>` : ''}</span></div>`).join('') + (t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : '') : '<div class="dim">No bugs on this ticket.</div>')
-    : later(tab === 'scenarios' ? 'scenarios' : tab === 'evidence' ? 'evidence' : 'documents');
+    : detPanel(tab, t);
+  const runBugs = tab === 'bugs' && (dd?.bugs?.length || dd?.reworks?.length) ? `<div class="sec">FOUND BY THE RUNS</div>${tabBugs(dd)}` : '';
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
       <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> ${esc(STATE_LABEL[t.state] ?? t.state)} · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools">${studio.showTools ? 'hide' : 'show'} commands</button>` : ''}</div>
-    <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div>`;
+    <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}${runBugs}</div>`;
 }
 // One defect to file: its summary and body are the owner's to edit before approving; one the ticket assistant
 // proposed says so, with the evidence that goes on it.
@@ -685,6 +726,7 @@ function renderStudio() {
   if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
   if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
   renderStatus();
+  placePreview();
 }
 
 /* ---------- events ---------- */
@@ -766,7 +808,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const pid = studio.pid; const t = ticket();
-  if (a === 'select') { if (studio.sel !== btn.dataset.key) studio.pane = 'overview'; studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
+  if (a === 'select') { if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
   if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
   if (a === 'ask-jira') return findTickets(studio.q);
   if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
@@ -862,7 +904,10 @@ document.addEventListener('click', async (e) => {
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
-  if (a === 'open-evidence') { closeStudio(); if (typeof openTicket === 'function') openTicket(t.key); }
+  if (a === 'attach-file') {
+    const i = (t.draft?.attachments ?? []).findIndex((x) => x.path === btn.dataset.path);
+    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, i) : S().attachFile(pid, t.key, btn.dataset.path)));
+  }
 });
 
 // While the projects view is open, the keyboard belongs to it.
@@ -872,6 +917,8 @@ document.addEventListener('keydown', (e) => {
   // the console (and its terminal) keeps its own keyboard while it is open over Projects
   if (e.target?.closest?.('#chat, #chat-console')) return;
   e.stopPropagation();
+  // the preview in place: Esc closes it, ← → step through its list
+  if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
   // Esc in the search: clear it (a second Esc leaves the box)

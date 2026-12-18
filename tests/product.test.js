@@ -662,6 +662,29 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // one vocabulary: what the owner (and the assistant, who relays it) reads says bug, never defect
     for (const x of [noType.text, noDefects.text]) assert(!/defect/i.test(x), `says defect: ${x}`);
     projects.save({ ...projects.get(P), workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: true, move: false, pr: false } } });
+    // 21e the Evidence tab attaches a file to the draft and removes it: each changes the fingerprint, nothing is sent,
+    // and the same rules as a run's evidence hold (inside the project, an evidence type)
+    {
+      const r0 = await tool.handler(bug); assert(!r0.isError, r0.text);
+      const wA = jira.writes.length; const sha0 = t20().draft.sha; const n0 = t20().draft.attachments.length;
+      const good = path.join(ev, 'main-repro.png'); const xml = path.join(ev, 'trace.xml'); fs.writeFileSync(xml, '<x/>');
+      assert.equal(typeof pB.attachFile, 'function', 'the pipeline attaches a file to the draft');
+      const a1 = pB.attachFile(P, 'SHOP-104', good); assert(a1.ok, JSON.stringify(a1));
+      assert.notEqual(a1.sha, sha0, 'attaching changes the fingerprint'); assert.equal(t20().draft.attachments.length, n0 + 1);
+      assert(t20().draft.attachments.some((x) => x.path === fs.realpathSync(good)));
+      const again = pB.attachFile(P, 'SHOP-104', good); assert(!again.ok && /already/i.test(again.error), JSON.stringify(again));
+      for (const [bad, why] of [[outside, /outside the project/], [xml, /not evidence: \.xml/], ['relative/shot.png', /not a full path/], [path.join(ev, 'gone.png'), /not found/]]) {
+        const r = pB.attachFile(P, 'SHOP-104', bad); assert(!r.ok && why.test(r.error), `${bad}: ${JSON.stringify(r)}`);
+      }
+      assert.equal(t20().draft.sha, a1.sha, 'a refused file changes nothing');
+      const i = t20().draft.attachments.findIndex((x) => x.path === fs.realpathSync(good));
+      const d1 = pB.dropAttachment(P, 'SHOP-104', i); assert(d1.ok && d1.sha !== a1.sha, 'removing changes the fingerprint');
+      assert.equal(t20().draft.attachments.length, n0);
+      assert(!(await pB.post(P, 'SHOP-104', a1.sha)).ok, 'the fingerprint from before the removal posts nothing');
+      assert.equal(jira.writes.length, wA, 'attaching and removing sent nothing');
+      pB.reject(P, 'SHOP-104'); fs.rmSync(xml);
+      console.log('21e the Evidence tab attaches and removes files on the draft: fingerprint changes, the run\'s evidence rules hold, nothing sent');
+    }
     // a ticket a run is working on: the run's draft would replace the proposal
     pB.requeue(P, 'SHOP-104'); const busy = await tool.handler(bug); assert(busy.isError && /run/i.test(busy.text), busy.text);
     assert(!/defect/i.test(busy.text), busy.text);

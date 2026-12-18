@@ -548,6 +548,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
       return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; return true; });
     },
+    // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
+    // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
+    attachFile(pid, key, file) {
+      const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
+      const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));
+      if (!out.length) return { ok: false, error: `Not attached: ${refused[0]?.name ?? 'the file'} (${refused[0]?.why ?? 'not a file'})` };
+      let dup = false;
+      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); return true; });
+      return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
+    },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
