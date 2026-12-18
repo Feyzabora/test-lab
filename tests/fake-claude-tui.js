@@ -38,7 +38,7 @@ if (argv.includes('--bg')) {
     const no = dirs.find((d) => !isTrusted(d));
     if (no) { process.stderr.write(`Error: Added folder not trusted: ${no}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
     // Claude Code refusing although its record says trusted (a record kept under another key, say)
-    if (dirs.length && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: Added folder not trusted: ${dirs.at(-1)}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
+    if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
   }
   const failFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-start');
   if (fs.existsSync(failFile)) { process.stderr.write(fs.readFileSync(failFile, 'utf8')); process.exit(1); }
@@ -66,18 +66,9 @@ if (cmd === 'respawn') process.exit(read(job) ? 0 : 1);
 if (cmd === undefined && config) {
   // Claude Code's trust prompt; the person answers it (here: the window check types 1)
   process.stdin.setRawMode?.(true); process.stdin.resume();
-  // "trust-screen" in the sessions folder: Claude Code shows something else (its text); "trust-hang": nothing at all
-  const marker = (n) => path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', n);
-  if (fs.existsSync(marker('trust-screen'))) process.stdout.write(`\x1b[2J\x1b[H${fs.readFileSync(marker('trust-screen'), 'utf8')}\r\n`);
-  else if (!fs.existsSync(marker('trust-hang'))) {
-    // drawn as Ink draws it: words placed with cursor moves, in two pieces
-    // (relative moves, ESC[nC, and absolute columns, ESC[nG, as Claude Code 2.1 does)
-    process.stdout.write(`\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust\x1b[14Gthe\x1b[18Gfiles\x1b[22m`);
-    setTimeout(() => process.stdout.write(`\x1b[24Gin\x1b[27Gthis\x1b[32Gfolder?\r\r\n${process.cwd()}\r\r\n\r\r\n\x1b[3G\x1b[36m❯\x1b[39m\x1b[5G1.\x1b[8GYes,\x1b[13Gproceed\r\r\n\x1b[5G2.\x1b[8GNo,\x1b[12Gexit\r\r\n`), 150);
-  }
+  process.stdout.write(`\x1b[2J\x1b[HDo you trust the files in this folder?\r\n${process.cwd()}\r\n\r\n ❯ 1. Yes, proceed\r\n   2. No, exit\r\n`);
   process.stdin.on('data', (d) => {
     const k = String(d);
-    if (fs.existsSync(marker('trust-screen')) || fs.existsSync(marker('trust-hang'))) return; // not its trust prompt: keys do nothing
     if (k.includes('2')) process.exit(0);
     if (k.includes('1') || k.includes('\r')) { const c = readConfig(); (c.projects ??= {})[process.cwd()] = { ...(c.projects[process.cwd()] ?? {}), hasTrustDialogAccepted: true }; fs.writeFileSync(config, JSON.stringify(c)); process.stdout.write('\r\nWelcome to Claude Code.\r\n> '); }
   });

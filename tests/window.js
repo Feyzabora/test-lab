@@ -66,18 +66,18 @@ function electronBin() {
   };
   const coData = (name, files) => { const d = path.join(T, `userdata-${name}`); fs.mkdirSync(d, { recursive: true }); for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(d, f), JSON.stringify(v)); return d; };
   // Claude Code's trust record (a stand-in ~/.claude.json): everything under the test folder is trusted, except in the
-  // trust check, where only the checkout is and Test Lab's data folder is not yet
+  // trust checks, where the coordinator's own folder is not yet (plan B)
   const trustFile = (name, dirs) => { const f = path.join(T, `claude-${name}.json`); fs.writeFileSync(f, JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) })); return f; };
   const allTrusted = trustFile('all', [T]);
   const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
   Object.assign(extra, {
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
-    'coordinator-trust': coEnv('trust', { TEST_LAB_CLAUDE_CONFIG: trustFile('trust', [repo]), TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('trust'); fs.writeFileSync(path.join(h, 'fail-start'), 'Error: this Claude Code is too old for background sessions; run claude update'); return h; })(), TEST_LAB_USERDATA: coData('trust', {}) }),
+    'coordinator-trust': coEnv('trust', { TEST_LAB_CLAUDE_CONFIG: (() => { const f = path.join(T, 'claude-trust.json'); fs.writeFileSync(f, JSON.stringify({ numStartups: 3, theme: 'dark', projects: { [path.join(T, 'elsewhere')]: { allowedTools: ['Read'], hasTrustDialogAccepted: true } }, oauthAccount: { emailAddress: 'someone@example.com' } }, null, 2)); return f; })(), TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('trust'); fs.writeFileSync(path.join(h, 'fail-start'), 'Error: this Claude Code is too old for background sessions; run claude update'); return h; })(), TEST_LAB_USERDATA: coData('trust', {}) }),
     'coordinator-refused': coEnv('refused', { TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('refused'); fs.writeFileSync(path.join(h, 'refuse-trust'), ''); return h; })(), TEST_LAB_USERDATA: coData('refused', {}) }),
     // a configured project (the studio step's data, copied when the step starts) and the data folder not trusted yet
-    'coordinator-project': coEnv('project', { TEST_LAB_CLAUDE_CONFIG: trustFile('project', [repo]), TEST_LAB_SESSIONS_HOME: coHome('project'), TEST_LAB_USERDATA: path.join(T, 'userdata-project') }),
-    'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', [repo]), TEST_LAB_TRUST_MS: '3000', TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('allow'); fs.writeFileSync(path.join(h, 'trust-screen'), 'Welcome to Claude Code\r\nPlease sign in to continue.'); return h; })(), TEST_LAB_USERDATA: coData('allow', {}) }),
+    'coordinator-project': coEnv('project', { TEST_LAB_CLAUDE_CONFIG: trustFile('project', []), TEST_LAB_SESSIONS_HOME: coHome('project'), TEST_LAB_USERDATA: path.join(T, 'userdata-project') }),
+    'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs

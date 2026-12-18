@@ -89,36 +89,6 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   return { ok: true, job: co.job, name: co.name };
 }
 
-// The owner pressed Allow in Test Lab's own question: Test Lab answers Claude Code's trust prompt for them, for the
-// coordinator's data folder only. Claude Code runs there in a hidden terminal; Test Lab waits for its trust prompt (and
-// answers nothing else: any other screen stops it and is shown), chooses "Yes", and waits until Claude Code has recorded
-// the answer itself. Test Lab never writes Claude Code's settings.
-const TRUST_MS = (!app.isPackaged && Number(process.env.TEST_LAB_TRUST_MS)) || 30000;
-let allowing = false;
-function answerTrust(folder, ms = TRUST_MS) {
-  return new Promise((resolve) => {
-    let pty; const l = launcher(claudeBin());
-    try { pty = loadPty().spawn(l.file, [...l.pre], { name: 'xterm-256color', cols: 120, rows: 40, cwd: folder, env: { ...process.env, TERM: 'xterm-256color' } }); }
-    catch (err) { resolve({ ok: false, error: `Claude Code could not be started: ${String(err.message ?? err).slice(0, 200)}` }); return; }
-    let raw = ''; let answered = false; let done = false; let quiet = null;
-    const odd = () => ({ ok: false, error: 'Claude Code showed something other than its trust prompt, so Test Lab did not answer it.', screen: tail() });
-    const tail = () => coord.readTrustScreen(raw).plain.split('\n').map((x) => x.trim()).filter(Boolean).slice(-12).join('\n').slice(-1200);
-    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); clearTimeout(quiet); try { pty.kill(); } catch { /* gone */ } resolve(r); };
-    pty.onData((d) => {
-      raw = (raw + d).slice(-200000);
-      if (answered || done) return;
-      const sc = coord.readTrustScreen(raw);
-      clearTimeout(quiet);
-      if (sc.prompt && sc.yes) { answered = true; setTimeout(() => { if (!done) pty.write('\r'); }, 300); return; }
-      // the screen has settled on something that is not the trust prompt with "Yes" chosen
-      quiet = setTimeout(() => finish(odd()), Math.min(4000, ms / 3));
-    });
-    pty.onExit(() => setTimeout(() => finish(coord.trusted(claudeConfig(), folder) ? { ok: true } : { ok: false, error: answered ? 'Claude Code closed without recording the answer.' : 'Claude Code closed before it asked.', screen: tail() }), 300));
-    const poll = setInterval(() => { if (answered && coord.trusted(claudeConfig(), folder)) finish({ ok: true }); }, 250);
-    const timer = setTimeout(() => finish(!answered && tail() ? odd() : { ok: false, error: answered ? `Claude Code did not record the answer within ${Math.round(ms / 1000)} seconds.` : `Claude Code did not show its trust prompt within ${Math.round(ms / 1000)} seconds.`, screen: tail() }), ms);
-  });
-}
-
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
 let lastHealth = null;
 let needSince = 0; let needTold = false; // a wait is announced once it has lasted a minute
@@ -138,7 +108,7 @@ function loopStatus() {
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
   // the coordinator's own problem (a folder to trust, a failed start) is kept whatever status is shown
   const problem = h.status === 'down' && startProblem ? startProblem : null;
-  return { ...pick, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -186,7 +156,7 @@ async function watchHealth() {
 // coordinator they stopped from Test Lab stays stopped until they start it, and "keep running" switches all of it off.
 // Test runs (TEST_LAB_HARNESS) only do this against a stand-in claude, never the real one.
 let prefs = null; // coordinator-settings.json
-let heldFile = null; // tickets the project runs hold, for the coordinator to leave alone
+let legacyCoordDir = null; // <data>/coordination: where the exchange files used to be; moved once into the workspace
 let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
 const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
@@ -201,12 +171,26 @@ function coordinatorPlan() {
   try { folders = (product?.projects.all().projects ?? []).map((x) => x.repo).filter(Boolean); } catch { folders = []; }
   const pr = prefs.read();
   const cwd = coord.chooseFolder({ workspace: checkout, folders, home: os.homedir(), override: pr.folder ?? null });
-  return { cwd, checkout, folders, heldFile, mode: coord.modeOf(pr) };
+  return { cwd, checkout, folders, heldFile: cwd ? heldPathOf(cwd) : null, mode: coord.modeOf(pr) };
 }
-const argsFor = (stopped, request = null) => coord.startArgs({ stopped, ...coordinatorPlan(), request });
+// Test Lab and the coordinator exchange files in <workspace>/.testlab/coordination: inside the folder the coordinator
+// runs in (the remembered one's own folder, else where Test Lab would start it), which Claude Code lets it use already.
+const heldPathOf = (cwd) => path.join(coord.coordDirFor(cwd), 'held-by-projects.json');
+function coordWorkspace() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return c?.cwd ?? coordinatorPlan().cwd ?? null; }
+const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFor(w) : null; };
+// created on demand (and the old data folder's files moved in, once)
+function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
+function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
+const argsFor = (stopped, request = null) => { const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
 function writeHolds() {
-  if (!heldFile || !product) return;
-  try { coord.writeHolds(heldFile, coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })))); } catch { /* next tick */ }
+  const dir = coordDir();
+  if (!dir || !product) return;
+  try {
+    const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
+    const file = path.join(dir, 'held-by-projects.json');
+    if (!holds.length && !fs.existsSync(file)) return; // nothing held: no folder needed yet
+    ensureCoordDir(); coord.writeHolds(file, holds);
+  } catch { /* next tick */ }
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
@@ -218,24 +202,26 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const plan = coordinatorPlan();
   const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
-  if (doubt) { startProblem = coord.explainStart({ folder: doubt, dataDir: path.dirname(heldFile) }); return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
+  const ws = resumeIt ? c.cwd : plan.cwd;
+  if (doubt) { startProblem = coord.explainStart({ folder: doubt, workspace: ws }); return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
-    writeHolds();
+    migrateCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME });
     if (r.ok) startProblem = null;
     else {
-      const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? path.dirname(heldFile) : null;
+      const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
-      startProblem = { ...coord.explainStart({ folder: named, dataDir: path.dirname(heldFile), error: r.error }), refused: true };
+      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error }), refused: true };
+      if (named && coord.trusted(claudeConfig(), named)) Object.assign(startProblem, { why: `Claude Code refused to start in ${named}, although its settings say you trust that folder: ${String(r.error ?? '').trim().slice(0, 200)}`, next: `Open Terminal, run "claude" in ${named} once and answer what it asks, then press try again.` });
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
     return r;
   } finally { ensuring = false; }
 }
 async function ensureCoordinator(list, force = false, check = true) {
-  if (!AUTO_ALLOWED() || !prefs || ensuring || allowing) return;
+  if (!AUTO_ALLOWED() || !prefs || ensuring) return;
   // waiting for the owner to let Claude Code use a folder: no start is tried until Claude Code's record says it may.
   // A refusal by Claude Code itself waits for "try again": no start on every check.
   if (startProblem?.kind === 'trust' && !force) {
@@ -271,7 +257,7 @@ async function setWatcher(on) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
   if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
-  let own = null; try { own = JSON.parse(fs.readFileSync(path.join(path.dirname(heldFile), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
+  let own = null; try { own = JSON.parse(fs.readFileSync(path.join(coordDir(), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
   const cur = co.tickets.find((t) => t.item === 'current');
   const held = cur ?? (own ? { ticket: own.key ?? String(own) } : null);
   if (held) return { ok: false, error: `The coordinator holds ${held.subtask ?? held.ticket} right now. Switching the watcher restarts its session, which would interrupt that ticket. Let it finish, or tell it in the console.` };
@@ -300,12 +286,12 @@ function proposeFor(key, input) {
   for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
-function takeProposals() { if (heldFile) { try { coord.takeProposals(path.join(path.dirname(heldFile), 'proposals'), proposeFor); } catch { /* next tick */ } } }
+function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
 // with the owner's own message attached here (not by the model), and is sent only when the owner clicks send.
 const relays = new Map(); // id -> request
-const relayDir = () => path.join(path.dirname(heldFile), 'requests');
+const relayDir = () => path.join(coordDir(), 'requests');
 function relayPublic(q) {
   let status = null; try { status = JSON.parse(fs.readFileSync(path.join(relayDir(), `${q.id}.status.json`), 'utf8')); } catch { /* not yet */ }
   const pr = prefs.read(); const co = coordination(model).coordinator;
@@ -336,6 +322,7 @@ async function sendRelay(id, edited) {
   let project = null; let runs = [];
   try { for (const p of product.projects.all().projects ?? []) { const t = product.pipeline.status(p.id).tickets.find((x) => x.key === q.key); if (t) { project = p.name; runs = (t.runs ?? []).slice(-3).map((r) => r.id); } } } catch { /* no projects */ }
   if (flight?.run?.run) runs.push(flight.run.run);
+  ensureCoordDir();
   const file = path.join(relayDir(), `${q.id}.json`);
   fs.mkdirSync(relayDir(), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ id: q.id, ticket: q.key, request: q.text, ownerMessage: q.userText, confirmedAt: new Date().toISOString() }, null, 2));
@@ -502,12 +489,12 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
-  heldFile = path.join(app.getPath('userData'), 'coordination', 'held-by-projects.json');
+  legacyCoordDir = path.join(app.getPath('userData'), 'coordination');
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
   const heldElsewhere = (key) => {
     if (!model) return null;
     const co = coordination(model);
-    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(path.dirname(heldFile), 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
+    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
   };
   product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
@@ -647,22 +634,23 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
   // try again: one real start now; Claude Code decides, not Test Lab's reading of its record
-  // Test Lab's question about the data folder: Allow answers Claude Code's prompt (that folder only), Not now waits
+  // Test Lab's question about the coordinator's workspace (plan B: only when Claude Code does not trust it yet). Allow,
+  // on that click only, records the trust in Claude Code's settings for that one folder (src/coordinator.js allowTrust);
+  // Not now leaves everything as it is.
   ipcMain.handle('coordinator-allow', async () => {
-    if (allowing) return { ok: false, error: 'Test Lab is already asking Claude Code.' };
-    const folder = path.dirname(heldFile);
-    prefs.set({ trustAllowed: { at: new Date().toISOString(), folder } });
+    const folder = coordWorkspace();
+    if (!folder) return { ok: false, error: 'Test Lab does not know the coordinator\'s folder yet.' };
+    if (startProblem?.kind === 'trust' && path.resolve(startProblem.folder) !== path.resolve(folder)) return { ok: false, error: `Test Lab only records trust for the coordinator's own folder (${folder}), not ${startProblem.folder}.` };
     if (!coord.trusted(claudeConfig(), folder)) {
-      allowing = true;
-      let r;
-      try { fs.mkdirSync(folder, { recursive: true }); r = await answerTrust(folder); } finally { allowing = false; }
-      if (!r.ok) return { ...r, error: `${r.error} Nothing was changed.` };
+      const r = coord.allowTrust({ configFile: claudeConfig(), folder, backupDir: path.join(app.getPath('userData'), 'claude-config-backups') });
+      if (!r.ok) return { ok: false, error: r.error };
+      prefs.set({ trustAllowed: { at: new Date().toISOString(), folder: r.folder, backup: r.backup } });
     }
     startProblem = null; ensureFailedAt = 0; continueFailed = null;
     await ensureNow();
     return { ok: true };
   });
-  ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: path.dirname(heldFile) } }); return { ok: true }; });
+  ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: coordWorkspace() } }); return { ok: true }; });
   ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
   ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
