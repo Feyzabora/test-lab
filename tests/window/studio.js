@@ -573,18 +573,57 @@ module.exports = (win, app, getProduct = () => null) => {
         const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
         const raw = Buffer.alloc((W * 3 + 1) * H, 0x88); for (let y = 0; y < H; y++) raw[y * (W * 3 + 1)] = 0;
         const png = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence', 'viewer-shot.png'); fs.writeFileSync(png, Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
-        const open = () => js(`(async () => { openViewer([{ path: ${JSON.stringify(png)}, name: 'viewer-shot.png', kind: 'image' }, { path: ${JSON.stringify(png)}, name: 'second.png', kind: 'image' }], 0); await new Promise((r) => setTimeout(r, 400)); const i = document.querySelector('#vbody img'); return !!i && i.complete && i.naturalWidth > 0; })()`);
+        // 6 Scenarios, Evidence, Bugs and Docs show their content inside the ticket page (Projects stays, the board's
+        // ticket view is not opened); the tab names carry the counts
+        await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
+        const panels = {};
+        for (const id of ['scenarios', 'evidence', 'bugs', 'docs']) {
+          await click(`#studio #s-tab-${id}`);
+          panels[id] = await until(`(() => { const p = document.querySelector('#studio #s-panel'); return p && !p.querySelector('.loading') && p.innerText.trim() ? p.innerText.replace(/\\s+/g, ' ').slice(0, 90) : null; })()`, 8000);
+        }
+        const where = JSON.parse(await js(`JSON.stringify({ studio: studio.open, board: !!state.ticket, detail: !document.querySelector('#detail').hidden, open: !!document.querySelector('#studio [data-s=open-evidence]'), names: Object.fromEntries([...document.querySelectorAll('#studio [role=tab]')].map((b) => [b.dataset.pane, b.getAttribute('aria-label')])) })`));
+        log('6 panels in place:', JSON.stringify(panels), '| still on Projects:', where.studio, '| board ticket opened:', where.board || where.detail, '| tab names:', where.names.scenarios, '/', where.names.evidence);
+        if (!where.studio || where.board || where.detail || where.open || !/TEST SCENARIOS · \d+/.test(panels.scenarios) || where.names.scenarios !== (Number(panels.scenarios.match(/TEST SCENARIOS · (\d+)/)?.[1]) ? `Scenarios, ${panels.scenarios.match(/TEST SCENARIOS · (\d+)/)[1]}` : 'Scenarios') || where.names.evidence !== `Evidence, ${panels.evidence.match(/SCREENSHOTS AND VIDEOS · (\d+)/)?.[1]}` || Object.values(panels).some((x) => !x)) throw new Error(`the ticket's tabs do not show their content in place: ${JSON.stringify({ panels, where })}`);
+        // the preview opens in place, over the panel (not the full-window viewer); the 8x rules hold there
+        await click('#studio #s-tab-evidence'); await until(`!!document.querySelector('#studio #s-panel [data-list]')`);
+        await js(`(() => { document.querySelector('#studio #s-panel [data-kind=image]')?.click(); })()`); await wait(300);
+        const tile = await until(`(() => { const t = [...document.querySelectorAll('#studio #s-panel [data-list]')].find((x) => /viewer-shot\.png/.test(x.textContent + (x.title ?? '') + (x.querySelector('img')?.src ?? ''))); if (!t) return null; t.click(); return true; })()`, 6000);
+        const shown = await until(`(() => { const p = document.querySelector('.preview:not([hidden])'); const i = p?.querySelector('img'); return i && i.complete && i.naturalWidth > 0 ? JSON.stringify({ viewer: !document.querySelector('#viewer').hidden, inPanel: (() => { const a = p.getBoundingClientRect(), b = document.querySelector('#studio #s-panel').getBoundingClientRect(); return a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1; })() }) : null; })()`, 6000).then(JSON.parse);
+        await shot('6-preview-in-place');
         const at = (sel, where) => js(`JSON.stringify((() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return ${where}; })())`).then(JSON.parse);
-        const press = async ({ x, y }) => { for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 }); await wait(250); return js(`!document.querySelector('#viewer').hidden`); };
-        if (!(await open())) throw new Error('the viewer did not show the picture');
-        const onMedia = await press(await at('#vbody img', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
-        const onBar = await press(await at('#viewer .v-head', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
-        const onNav = await press(await at('#viewer [data-act=next]', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
-        const step = await js(`state.viewer?.i`);
-        const onSpace = await press(await at('#vbody', '{ x: r.left + 20, y: r.bottom - 20 }'));
-        const res = { onMedia, onBar, onNav, step, onSpace };
-        log('8x viewer stays open on the picture, the toolbar and next; a click on the empty space closes it:', JSON.stringify(res));
-        if (JSON.stringify(res) !== JSON.stringify({ onMedia: true, onBar: true, onNav: true, step: 1, onSpace: false })) throw new Error(`the viewer's empty space does not dismiss it, or a click on the media or the toolbar does: ${JSON.stringify(res)}`);
+        const press = async ({ x, y }) => { for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 }); await wait(250); return js(`!!document.querySelector('.preview:not([hidden])')`); };
+        // a redraw of Projects (a run event) keeps the preview and its media node
+        await js(`(() => { document.querySelector('.preview .p-body').__mark = 1; renderStudio(); renderStudio(); })()`);
+        const kept = await js(`document.querySelector('.preview:not([hidden]) .p-body')?.__mark === 1`);
+        const onMedia = await press(await at('.preview .p-body img', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
+        const onBar = await press(await at('.preview .p-head', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'));
+        const hasNext = await js(`!!document.querySelector('.preview [data-act=next]')`);
+        const onNav = hasNext ? await press(await at('.preview [data-act=next]', '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }')) : true;
+        const onSpace = await press(await at('.preview .p-body', '{ x: r.left + 12, y: r.bottom - 12 }'));
+        const res = { ...shown, kept, onMedia, onBar, onNav, onSpace };
+        log('8x preview in place: stays on the picture, the toolbar and next; the empty space closes it; a redraw keeps it:', JSON.stringify(res));
+        if (JSON.stringify(res) !== JSON.stringify({ viewer: false, inPanel: true, kept: true, onMedia: true, onBar: true, onNav: true, onSpace: false })) throw new Error(`the preview is not in place or does not behave: ${JSON.stringify(res)}`);
+        // Esc closes the preview (and nothing else)
+        await click(`#studio #s-panel [data-list]`); await until(`!!document.querySelector('.preview:not([hidden])')`); await key('Escape');
+        if (await js(`!!document.querySelector('.preview:not([hidden])') || !studio.open`)) throw new Error('Esc did not close the preview');
+        // attach / remove on a draft: the attachment list and the fingerprint change, nothing reaches Jira
+        {
+          const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
+          const product = getProduct(); const pidE = product.projects.all().projects[0].id;
+          const r = await bugTool({ pipeline: product.pipeline, pid: pidE, key: 'SHOP-101' }).handler({ summary: 'E1 for attaching', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing' }); if (r.isError) throw new Error(r.text);
+          await js(`(async () => { await loadStatus(); studio.pane = 'evidence'; renderStudio(); })()`);
+          const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length; const w0 = await jw();
+          const sha = () => js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`); const s0 = await sha();
+          const btn = `[...document.querySelectorAll('#studio #s-panel [data-s=attach-file]')].find((b) => /viewer-shot\\.png$/.test(b.dataset.path))`;
+          await until(`!!(${btn})`); const label0 = await js(`${btn}.textContent.trim()`);
+          await js(`${btn}.click()`); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name)) && /don't attach/.test((${btn})?.textContent ?? '')`);
+          const s1 = await sha(); const label1 = await js(`${btn}.textContent.trim()`);
+          await js(`${btn}.click()`); await until(`!studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name))`);
+          const s2 = await sha(); const w1 = await jw();
+          log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
+          if (label0 !== 'attach' || label1 !== "don't attach" || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
+          await js(`(async () => { await window.lab.studio.reject(studio.pid, 'SHOP-101'); await loadStatus(); studio.pane = 'overview'; renderStudio(); })()`);
+        }
       }
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));

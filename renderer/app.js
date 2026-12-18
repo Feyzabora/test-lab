@@ -403,7 +403,7 @@ async function loadSteps(el) {
   if (!el.isConnected) return;
   el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir]);
 }
-function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto]')) loadSteps(el); }
+function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto], #studio .stepsbox[data-auto]')) loadSteps(el); }
 
 // Evidence is shown for one ticket at a time: the ticket itself, or one of its subtasks.
 function evidenceScopes(d) {
@@ -747,17 +747,29 @@ async function loadDetail(force = false) {
 function closeDetail() { state.ticket = null; state.hit = null; state.detail = null; renderDetail(); renderMain(); }
 
 // ---------- viewer ----------
+// On Projects the preview opens in place, over the ticket's panel (#preview, outside the redrawn page, so a playing
+// video survives a redraw); elsewhere the full-window viewer
+function placePreview() {
+  const p = $('#preview'); if (!p || p.hidden) return;
+  const panel = $('#studio #s-panel'); if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
+  const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
+  Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
+}
+addEventListener('resize', () => placePreview());
 async function showViewer() {
   const v = state.viewer;
-  const el = $('#viewer');
+  const inPlace = typeof studio !== 'undefined' && studio.open && !!$('#studio #s-panel');
+  const el = inPlace ? $('#preview') : $('#viewer');
+  const other = inPlace ? $('#viewer') : $('#preview'); if (other) { other.hidden = true; other.innerHTML = ''; }
   if (!v) { el.hidden = true; el.innerHTML = ''; return; }
   const f = v.list[v.i];
-  el.hidden = false;
+  el.hidden = false; if (inPlace) placePreview();
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
   el.innerHTML = `<div class="v-head"><span class="nm">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
     <div class="v-body" id="vbody"></div>`;
-  const body = $('#vbody');
+  if (inPlace) { el.firstElementChild.classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
+  const body = el.querySelector('.v-body');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
   // the video exactly as a tracker's player shows it: no caption track or .vtt sidecar is added, so a video whose
   // captions are not in the picture looks uncaptioned here too, as it will once attached
@@ -792,7 +804,7 @@ function stamp() {
 
 // the evidence viewer: a click on the empty space around the picture, video or text closes it, as esc does (the media
 // and the toolbar are not empty space)
-document.addEventListener('click', (e) => { if (state.viewer && (e.target.id === 'viewer' || e.target.id === 'vbody')) { state.viewer = null; showViewer(); } });
+document.addEventListener('click', (e) => { if (state.viewer && (e.target.id === 'viewer' || e.target.id === 'vbody' || e.target.id === 'pbody')) { state.viewer = null; showViewer(); } });
 document.addEventListener('click', (e) => {
   const t = e.target;
   const at = (sel) => t.closest(sel);

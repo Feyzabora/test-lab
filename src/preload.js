@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('lab', {
     dropDefectAttachment: (...a) => ipcRenderer.invoke('studio-draft-drop-defect-attachment', ...a),
     restoreDefect: (...a) => ipcRenderer.invoke('studio-draft-restore-defect', ...a),
     dropAttachment: (...a) => ipcRenderer.invoke('studio-draft-drop-attachment', ...a),
+    attachFile: (...a) => ipcRenderer.invoke('studio-draft-attach-file', ...a),
     approve: (...a) => ipcRenderer.invoke('studio-approve', ...a),
     reject: (...a) => ipcRenderer.invoke('studio-reject', ...a),
     requeue: (...a) => ipcRenderer.invoke('studio-requeue', ...a),
