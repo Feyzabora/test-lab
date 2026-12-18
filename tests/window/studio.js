@@ -13,7 +13,7 @@ module.exports = (win, app, getProduct = () => null) => {
   // 1v one vocabulary on the ticket list and the ticket's own cards: bug, post, needs you, didn't finish. The comment
   // and the bugs' own text (what the run wrote, in text boxes), logs and chats are not Test Lab's words and are skipped.
   const vocab = async (where, must = []) => {
-    const r = JSON.parse(await js(`(() => { const root = document.querySelector('#studio'); const c = root.cloneNode(true); c.querySelectorAll('textarea, input, select, .md, .t-chat, .s-log, pre, .s-builder').forEach((x) => x.remove()); const t = c.textContent; return JSON.stringify({ bad: [/defect/i, /bug tickets?/i, /Rework under/, /waiting for you/i, /ACTION NEEDED/i, /asked you/i, /interrupted/i, /did not finish/i, /ready for approval/i].filter((re) => re.test(t)).map(String), missing: ${JSON.stringify(must.map(String))}.filter((re) => !new RegExp(re.slice(1, re.lastIndexOf('/')), re.slice(re.lastIndexOf('/') + 1)).test(t)) }); })()`));
+    const r = JSON.parse(await js(`(() => { const root = document.querySelector('#studio'); const c = root.cloneNode(true); c.querySelectorAll('textarea, input, select, .md, .t-chat, .s-log, pre, .s-builder').forEach((x) => x.remove()); const t = c.textContent; return JSON.stringify({ bad: [/defect/i, /bug tickets?/i, /Rework under/, /waiting for you/i, /ACTION NEEDED/i, /asked you/i, /interrupted/i, /did not finish/i, /ready for approval/i, /approve and send/i, /file this bug/i].filter((re) => re.test(t)).map(String), missing: ${JSON.stringify(must.map(String))}.filter((re) => !new RegExp(re.slice(1, re.lastIndexOf('/')), re.slice(re.lastIndexOf('/') + 1)).test(t)) }); })()`));
     log(`1v vocabulary at ${where}:`, JSON.stringify(r));
     if (r.bad.length || r.missing.length) throw new Error(`old words, or missing words, at ${where}: ${JSON.stringify(r)}`);
   };
@@ -351,7 +351,13 @@ module.exports = (win, app, getProduct = () => null) => {
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
       log('9b board shows the verdict:', boardVerdict);
       if (boardVerdict !== JSON.stringify({ verdict: true, waits: true, open: true })) throw new Error(`the board ticket page does not show the verdict: ${boardVerdict}`);
-      await click('[data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
+      // 5 the counted button and the confirm that lists every write
+      { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
+        await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
+        const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
+        log('5 post button:', lbl, '| confirm lists:', items);
+        if (lbl !== 'Post comment, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
+      await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('#studio #pin').innerText.replace(/\\n/g, ' ')`));
       { const pg = await page(); log('4 posted card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60)); if (pg.pins !== 1 || pg.pinKind !== 'posted' || !/^Posted/.test(pg.pin) || pg.names.overview !== 'Overview') throw new Error(`a posted ticket's Overview does not show the posted record: ${JSON.stringify(pg)}`); }
@@ -378,7 +384,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`!!document.querySelector('#studio .s-draft[data-by=assistant]')`);
         const q = await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft[data-by=assistant]'); return { head: d.querySelector('b').textContent, chip: d.querySelector('.s-defect .chip')?.textContent, summary: d.querySelector('[data-defect-summary="0"]').value, filed: d.querySelector('.s-defect .faint').textContent, evidence: /checkout\.webm/.test(d.innerText), notAttached: /hosts/.test(d.innerText), approve: d.querySelector('[data-s=approve]').textContent, body: /Origin: pre-existing/.test(d.querySelector('[data-defect-body="0"]').value) }; })())`);
         log('8q the approval queue shows:', q); await shot('8q-assistant-bug'); await vocab('a bug proposed by the assistant', [/\bbug under SHOP-101/]);
-        if (q !== JSON.stringify({ head: 'Proposed by the ticket assistant.', chip: 'proposed by the assistant', summary: 'Basket total drops the delivery fee after a coupon', filed: 'bug under SHOP-101 · pre-existing', evidence: true, notAttached: true, approve: 'approve and send to SHOP-101', body: true })) throw new Error(`the proposed bug does not show as a draft to review: ${q}`);
+        if (q !== JSON.stringify({ head: 'Proposed by the ticket assistant.', chip: 'proposed by the assistant', summary: 'Basket total drops the delivery fee after a coupon', filed: 'bug under SHOP-101 · pre-existing', evidence: true, notAttached: true, approve: 'File 1 bug', body: true })) throw new Error(`the proposed bug does not show as a draft to review: ${q}`);
         // editable, and the edit survives a redraw
         await fill('[data-defect-summary="0"]', 'Delivery fee dropped from the total after a coupon'); await js(`renderStudio()`);
         const kept = await js(`document.querySelector('[data-defect-summary="0"]').value`);
@@ -458,10 +464,10 @@ module.exports = (win, app, getProduct = () => null) => {
         win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'say', agent: null, text: 'Proposed it. Click approve and send to SHOP-101 below.\n\n<button data-tc="card" data-do="approve">approve and send to SHOP-101</button> <span data-tc="card" data-do="approve" class="t-card">approve and send</span> [[do:approve]]\n\n<div class="t-card" data-card><div class="t-card-row"><b>Fake bug</b></div><span class="chip info">proposed by the assistant</span> <span class="btn primary">approve and send to SHOP-101</span></div> <a class="jira" href="https://example.test">open SHOP-999 in Jira</a>' });
         await until(`/Proposed it/.test(chatOf('SHOP-101').msgs.findLast((m) => m.role === 'bot')?.text ?? '')`);
         await js(`(() => { const c = chatOf('SHOP-101'); const b = c.msgs.findLast((m) => m.role === 'bot'); b.streaming = false; c.busy = false; paintAssistant('SHOP-101'); })()`);
-        const cardOf = `(() => { const box = document.querySelector('#studio .t-chat[data-key="SHOP-101"]'); const card = box.querySelector('.t-card[data-card]'); return JSON.stringify({ rows: card ? [...card.querySelectorAll('.t-card-row')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()) : null, buttons: card ? [...card.querySelectorAll('button')].map((x) => x.textContent.trim() + (x.disabled ? ' (disabled)' : '')) : [], reply: /Proposed it/.test(box.querySelector('.msg.bot:last-of-type .md')?.textContent ?? ''), fakeControls: box.querySelectorAll('.md [data-tc], .md button, .md [class], .md [id], .md [style]').length, cards: box.querySelectorAll('.t-card').length, otherApprove: [...box.querySelectorAll('button')].filter((x) => /approve/.test(x.textContent) && !x.closest('.t-card[data-card]')).length, links: card ? [...card.querySelectorAll('a')].map((x) => x.textContent) : [] }); })()`;
+        const cardOf = `(() => { const box = document.querySelector('#studio .t-chat[data-key="SHOP-101"]'); const card = box.querySelector('.t-card[data-card]'); return JSON.stringify({ rows: card ? [...card.querySelectorAll('.t-card-row')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()) : null, buttons: card ? [...card.querySelectorAll('button')].map((x) => x.textContent.trim() + (x.disabled ? ' (disabled)' : '')) : [], summary: card?.querySelector('.t-card-sum')?.innerText.replace(/\\s+/g, ' ').trim() ?? null, reply: /Proposed it/.test(box.querySelector('.msg.bot:last-of-type .md')?.textContent ?? ''), fakeControls: box.querySelectorAll('.md [data-tc], .md button, .md [class], .md [id], .md [style]').length, cards: box.querySelectorAll('.t-card').length, otherApprove: [...box.querySelectorAll('button')].filter((x) => /approve/.test(x.textContent) && !x.closest('.t-card[data-card]')).length, links: card ? [...card.querySelectorAll('a')].map((x) => x.textContent) : [] }); })()`;
         const first = JSON.parse(await until(`(() => { const v = ${cardOf}; return /Card bug/.test(v) ? v : null; })()`));
         log('8u card after propose_bug:', JSON.stringify(first));
-        if (!first.rows?.some((x) => /Card bug: coupon drops the fee/.test(x) && /high/.test(x) && /pre-existing/.test(x) && /1 evidence file/.test(x)) || first.buttons.join('|') !== 'file this bug|approve and send to SHOP-101|don\'t post|review / edit →' || !first.reply || first.fakeControls !== 0 || first.cards !== 1 || first.otherApprove !== 0) throw new Error(`the chat card is not Test Lab's own: ${JSON.stringify(first)}`);
+        if (!first.rows?.some((x) => /Card bug: coupon drops the fee/.test(x) && /high/.test(x) && /pre-existing/.test(x) && /1 evidence file/.test(x)) || first.buttons.join('|') !== 'review / edit →' || !/^Proposed 1 bug · 1 high/.test(first.summary ?? '') || !first.reply || first.fakeControls !== 0 || first.cards !== 1 || first.otherApprove !== 0) throw new Error(`the chat card is not Test Lab's own summary with review / edit only: ${JSON.stringify(first)}`);
         // an edit in Projects shows in the card
         const t1 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101'); const i = t1.draft.defects.findIndex((x) => /Card bug/.test(x.summary));
         if (!product.pipeline.editDefect(pidW, 'SHOP-101', i, { summary: 'Card bug, edited in Projects', body: t1.draft.defects[i].body }).ok) throw new Error('edit refused');
@@ -471,72 +477,87 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#studio .t-card[data-card] [data-do=review]'); await wait(500);
         const inView = await js(`(() => { const d = document.querySelector('#studio .s-draft'); const p = document.querySelector('#studio .s-pane'); if (!d || !p) return false; const a = d.getBoundingClientRect(), b = p.getBoundingClientRect(); return a.top < b.bottom && a.bottom > b.top && studio.sel === 'SHOP-101'; })()`);
         if (!inView) throw new Error('review / edit does not bring the draft into view');
-        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`); await until(`!!document.querySelector('#studio .t-card[data-card] [data-do=approve]')`);
+        // the post goes from the draft: the counted button, a confirm that lists the writes; pressed twice, it posts once
         const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
-        await js(`(() => { const b = document.querySelector('#studio .t-card[data-card] [data-do=approve]'); b.click(); b.click(); })()`);
+        await js(`(() => { const b = document.querySelector('#studio [data-s=approve]'); b.click(); b.click(); })()`); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
+        await js(`(() => { const b = document.querySelector('#overlay [data-dlg=post]'); b.click(); b.click(); })()`);
         await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
+        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`);
         const after = JSON.parse(await until(`(() => { const v = ${cardOf}; return /SHOP-5\\d\\d/.test(v) ? v : null; })()`));
         const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
-        log('8u approved from the card; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.parent ? ` under ${w.parent}` : ''}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card now:', JSON.stringify(after));
+        log('8u posted from the draft after review / edit; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.parent ? ` under ${w.parent}` : ''}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card now:', JSON.stringify(after));
         if (ws.filter((w) => w.kind === 'issue').length !== 1 || ws[0].summary !== 'Card bug, edited in Projects' || ws[0].parent !== 'SHOP-101' || ws.some((w) => w.kind === 'comment' || w.kind === 'move')) throw new Error(`the card did not post exactly the reviewed bug once: ${JSON.stringify(ws)}`);
         if (after.buttons.length !== 0 || !after.links.some((x) => /SHOP-5\d\d/.test(x))) throw new Error(`a handled card still offers buttons or lacks the filed issue: ${JSON.stringify(after)}`);
         await shot('8u-chat-card');
         await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`);
       }
-      // 8v one bug at a time in Projects: each proposed bug has "file this bug" (and no tick boxes: one button per bug);
-      // filing one sends only it and its row then reads "filed · <key> open in Jira"; "don't file" says it can be
-      // restored and restore brings it back; "approve and send" then files the rest once. The note on evidence left
-      // off shows project paths or names with a reason, never the home folder.
+      // 8v everything is filed together, with the post: no bug can be filed on its own; "don't file" ↔ "restore" send
+      // nothing and recount the button; the confirm lists every write; the post files the bugs left, each once, under
+      // the ticket, and never the dropped one. The note on evidence left off shows project paths or names with a reason.
       {
         const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const evd = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence'); fs.writeFileSync(path.join(evd, 'trace.xml'), '<x/>');
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
-        for (const n of ['P1 alone', 'P2 second', 'P3 rest', 'P4 rest']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: n === 'P1 alone' ? [path.join(evd, 'checkout.webm'), path.join(evd, 'trace.xml'), '/etc/hosts'] : [] }); if (r.isError) throw new Error(r.text); }
+        for (const n of ['P1 first', 'P2 second', 'P3 dropped', 'P4 fourth']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: n === 'P1 first' ? [path.join(evd, 'checkout.webm'), path.join(evd, 'trace.xml'), '/etc/hosts'] : [] }); if (r.isError) throw new Error(r.text); }
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
         await until(`document.querySelectorAll('#studio .s-defect').length === 4`);
-        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { file: d.querySelectorAll('.s-defect [data-s=file-defect]').length, ticks: d.querySelectorAll('input[type=checkbox]').length, picked: d.querySelectorAll('[data-s=file-picked]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | ') }; })())`));
-        log('8v the draft offers:', JSON.stringify(view));
-        if (view.file !== 4 || view.ticks !== 0 || view.picked !== 0 || !/restore/i.test(view.dropTip) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`the draft does not offer one bug at a time, or the note shows full paths: ${JSON.stringify(view)}`);
+        const label = () => js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
+        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { rowButtons: [...d.querySelectorAll('.s-defect .s-dacts button')].map((b) => b.textContent.trim()).filter((x, i, a) => a.indexOf(x) === i), ticks: d.querySelectorAll('input[type=checkbox]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | '), fp: document.querySelector('#studio #pin .fp')?.textContent ?? '' }; })())`));
+        log('8v the draft offers:', JSON.stringify(view), '| button:', await label());
+        if (view.rowButtons.join() !== "don't file" || view.ticks !== 0 || !/restore/i.test(view.dropTip) || !/^draft [0-9a-f]{4}·[0-9a-f]{4}$/.test(view.fp) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`a bug row offers more than "don't file", or the draft lacks its fingerprint, or the note shows full paths: ${JSON.stringify(view)}`);
+        if (await label() !== 'File 4 bugs') throw new Error(`the button does not count the bugs: ${await label()}`);
         const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json());
-        const w0 = (await jw()).length;
-        await click('#studio .s-defect[data-defect="0"] [data-s=file-defect]');
-        await until(`!!document.querySelector('#studio .s-filed') && document.querySelectorAll('#studio .s-defect').length === 3`);
-        const w1 = (await jw()).slice(w0); const filedRow = await js(`document.querySelector('#studio .s-filed').innerText.replace(/\\s+/g, ' ')`);
-        log('8v filed one alone; Jira got:', w1.map((w) => `${w.kind} ${w.key}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| row:', filedRow);
-        if (w1.filter((w) => w.kind === 'issue').map((w) => w.summary).join() !== 'P1 alone' || !new RegExp(`filed · ${w1[0].key} open in Jira`).test(filedRow)) throw new Error(`"file this bug" did not file only that bug, or its row does not say so: ${filedRow} ${JSON.stringify(w1)}`);
-        // don't file, then restore
-        await click('#studio .s-defect[data-defect="2"] [data-s=drop-defect]'); await until(`!!document.querySelector('#studio [data-s=restore-defect]')`);
-        await click('#studio [data-s=restore-defect]'); await until(`document.querySelectorAll('#studio .s-defect').length === 3 && !document.querySelector('#studio [data-s=restore-defect]')`);
-        // a second one alone
-        const w2a = (await jw()).length; await click('#studio .s-defect[data-defect="0"] [data-s=file-defect]');
-        await until(`document.querySelectorAll('#studio .s-defect').length === 2 && document.querySelectorAll('#studio .s-filed').length === 2`);
-        const w2 = (await jw()).slice(w2a).filter((w) => w.kind === 'issue').map((w) => w.summary).join();
-        const w3a = (await jw()).length; await click('#studio [data-s=approve]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(200);
-        const w3 = (await jw()).slice(w3a).filter((w) => w.kind === 'issue').map((w) => w.summary).join();
-        const issues = (await jw()).slice(w0).filter((w) => w.kind === 'issue').map((w) => w.summary);
-        log('8v file this bug ->', w2, '| approve and send ->', w3, '| issues in all:', issues.join(', '));
-        await shot('8v-one-at-a-time');
-        if (w2 !== 'P2 second' || w3 !== 'P3 rest,P4 rest' || issues.length !== 4 || new Set(issues).size !== 4) throw new Error(`filing one at a time filed the wrong bugs or one twice: ${issues.join(', ')}`);
+        const w0 = (await jw()).length; const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
+        // don't file P2, restore it, don't file P3: the button recounts, the fingerprint changes, Jira hears nothing
+        const dropBy = (name) => js(`(() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('[data-defect-summary]').value === ${JSON.stringify(name)}); r.querySelector('[data-s=drop-defect]').click(); })()`);
+        await dropBy('P2 second'); await until(`document.querySelectorAll('#studio .s-defect').length === 3`); const l3 = await label();
+        const sha1 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
+        const notFiled = await js(`document.querySelector('#studio .s-dropped')?.innerText.replace(/\\s+/g, ' ').trim()`);
+        await click('#studio [data-s=restore-defect]'); await until(`document.querySelectorAll('#studio .s-defect').length === 4`); const l4 = await label();
+        await dropBy('P3 dropped'); await until(`document.querySelectorAll('#studio .s-defect').length === 3`);
+        const wMid = (await jw()).length;
+        log('8v drop P2:', l3, '|', notFiled, '| restore:', l4, '| fingerprint changed:', sha1 !== sha0, '| Jira writes meanwhile:', wMid - w0);
+        if (l3 !== 'File 3 bugs' || l4 !== 'File 4 bugs' || sha1 === sha0 || wMid !== w0 || !/^P2 second Not filed · restore$/.test(notFiled ?? '')) throw new Error(`don't file / restore do not recount, re-fingerprint and send nothing: ${l3} ${l4} ${notFiled} ${wMid - w0}`);
+        // the confirm lists every write; Back sends nothing
+        await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
+        const dlg = JSON.parse(await js(`JSON.stringify({ head: document.querySelector('#overlay h3').textContent, items: [...document.querySelectorAll('#overlay li')].map((x) => x.textContent), rest: document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#overlay button')].map((b) => b.textContent.trim()) })`));
+        log('8v confirm:', JSON.stringify(dlg)); await shot('8v-confirm');
+        if (dlg.head !== 'Post to SHOP-101?' || dlg.items.join(' | ') !== 'File bug: P1 first | File bug: P2 second | File bug: P4 fourth' || !/exactly as shown \(draft [0-9a-f]{4}·[0-9a-f]{4}\)/.test(dlg.rest) || !/Not filed: 1 bug/.test(dlg.rest) || dlg.buttons.join() !== 'Back,File 3 bugs') throw new Error(`the confirm does not list the writes: ${JSON.stringify(dlg)}`);
+        await click('#overlay [data-dlg=back]'); await wait(200);
+        if ((await jw()).length !== w0) throw new Error('Back sent something');
+        await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`); await click('#overlay [data-dlg=post]');
+        await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(200);
+        const ws = (await jw()).slice(w0); const issues = ws.filter((w) => w.kind === 'issue');
+        log('8v the post filed:', issues.map((w) => `${w.key} "${w.summary}" under ${w.parent}`).join(', '));
+        await shot('8v-one-post');
+        if (issues.map((w) => w.summary).sort().join() !== 'P1 first,P2 second,P4 fourth' || issues.some((w) => w.parent !== 'SHOP-101') || (await jw()).some((w) => w.summary === 'P3 dropped')) throw new Error(`the post did not file exactly the bugs left, once each: ${JSON.stringify(issues)}`);
       }
-      // 8w the chat card files one bug at a time too: its row then reads filed with the issue's link, the other keeps
-      // its button
+      // 8w the chat card has no filing of its own: one post files both of its bugs unless one is dropped; the dropped
+      // one reads "Not filed" in the card and "Not filed · restore" in the draft, and never reaches Jira
       {
         const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 300)); const c = chatOf('SHOP-101'); c.msgs = [{ role: 'user', text: 'open the bugs' }, { role: 'bot', key: 'SHOP-101', text: 'Proposed two.', proposes: true }]; paintAssistant('SHOP-101'); })()`);
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
-        for (const n of ['C1 from the card', 'C2 stays']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing' }); if (r.isError) throw new Error(r.text); }
-        await until(`document.querySelectorAll('#studio .t-card[data-card] [data-do=file]').length === 2`);
+        for (const n of ['C1 from the card', 'C2 dropped']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: n === 'C1 from the card' ? 'low' : 'high', origin: 'pre-existing' }); if (r.isError) throw new Error(r.text); }
+        await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return !!c && /C1 from the card/.test(c.innerText) && /C2 dropped/.test(c.innerText) && /Proposed 2 bugs/.test(c.innerText); })()`);
+        const card0 = await js(`document.querySelector('#studio .t-card[data-card]').innerText.replace(/\\s+/g, ' ')`);
+        const t2 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101');
+        if (!product.pipeline.dropDefect(pidW, 'SHOP-101', t2.draft.defects.findIndex((x) => x.summary === 'C2 dropped')).ok) throw new Error('drop refused');
+        const card1 = await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return c && /C2 dropped.*Not filed/.test(c.innerText.replace(/\\s+/g, ' ')) ? c.innerText.replace(/\\s+/g, ' ') : null; })()`);
+        await js(`(async () => { studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('#studio .s-dropped')`);
+        const draftRow = await js(`document.querySelector('#studio .s-dropped').innerText.replace(/\\s+/g, ' ').trim()`);
         const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
-        await js(`(() => { const b = document.querySelector('#studio .t-card[data-card] [data-do=file]'); b.click(); b.click(); })()`);
-        const card = JSON.parse(await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return c && /filed ·/.test(c.innerText) && c.querySelectorAll('[data-do=file]').length === 1 ? JSON.stringify({ text: c.innerText.replace(/\\s+/g, ' '), file: [...c.querySelectorAll('[data-do=file]')].map((b) => b.closest('.t-card-row').innerText.replace(/\\s+/g, ' ')) }) : null; })()`));
+        await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`); await click('#overlay [data-dlg=post]');
+        await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
         const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
-        log('8w filed one from the card; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card:', JSON.stringify(card));
-        await shot('8w-card-one-bug');
-        if (ws.filter((w) => w.kind === 'issue').map((w) => w.summary).join() !== 'C1 from the card' || !new RegExp(`filed · open ${ws[0].key} in Jira`).test(card.text) || !/C2 stays/.test(card.file.join())) throw new Error(`the card did not file just the one bug: ${JSON.stringify({ ws, card })}`);
+        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`);
+        const card2 = await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return c && /filed · open SHOP-5\\d\\d in Jira C1 from the card/.test(c.innerText.replace(/\\s+/g, ' ')) ? JSON.stringify({ text: c.innerText.replace(/\\s+/g, ' '), buttons: c.querySelectorAll('button').length }) : null; })()`);
+        log('8w card:', card0, '| after a drop:', card1, '| draft row:', draftRow, '| Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card after:', card2);
+        await shot('8w-card-after-post');
+        if (!/Proposed 2 bugs · 1 low · 1 high/.test(card0) || !/^C2 dropped Not filed · restore$/.test(draftRow) || ws.filter((w) => w.kind === 'issue').map((w) => w.summary).join() !== 'C1 from the card' || JSON.parse(card2).buttons !== 0) throw new Error(`the card's bugs did not go with the one post, or the dropped one was filed: ${JSON.stringify({ card0, card1, draftRow, ws, card2 })}`);
         await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`);
-        await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
       }
       // 8x the evidence viewer: a click on the empty dark space around the picture closes it, as esc does; a click on
       // the picture itself or on the toolbar does not

@@ -545,30 +545,49 @@ function defectHtml(t, x, i) {
   const e = studio.defectEdits[`${t.key}:${i}`];
   const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
-  const busy = studio.busy === 'approve';
   return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
-    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><button class="btn" data-s="file-defect" data-i="${i}" ${busy ? 'disabled' : ''} title="File only this bug in Jira now, as you see it; the rest keep waiting">file this bug</button><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed below with restore until the draft is sent or closed.">don't file</button></span></div>`;
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
+// The one button that posts says what it sends, counted from the draft the post gate checks.
+function postLabel(d) {
+  const n = d.defects?.length ?? 0; const files = d.attachments?.length ?? 0; const parts = [];
+  if (d.text != null) parts.push('post comment'); else if (files) parts.push(`attach ${files} file${files === 1 ? '' : 's'}`);
+  if (n) parts.push(`file ${n} bug${n === 1 ? '' : 's'}`);
+  if (d.move) parts.push(`move to ${d.move}`);
+  if (d.pr) parts.push('comment on the pull request');
+  const s = parts.join(', ') || 'mark done';
+  return s[0].toUpperCase() + s.slice(1);
+}
+const shortSha = (x) => `draft ${String(x ?? '').slice(0, 4)}·${String(x ?? '').slice(4, 8)}`;
+// What the confirm lists: every write of the post, in its order, with the fingerprint the post checks
+function confirmPostHtml(t, d) {
+  const files = d.attachments?.length ?? 0;
+  const items = [d.text != null ? `Comment on ${t.key}${files ? ` with ${files} file${files === 1 ? '' : 's'}` : ''}` : files ? `Attach ${files} file${files === 1 ? '' : 's'} to ${t.key}` : null,
+    ...(d.defects ?? []).map((x) => `File bug: ${x.summary}`), d.move ? `Move ${t.key} to ${d.move}` : null, d.pr ? `Comment on ${d.pr.url}` : null].filter(Boolean);
+  const dropped = d.dropped?.length ?? 0;
+  return `<h3>Post to ${esc(t.key)}?</h3><div class="dim">These go to Jira exactly as shown (${shortSha(d.sha)}):</div>
+    ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing is sent; ${esc(t.key)} is marked done.</div>`}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}`;
+}
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
   const head = d.by === 'assistant' ? '<b>Proposed by the ticket assistant.</b>' : `<b>${verdict}</b>`;
-  return `<div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
+  return `<div class="pin-h"><span class="what">Ready to post to ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     <div class="dim">${nothing ? 'This stage posts nothing; posting only marks it done.' : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>` : ''}
     ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
-    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><button class="btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs to file">restore</button></div>`).join('')}` : ''}
-    ${d.defects?.length ? `<div class="s-part">Bugs to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
+    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><span class="faint">Not filed</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
+    ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
-    <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : nothing ? 'mark done' : `approve and send to ${esc(t.key)}`}</button><button class="btn" data-s="reject">don't post</button></div></div>`;
+    <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : esc(postLabel(d))}</button><button class="btn" data-s="reject">Don't post</button></div></div>`;
 }
 // the search's words marked in a text
 function hl(text) {
@@ -806,40 +825,31 @@ document.addEventListener('click', async (e) => {
     return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
   }
   if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)));
+  // the one post: the owner's edits go in first (each re-fingerprints the draft), then a confirm lists every write
+  // of exactly that draft; only "post" there sends it
   if (a === 'approve') {
+    if (studio.busy === 'approve' || document.querySelector('#overlay .dialog')) return;
     const typed = $('#studio [data-draft]')?.value ?? t.draft.text;
-    return act('approve', async () => {
-      let fp = t.draft.sha;
-      if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; fp = r.sha; }
-      // the defects the owner edited go in with their words, each re-fingerprinting the draft
-      for (const [i, x] of (t.draft.defects ?? []).entries()) {
-        const e = studio.defectEdits[`${t.key}:${i}`];
-        if (!e || (e.summary.trim() === x.summary && e.body.trim() === x.body)) continue;
-        const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; fp = r.sha;
-      }
-      for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k];
-      return S().approve(pid, t.key, fp);
-    });
+    studio.busy = 'approve';
+    let fp = t.draft.sha; let bad = null;
+    if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) bad = r; else fp = r.sha; }
+    for (const [i, x] of (bad ? [] : (t.draft.defects ?? []).entries())) {
+      const e = studio.defectEdits[`${t.key}:${i}`];
+      if (!e || (e.summary.trim() === x.summary && e.body.trim() === x.body)) continue;
+      const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) { bad = r; break; } fp = r.sha;
+    }
+    if (!bad) for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k];
+    studio.busy = null;
+    await loadStatus(); const t2 = ticket(); renderStudio();
+    if (bad) { studio.note = bad.error ?? 'That did not work.'; return renderStudio(); }
+    if (!t2?.draft || t2.draft.sha !== fp) { studio.note = 'The draft changed. Read it again, then post.'; return renderStudio(); }
+    const yes = await confirmDialog(confirmPostHtml(t2, t2.draft), [['back', 'Back'], ['post', postLabel(t2.draft), 'primary']]);
+    if (yes !== 'post') return;
+    return act('approve', () => S().approve(pid, t.key, fp));
   }
   if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
   if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
-  // one bug: filed now with what the owner typed into it, by its own fingerprint
-  if (a === 'file-defect') {
-    const idx = [Number(btn.dataset.i)];
-    if (studio.busy === 'approve') return;
-    return act('approve', async () => {
-      const picks = [];
-      for (const i of idx) {
-        const x = t.draft.defects[i]; const e = studio.defectEdits[`${t.key}:${i}`]; let one = x.sha;
-        if (e && (e.summary.trim() !== x.summary || e.body.trim() !== x.body)) { const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; one = r.defectSha; }
-        picks.push({ i, sha: one });
-      }
-      const r = await S().fileDefects(pid, t.key, picks);
-      shiftEdits(t.key, (r?.filed ?? []).map((f) => f.i));
-      return r;
-    });
-  }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'open-evidence') { closeStudio(); if (typeof openTicket === 'function') openTicket(t.key); }

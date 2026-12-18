@@ -617,41 +617,42 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert.equal(long.length, 255); const rl = await tool.handler({ ...bug, summary: long, evidence: [] }); assert(!rl.isError, rl.text);
       const nW = jira.writes.length; assert((await pB.post(P, 'SHOP-104', t20().draft.sha)).ok);
       const sent = jira.writes.slice(nW).find((y) => y.kind === 'issue'); assert.equal(sent.summary, long.trim().replace(/\s+/g, ' '), 'not cut on the way to Jira'); assert(!sent.summary.endsWith('…')); }
-    // one bug at a time ("file this bug", or the ones ticked): only those are filed, each by its own fingerprint, the
-    // rest stay queued; "approve and send" then files the rest once (4 proposed, 4 filed, none twice). "don't file"
-    // sets a bug aside, restorable until the draft is closed. The note on evidence left off names project-relative
-    // paths or file names, with the reason per file, never the home folder.
+    // everything is filed together, with the post: there is no path that files one bug before it. "don't file" sets a
+    // bug aside and "restore" brings it back, each changing the fingerprint, so an approval of the old draft no longer
+    // fits; the post files every bug left, each once; a dropped bug never reaches Jira. The note on evidence left off
+    // names project-relative paths or file names, with the reason per file, never the home folder.
     { fs.writeFileSync(path.join(ev, 'notes.xml'), '<x/>');
-      for (const sm of ['D3 alone', 'D4 next', 'D6 later', 'D7 last']) { const rp = await tool.handler({ ...bug, summary: sm, evidence: sm === 'D3 alone' ? [path.join(ev, 'main-repro.png'), path.join(ev, 'notes.xml'), outside] : [] }); assert(!rp.isError, rp.text); if (sm === 'D3 alone') assert(/notes\.xml \(not evidence: \.xml\)/.test(rp.text) && !rp.text.includes(repo) && !rp.text.includes(os.tmpdir()), rp.text); }
+      for (const sm of ['D3 alone', 'D4 next', 'D6 later', 'D7 last']) { const rp = await tool.handler({ ...bug, summary: sm, evidence: sm === 'D3 alone' ? [path.join(ev, 'main-repro.png'), path.join(ev, 'notes.xml'), outside] : [] }); assert(!rp.isError, rp.text); if (sm === 'D3 alone') assert(/notes\.xml \(not evidence: \.xml\)/.test(rp.text), rp.text); }
       let d = t20().draft; assert.equal(d.defects.length, 4); const note = d.notes.join('\n');
       assert(/\.achilles\/runs\/qa-main1\/evidence\/notes\.xml \(not evidence: \.xml\)/.test(note) && /other\.png \(outside the project\)/.test(note), note);
       assert(!note.includes(os.homedir()) && !note.includes(repo) && !note.includes(os.tmpdir()) && !/\/Users\/|\/private\/|\/var\//.test(note), `no absolute path: ${note}`);
-      const [d3, d4] = d.defects; assert(d3.sha && d4.sha && d3.sha !== d4.sha, 'each bug has its own fingerprint');
-      const nF = jira.writes.length;
-      assert.equal((await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d4.sha }])).ok, false, 'another bug\'s fingerprint files nothing'); assert.equal(jira.writes.length, nF);
+      assert.equal(pB.fileDefects, undefined, 'no API files a single bug before the post');
+      const nF = jira.writes.length; const sha0 = d.sha;
+      // don't file, restore: each changes the fingerprint; nothing reaches Jira
+      assert(pB.dropDefect(P, 'SHOP-104', 1).ok); d = t20().draft; const sha1 = d.sha;
+      assert.deepEqual(d.dropped.map((y) => y.summary), ['D4 next']); assert.notEqual(sha1, sha0, 'dropping a bug changes the fingerprint');
+      assert(pB.restoreDefect(P, 'SHOP-104', 0).ok); d = t20().draft; const sha2 = d.sha;
+      assert.equal(d.dropped.length, 0); assert.deepEqual(d.defects.map((y) => y.summary), ['D3 alone', 'D4 next', 'D6 later', 'D7 last'], 'restored where it was');
+      assert(sha2 !== sha1, 'restoring a bug changes the fingerprint');
+      assert.equal(jira.writes.length, nF, 'marking and restoring send nothing');
+      for (const old of [sha0, sha1]) if (old !== sha2) { const r = await pB.post(P, 'SHOP-104', old); assert(!r.ok && /changed after you read it/.test(r.error), JSON.stringify(r)); }
+      assert.equal(jira.writes.length, nF, 'an approval of an earlier draft posts nothing');
+      // the never-touch rules hold at the post
       jira.issues['SHOP-104'].fields.status.name = 'Done';
-      const nt = await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }]); assert(!nt.ok && /never touches/.test(nt.error), JSON.stringify(nt)); assert.equal(jira.writes.length, nF); assert.equal(t20().state, 'awaiting-approval');
+      const nt = await pB.post(P, 'SHOP-104', sha2); assert(!nt.ok && /never touches/.test(nt.error), JSON.stringify(nt)); assert.equal(jira.writes.length, nF); assert.equal(t20().state, 'awaiting-approval');
       jira.issues['SHOP-104'].fields.status.name = 'Ready for QA';
-      const one = await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }]); assert(one.ok, JSON.stringify(one));
-      const wr = jira.writes.slice(nF); assert.deepEqual(wr.filter((y) => y.kind === 'issue').map((y) => y.summary), ['D3 alone']); assert(wr.some((y) => y.kind === 'attachment' && y.key === wr[0].key), 'with its evidence');
-      let tk2 = t20(); d = tk2.draft; assert.equal(tk2.state, 'awaiting-approval', 'the others still wait'); assert.deepEqual(d.defects.map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last']);
-      assert.deepEqual(d.filed.map((f) => [f.summary, f.key]), [['D3 alone', wr[0].key]], 'the filed one is listed with its issue');
-      assert.equal((await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }])).ok, false, 'filed once: its fingerprint no longer matches anything');
+      // drop one, post: the rest are filed together, each once, under the ticket; the dropped one never
+      d = t20().draft; assert(pB.dropDefect(P, 'SHOP-104', d.defects.findIndex((y) => y.summary === 'D6 later')).ok);
+      const posted = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(posted.ok, JSON.stringify(posted));
+      const issues = jira.writes.slice(nF).filter((y) => y.kind === 'issue').map((y) => y.summary);
+      assert.deepEqual([...issues].sort(), ['D3 alone', 'D4 next', 'D7 last'], `the bugs left, once each: ${issues}`);
+      assert(!jira.writes.some((y) => y.kind === 'issue' && y.summary === 'D6 later'), 'a dropped bug never reaches Jira');
+      const d3 = jira.writes.slice(nF).find((y) => y.kind === 'issue' && y.summary === 'D3 alone');
+      assert(jira.writes.slice(nF).some((y) => y.kind === 'attachment' && y.key === d3.key), 'with its evidence');
+      let tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.posted.writes.filter((y) => y.kind === 'defect' && /^D\d /.test(y.title)).length, 3);
+      const nA = jira.writes.length; assert.equal((await pB.post(P, 'SHOP-104', posted.sha ?? sha2)).ok, false, 'posted once'); assert.equal(jira.writes.length, nA);
       assert(/already filed/.test((await tool.handler({ ...bug, summary: 'D3 alone' })).text), 'the assistant is told it is filed');
-      // "don't file" sets it aside; restore brings it back
-      assert(pB.dropDefect(P, 'SHOP-104', 2).ok); d = t20().draft; assert.deepEqual(d.dropped.map((y) => y.summary), ['D7 last']); assert.equal(d.defects.length, 2);
-      assert(pB.restoreDefect(P, 'SHOP-104', 0).ok); d = t20().draft; assert.deepEqual(d.defects.map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last']); assert.equal(d.dropped.length, 0);
-      // the whole draft: the three left, once
-      const nA = jira.writes.length; assert((await pB.post(P, 'SHOP-104', t20().draft.sha)).ok);
-      assert.deepEqual(jira.writes.slice(nA).filter((y) => y.kind === 'issue').map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last'], 'the rest, not D3 again');
-      const all = jira.writes.slice(nF).filter((y) => y.kind === 'issue').map((y) => y.summary); assert.equal(all.length, 4); assert.equal(new Set(all).size, 4);
-      tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.posted.writes.filter((y) => y.kind === 'defect' && /^D\d /.test(y.title)).length, 4, 'the one filed alone stays in the record');
-      // ticking two and filing them: the draft has nothing left, so it closes as an approval would
-      for (const sm of ['E1 ticked', 'E2 ticked']) assert(!(await tool.handler({ ...bug, summary: sm, evidence: [] })).isError);
-      d = t20().draft; const nE = jira.writes.length;
-      const two = await pB.fileDefects(P, 'SHOP-104', d.defects.map((y, i) => ({ i, sha: y.sha }))); assert(two.ok, JSON.stringify(two));
-      assert.deepEqual(jira.writes.slice(nE).filter((y) => y.kind === 'issue').map((y) => y.summary), ['E1 ticked', 'E2 ticked']);
-      tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.draft.verdict, 'pass', 'the run\'s draft is back'); assert(tk2.posted.writes.some((y) => y.title === 'E2 ticked')); }
+      tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.draft.verdict, 'pass', 'the run\'s draft is back'); }
     const wN = jira.writes.length;
     // the team's rules: no issue type, or a stage that files no defects, refuse
     projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: '' } } });
