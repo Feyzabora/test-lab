@@ -183,6 +183,23 @@ function renderBoard() {
   return `<div class="board">${cols.join('')}</div>`;
 }
 
+// The Loop: read-only. Every lane with its hint and count, its tickets (keys open the ticket page) and one "this
+// week" line. j/k move between keys, Enter opens; the board and its list are gone (step 12).
+function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typeof studio !== 'undefined' ? studio.data?.projects ?? [] : []).find((p) => p.jira?.projectKey === k) ?? null; }
+function openLoopTicket(itemId) {
+  const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
+  const owner = loopOwner(it.ticket);
+  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openTicket(it.ticket, it.id);
+}
+function renderLanes() {
+  const items = visible({ ignoreLane: true });
+  const week = Date.now() - 7 * 864e5; const recent = (i) => !i.at || Date.parse(i.at) >= week;
+  const n = (st) => items.filter((i) => i.status === st && (st !== 'done' || recent(i))).length;
+  const lanes = state.model.lanes.filter((l) => l.id !== 'unrouted');
+  const row = (it) => `<div class="lane-t ${state.sel === it.id ? 'on' : ''}"><span class="g ${glyph(it).cls}">${glyph(it).ch}</span><button type="button" class="link-btn ${state.sel === it.id ? 'sel' : ''}" data-item="${esc(it.id)}" data-open-key="${esc(it.ticket)}">${esc(it.ticket)}</button> <span class="t">${esc(it.title ?? it.why ?? '')}</span> <span class="faint">${esc(it.status === 'active' ? 'in progress' : it.status === 'done' ? glyph(it).label : 'waiting')}</span></div>`;
+  return `<div class="lanes-v"><div class="week">This week: ${n('done')} done · ${n('active')} in progress · ${n('upcoming')} waiting</div>
+    ${lanes.map((l) => { const mine = items.filter((i) => i.lane === l.id); return `<section class="lane-v ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><div class="lane-h"><span class="chip lane" data-lane="${esc(l.id)}">${esc(laneTag(l.id))}</span><b class="lane-name">${esc(l.name)}</b><span class="lane-hint dim">${esc(l.hint ?? '')}</span><span class="grow"></span><span class="lane-n faint">${mine.length}</span></div>${mine.map(row).join('')}</section>`; }).join('')}</div>`;
+}
 function renderMain() {
   const main = $('#main');
   if (state.model.error) {
@@ -191,7 +208,8 @@ function renderMain() {
   }
   const top = main.scrollTop;
   const left = main.scrollLeft;
-  main.innerHTML = state.view === 'board' ? renderBoard() : renderList();
+  main.innerHTML = renderLanes();
+  if (state.lane) main.querySelector(`.lane-v[data-lane="${CSS.escape(state.lane)}"]`)?.scrollIntoView({ block: 'nearest' }); // the ticket's lane link lands here
   main.scrollTop = top; main.scrollLeft = left;
 }
 
@@ -849,7 +867,7 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-status]'))) { state.status = el.dataset.status; renderSide(); renderMain(); return; }
   if ((el = at('[data-lane].side-row'))) { state.lane = el.dataset.lane || null; renderSide(); renderMain(); return; }
   if ((el = at('[data-view]'))) { setView(el.dataset.view); return; }
-  if ((el = at('[data-item]'))) { const it = state.model.items.find((i) => i.id === el.dataset.item); if (it) { state.sel = it.id; openTicket(it.ticket, it.id); } }
+  if ((el = at('[data-item]'))) { const it = state.model.items.find((i) => i.id === el.dataset.item); if (it) { state.sel = it.id; openLoopTicket(it.id); } }
 });
 
 // <details> fill their body the first time they open, and remember being open across refreshes
@@ -867,7 +885,7 @@ document.addEventListener('toggle', (e) => {
 
 function setView(v) { state.view = v; for (const b of document.querySelectorAll('#view button')) b.classList.toggle('on', b.dataset.view === v); renderMain(); }
 function moveSel(n) {
-  const ids = [...document.querySelectorAll('#main [data-item]')].map((x) => x.dataset.item);
+  const ids = [...new Set([...document.querySelectorAll('#main [data-item]')].map((x) => x.dataset.item))];
   if (!ids.length) return;
   const i = ids.indexOf(state.sel);
   state.sel = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + n))];
@@ -890,8 +908,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
   else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
-  else if (e.key === 'Enter') { const it = state.model.items.find((i) => i.id === state.sel); if (it) openTicket(it.ticket, it.id); }
-  else if (e.key === 'b') setView(state.view === 'board' ? 'list' : 'board');
+  else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === 'r') window.lab.refresh();
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') openStudio();
