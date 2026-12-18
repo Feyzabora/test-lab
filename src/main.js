@@ -103,14 +103,17 @@ function openTrust(sender, { cols, rows }) {
   try { pty = loadPty().spawn(l.file, [...l.pre], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: folder, env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: null, trust: folder };
+  // the record already says trusted (Claude Code refused anyway): nothing to watch for; the owner closes it and tries again
+  const already = coord.trusted(claudeConfig(), folder);
   term = mine;
   pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); });
   pty.onExit(() => { clearInterval(watch); if (term === mine) { term = null; if (!sender.isDestroyed()) sender.send('console-exit'); } });
   const watch = setInterval(() => {
     if (term !== mine) { clearInterval(watch); return; }
-    if (!coord.trusted(claudeConfig(), folder)) return;
+    if (already || !coord.trusted(claudeConfig(), folder)) return;
     clearInterval(watch); closeConsole(); if (!sender.isDestroyed()) sender.send('console-exit');
-    startProblem = null; ensureNow();
+    // one start for one answer: only if the health check has not already acted on it
+    if (startProblem?.kind === 'trust' && !startProblem.refused) { startProblem = null; ensureNow(); }
   }, 600);
   return { ok: true, job: null, name: `Claude Code in ${folder}`, trust: folder };
 }
@@ -204,13 +207,14 @@ function writeHolds() {
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
-async function startCoordinator(c, request = null) {
+// check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
+async function startCoordinator(c, request = null, { check = true } = {}) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
   const plan = coordinatorPlan();
   const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
-  const doubt = need.find((f) => !coord.trusted(claudeConfig(), f));
+  const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   if (doubt) { startProblem = coord.explainStart({ folder: doubt, dataDir: path.dirname(heldFile) }); return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
@@ -220,32 +224,37 @@ async function startCoordinator(c, request = null) {
     if (r.ok) startProblem = null;
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? path.dirname(heldFile) : null;
-      startProblem = coord.explainStart({ folder: named, dataDir: path.dirname(heldFile), error: r.error });
-      return { ...r, error: `${startProblem.why} ${startProblem.next}` };
+      // refused by Claude Code itself: held until the owner presses try again, whatever the record says
+      startProblem = { ...coord.explainStart({ folder: named, dataDir: path.dirname(heldFile), error: r.error }), refused: true };
+      return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
     return r;
   } finally { ensuring = false; }
 }
-async function ensureCoordinator(list, force = false) {
+async function ensureCoordinator(list, force = false, check = true) {
   if (!AUTO_ALLOWED() || !prefs || ensuring) return;
-  // waiting for the owner to let Claude Code use a folder: no start is tried until it is trusted
-  if (startProblem?.kind === 'trust') { if (!coord.trusted(claudeConfig(), startProblem.folder)) { ensureWhy = 'waiting for you to let it use the folder'; return; } startProblem = null; force = true; }
+  // waiting for the owner to let Claude Code use a folder: no start is tried until Claude Code's record says it may.
+  // A refusal by Claude Code itself waits for "try again": no start on every check.
+  if (startProblem?.kind === 'trust' && !force) {
+    if (startProblem.refused) { ensureWhy = 'Claude Code refused the start; waiting for you to try again'; return; }
+    if (!coord.trusted(claudeConfig(), startProblem.folder)) { ensureWhy = 'waiting for you to let it use the folder'; return; }
+    startProblem = null; force = true;
+  }
   const c = coordination(model).coordinator;
   if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, noContinue: !!c && continueFailed === c.job }).key ?? null; }
   const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
   ensureWhy = d.why; ensureKey = d.key ?? null;
   if (d.action === 'none') return;
-  const r = await startCoordinator(d.action === 'continue' ? c : null);
+  const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });
   ensureKey = null;
   if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue' && !r.trust) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
   setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
 }
 // "try again", and the moment a folder is trusted: act now, not at the next check
-async function ensureNow() {
-  startProblem = startProblem?.kind === 'trust' ? startProblem : null;
+async function ensureNow({ check = true } = {}) {
   const list = await loop.listSessions(claudeBin());
   if (list) running = new Map(list.map((x) => [x.id, x]));
-  await ensureCoordinator(list, true);
+  await ensureCoordinator(list, true, check);
   setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300);
 }
 
@@ -634,7 +643,8 @@ app.whenReady().then(() => {
     return { workspace, mode, command: show(argsFor(null)), sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
   });
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
-  ipcMain.handle('coordinator-retry', async () => { if (startProblem?.kind !== 'trust') startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow(); return { ok: true }; });
+  // try again: one real start now; Claude Code decides, not Test Lab's reading of its record
+  ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
   ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
   ipcMain.handle('relay-cancel', (_e, id) => { const q = relays.get(String(id)); if (q?.state === 'pending') q.state = 'cancelled'; return q ? { ok: true, request: relayPublic(q) } : { ok: false }; });

@@ -74,6 +74,7 @@ function electronBin() {
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
     'coordinator-trust': coEnv('trust', { TEST_LAB_CLAUDE_CONFIG: trustFile('trust', [repo]), TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('trust'); fs.writeFileSync(path.join(h, 'fail-start'), 'Error: this Claude Code is too old for background sessions; run claude update'); return h; })(), TEST_LAB_USERDATA: coData('trust', {}) }),
+    'coordinator-refused': coEnv('refused', { TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('refused'); fs.writeFileSync(path.join(h, 'refuse-trust'), ''); return h; })(), TEST_LAB_USERDATA: coData('refused', {}) }),
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
@@ -81,7 +82,7 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if (only.includes('coordinator') && !only.includes('studio')) only.unshift('studio');
-  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust'];
+  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     const r = await new Promise((resolve) => {

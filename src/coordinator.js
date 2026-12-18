@@ -202,7 +202,12 @@ function listedHold(file, key, who = 'the QA coordinator') {
 function trusted(configFile, folder) {
   let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
   const projects = j?.projects ?? {};
-  for (let d = path.resolve(folder); ; d = path.dirname(d)) { if (projects[d]?.hasTrustDialogAccepted === true) return true; if (path.dirname(d) === d) return false; }
+  // Claude Code records the real path of the folder it ran in; the folder may be named through a link (/var, /tmp on macOS)
+  let real = null; try { real = fs.realpathSync(folder); } catch { /* not there yet */ }
+  for (const start of new Set([path.resolve(folder), real].filter(Boolean))) {
+    for (let d = start; ; d = path.dirname(d)) { if (projects[d]?.hasTrustDialogAccepted === true) return true; if (path.dirname(d) === d) break; }
+  }
+  return false;
 }
 // The folders a start needs trusted: the one it runs in and every --add-dir folder.
 function foldersOf(args, cwd) {
