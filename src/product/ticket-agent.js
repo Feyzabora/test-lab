@@ -74,6 +74,7 @@ function bugTool({ pipeline, pid, key }) {
     handler: async (args) => {
       const r = pipeline.propose(pid, key, args ?? {});
       if (!r.ok) return { isError: true, text: `Not proposed: ${r.error}` };
+      if (r.filed) return { text: `"${r.summary}" was already filed as ${r.filed}, after the owner's approval. Not proposed again.` };
       if (r.already) return { text: `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.` };
       const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
       return { text: `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. Nothing is posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready for approval; the ticket page's "review, edit and post →" opens it).${r.attached.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused.length ? ` Not attached (outside the project, too large or not evidence): ${r.refused.join(', ')}.` : ''}` };

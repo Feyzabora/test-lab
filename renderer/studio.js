@@ -473,7 +473,7 @@ function defectHtml(t, x, i) {
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
   return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
-    ${x.attachments?.length ? `<div class="faint">evidence on the new issue: ${x.attachments.map((a) => esc(a.name)).join(', ')}</div>` : ''}
+    ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><button class="btn" data-s="drop-defect" data-i="${i}">don't file</button></div>`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
@@ -653,6 +653,11 @@ document.addEventListener('click', async (e) => {
     const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
     return openViewer((t.draft?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.i));
   }
+  if (a === 'view-defect-attachment') {
+    const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
+    return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
+  }
+  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)));
   if (a === 'approve') {
     const typed = $('#studio [data-draft]')?.value ?? t.draft.text;
     return act('approve', async () => {
@@ -669,7 +674,13 @@ document.addEventListener('click', async (e) => {
     });
   }
   if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
-  if (a === 'drop-defect') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('drop', () => S().dropDefect(pid, t.key, Number(btn.dataset.i))); }
+  if (a === 'drop-defect') {
+    // the edits typed into the other defects stay with them: those after the dropped one move up a place
+    const gone = Number(btn.dataset.i); const kept = {};
+    for (const [k, v] of Object.entries(studio.defectEdits)) { const [key, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (key !== t.key) kept[k] = v; else if (i !== gone) kept[`${key}:${i > gone ? i - 1 : i}`] = v; }
+    studio.defectEdits = kept;
+    return act('drop', () => S().dropDefect(pid, t.key, gone));
+  }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'open-evidence') { closeStudio(); if (typeof openTicket === 'function') openTicket(t.key); }

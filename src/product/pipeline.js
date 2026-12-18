@@ -104,6 +104,7 @@ const outbound = (d) => JSON.stringify({ text: d.text ?? null, defects: (d.defec
 const draftSha = (d) => sha(outbound(d));
 
 // Where a ticket can be after its run is done with it: a bug the assistant proposes then opens a draft of its own.
+const BODY_MAX = 16000;
 const SETTLED = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped'];
 const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
 // Whether the bug came with the ticket's change: stated plainly, with the evidence for it when there is some.
@@ -159,7 +160,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if ((t.stage ?? 'main') !== stage.id) {
           // the ticket moved on to another stage: what the last stage found travels with it
           if (IN_HAND.includes(t.state)) continue;
-          if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.filter((w) => w.kind === 'defect')[k]?.key ?? null })), at: t.posted?.at ?? t.draft?.at ?? now() });
+          if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.filter((w) => w.kind === 'defect' && !w.by)[k]?.key ?? null })), at: t.posted?.at ?? t.draft?.at ?? now() });
           t.history = t.history.slice(-10);
           Object.assign(t, { stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), draft: null, error: null, away: false, posted: null });
           continue;
@@ -317,16 +318,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       try { const c = await jira.comment(key, d.text); url = c.url; writes.push({ kind: 'comment', ok: true, url: c.url }); }
       catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
     }
+    const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) {
+      const by = x.by ? { by: x.by } : {};
       try {
         const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
         if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
-        writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary });
+        writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
         // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
         for (const a of made.key ? x.attachments ?? [] : []) {
           try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, error: err.message }); }
         }
-      } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message }); }
+      } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); unfiled.push(x.summary); }
     }
     for (const a of d.attachments ?? []) {
       try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, error: err.message }); }
@@ -353,7 +356,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (x.draft?.by === 'assistant' && x.draft.prior) {
         // the assistant's bugs went out: the ticket goes back to where it was, its earlier post kept beside the new writes
         const was = x.posted; const prior = x.draft.prior;
-        x.state = prior.state; x.draft = prior.draft ?? null; x.error = note;
+        const left = (x.draft.defects ?? []).filter((y) => unfiled.includes(y.summary));
+        if (left.length) { x.draft.defects = left; x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not filed, still waiting: ${note}`; }
+        else { x.state = prior.state; x.draft = prior.draft ?? null; x.error = note; }
         x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approvedSha, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? now_.status ?? x.status, writes: [...(was?.writes ?? []), ...writes] };
         return;
       }
@@ -402,16 +407,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
+    const filedAs = (sm) => (t0.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && String(w.title ?? '').toLowerCase() === sm.toLowerCase());
     const s = (v, n) => clip(mask(typeof v === 'string' ? v.trim() : ''), n);
     const summary = s(input.summary, 200).replace(/\s+/g, ' ');
     if (!summary) return { ok: false, error: 'A bug needs a summary: one line a developer understands at a glance.' };
+    if (filedAs(summary)) return { ok: true, already: true, filed: filedAs(summary).key, key, project: project.name, summary, waiting: t0.state === 'awaiting-approval' ? t0.draft?.defects?.length ?? 0 : 0, attached: [], refused: [] };
     const steps = (Array.isArray(input.steps) ? input.steps : typeof input.steps === 'string' ? input.steps.split('\n') : []).map((x) => s(x, 600).replace(/^\s*(\d+[.)]|[-*])\s*/, '')).filter(Boolean).slice(0, 30);
     const description = s(input.description, 3000); const expected = s(input.expected, 1500); const actual = s(input.actual, 2000);
     if (!description && !steps.length && !actual) return { ok: false, error: 'A bug needs its steps, what actually happens, or a description, so a developer can reproduce it.' };
     const environment = s(input.environment, 600); const build = s(input.build, 600); const severity = s(input.severity, 120); const rootCause = s(input.rootCause, 3000);
     const origin = ORIGIN_LINE[input.origin] ? input.origin : 'unknown'; const originNote = s(input.originNote, 1500);
     const body = [description, steps.length ? `Steps to reproduce:\n${steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '', expected ? `Expected: ${expected}` : '', actual ? `Actual: ${actual}` : '',
-      [environment ? `Environment: ${environment}` : '', build ? `Build: ${build}` : ''].filter(Boolean).join('\n'), rootCause ? `Root cause: ${rootCause}` : '', ORIGIN_LINE[origin](key, originNote), severity ? `Severity: ${severity}` : '', `Found while testing ${key}.`].filter(Boolean).join('\n\n');
+      [environment ? `Environment: ${environment}` : '', build ? `Build: ${build}` : ''].filter(Boolean).join('\n'), rootCause ? `Root cause: ${rootCause}` : '', ORIGIN_LINE[origin](key, originNote), severity ? `Severity: ${severity}` : '', `Found while testing ${key}.`].filter(Boolean).join('\n\n').slice(0, BODY_MAX);
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
     const evidence = (Array.isArray(input.evidence) ? input.evidence : []).filter((x) => typeof x === 'string').slice(0, 10);
     const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => clip(x, 200)) };
@@ -462,11 +469,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
     dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; d.defects.splice(i, 1); return true; }); },
+    dropDefectAttachment(pid, key, i, j) { return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
     // the owner's own words for a defect before it is filed: its one-line summary and its body
     editDefect(pid, key, i, { summary, body } = {}) {
       const sm = String(summary ?? '').trim().replace(/\s+/g, ' '); const bd = String(body ?? '').trim();
       if (!sm || !bd) return { ok: false, error: 'A defect needs a summary and a body' };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = clip(sm, 200); x.body = clip(bd, 8000); x.edited = true; return true; });
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = clip(sm, 200); x.body = clip(bd, BODY_MAX); x.edited = true; return true; });
     },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
