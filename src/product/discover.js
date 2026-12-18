@@ -66,7 +66,7 @@ async function discoverJira(client, project) {
   let defects;
   if (bestSub && counts[bestSub] >= (bestStd ? counts[bestStd] : 0) && counts[bestSub] > 0) defects = { mode: 'subtask', issueType: bestSub, linkType, reason: `${many(counts[bestSub])} "${bestSub}" sub-task${counts[bestSub] === 1 ? ' was' : 's were'} created in the last 90 days${bestStd ? `, against ${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? '' : 's'}` : ''}, so defects look like they are filed as sub-tasks of the ticket.` };
   else if (bestStd && counts[bestStd] > 0) defects = { mode: 'issue', issueType: bestStd, linkType, reason: `${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? ' was' : 's were'} created in the last 90 days${bestSub ? ` and ${many(counts[bestSub])} "${bestSub}" sub-tasks` : ''}, so defects look like their own issues, linked to the ticket.` };
-  else defects = { mode: 'comment', issueType: bestSub ?? bestStd ?? '', linkType, reason: 'No defect type was used lately, so defects are proposed to go in the comment. Choose how your team reports them.' };
+  else defects = { mode: 'comment', issueType: bestSub ?? bestStd ?? '', linkType, reason: 'No bug type was used lately, so bugs are proposed to go in the comment. Choose how your team reports them.' };
   // statuses a ticket has left the team's hands in: never picked up, commented on or moved, except where a pass goes
   const never = done.filter((x) => x !== pass);
   // other stages the status names suggest, offered as templates the person can add

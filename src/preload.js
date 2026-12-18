@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('lab', {
   openPath: (path) => ipcRenderer.invoke('open-path', path),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   settings: (target) => ipcRenderer.invoke('settings-get', target),
+  appInfo: () => ipcRenderer.invoke('app-info'),
   saveSettings: (payload) => ipcRenderer.invoke('settings-save', payload),
   testJira: (creds) => ipcRenderer.invoke('jira-test', creds),
   refreshJira: () => ipcRenderer.invoke('jira-refresh'),

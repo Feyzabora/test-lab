@@ -5,9 +5,18 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null }); sheet.projects = (await window.lab.studio.state()).projects ?? []; await reloadSheet(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null }); await loadAppInfo(); await reloadSheet(); }
+async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
 async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
 function closeSheet() { sheet.mode = null; renderSheet(); }
+// Settings → App: the version, what runs use, and Achilles with its auto-update switch
+function appHtml() {
+  const a = sheet.studio?.achilles; const e = sheet.studio?.engine; const v = sheet.app?.version ?? '?';
+  return `<section class="sgroup" data-group="app"><h3>App</h3>
+    <div class="kvrow"><span class="dim">Version</span><span>Test Lab ${esc(v)}</span></div>
+    <div class="kvrow"><span class="dim">Runs use</span><span>${sheet.studio?.demo ? 'the demo engine' : e?.mode === 'api-key' ? 'an API key' : `Claude Code${e?.claude?.plan ? ` · ${esc(e.claude.plan)} plan` : ''}`}${sheet.studio?.canRun === false ? ' <span class="g warn">not ready</span>' : ''}</span></div>
+    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>` : ''}</section>`;
+}
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
 
 function fieldHtml(f) {
@@ -16,7 +25,7 @@ function fieldHtml(f) {
   let input;
   if (f.options) {
     const cur = typed ?? f.value;
-    input = `<select data-field="${esc(f.id)}"><option value="">choose…</option>${f.options.map((o) => `<option ${cur === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    input = `<span class="sel"><select data-field="${esc(f.id)}"><option value="">choose…</option>${f.options.map((o) => `<option ${cur === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>${icon('chevron')}</span>`;
   } else if (f.secret) {
     input = `<input type="password" data-field="${esc(f.id)}" value="${esc(typed ?? '')}" placeholder="${f.set ? 'saved · leave empty to keep it' : 'not set'}" autocomplete="off" spellcheck="false">`;
   } else {
@@ -111,15 +120,16 @@ function onboardingBody() {
 
 function renderSheet() {
   const el = $('#sheet');
+  $('#gear')?.setAttribute('aria-expanded', String(!!sheet.mode && sheet.mode === 'settings'));
   if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
   const keep = $('.s-body', el)?.scrollTop ?? 0;
   const targetPick = sheet.data.targets.length > 1
-    ? `<label class="dim">test accounts and tokens go into <select data-sheet-target>${sheet.data.targets.map((t) => `<option value="${esc(t)}" ${t === sheet.target ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>` : '';
+    ? `<label class="dim">test accounts and tokens go into <span class="sel"><select data-sheet-target>${sheet.data.targets.map((t) => `<option value="${esc(t)}" ${t === sheet.target ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>${icon('chevron')}</span></label>` : '';
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<b>SETTINGS</b>';
-    body = queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
+    body = appHtml() + queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
     foot = !sheet.data.legacy ? '<span class="grow"></span><span class="dim">Everything else is set up per project under ◆ projects.</span>' : `${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn" data-sheet="onboarding">run onboarding</button><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button>`;
   } else {
     const last = sheet.step === ONBOARD_STEPS.length - 1;
@@ -162,6 +172,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   const act = b.dataset.sheet;
   if (act === 'close') closeSheet();
+  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
   else if (act === 'save') { await saveSheet(); renderSheet(); }
   else if (act === 'back') { sheet.step -= 1; sheet.note = null; renderSheet(); }

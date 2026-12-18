@@ -12,7 +12,7 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500); await js(`openStudio()`); await until(`!!studio.status`);
-      await click('[data-s=edit]'); await until(`!!studio.builder?.disc`);
+      await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__edit'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.disc`);
       log('1 built query:', await js(`document.querySelector('pre.s-jql').textContent`));
       await click('[data-s=jql-test][data-which=pickup]'); await until(`studio.builder.tests.pickup && !studio.builder.tests.pickup.busy`);
       log('  test:', await js(`JSON.stringify(studio.builder.tests.pickup).slice(0, 200)`));

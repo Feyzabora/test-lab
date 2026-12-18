@@ -1,0 +1,57 @@
+/* The header: the wordmark, the project switcher, Projects / Loop, one status line for the whole window, the auto-run
+   switch (the only global switch), the coordinator pill, the shortcuts popover (?) and Settings (⚙, a toggle). */
+'use strict';
+
+document.getElementById('help').innerHTML = icon('help');
+document.getElementById('gear').innerHTML = icon('gear');
+
+const SHORTCUTS = [['/', 'find a ticket'], ['↑ ↓  j k', 'move in the list'], ['↵', 'open'], ['Esc', 'close or clear'], ['1–7', 'ticket tabs'], ['← →', 'next tab (in the tab row)'], ['p', 'Projects'], ['c', 'console'], [',', 'Settings'], ['r', 'refresh'], ['?', 'these shortcuts']];
+function toggleHelp(open = document.getElementById('help-pop').hidden) {
+  const pop = document.getElementById('help-pop');
+  if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
+  pop.hidden = !open;
+  document.getElementById('help').setAttribute('aria-expanded', String(open));
+}
+// first in line for the keyboard (registered before the views' own handlers): ? and Esc for the popover
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.closest?.('#chat-console');
+  if (e.key === '?' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(); return; }
+  if (e.key === 'Escape' && !document.getElementById('help-pop').hidden) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(false); }
+}, true);
+document.addEventListener('click', (e) => { const pop = document.getElementById('help-pop'); if (!pop.hidden && !e.target.closest?.('#help-pop, #help')) toggleHelp(false); });
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
+// there asks now). "needs you" leads to the first ticket that needs you.
+function renderStatus() {
+  const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
+  const st = studio.status; const p = typeof project === 'function' ? project() : null;
+  const sw = document.getElementById('autorun');
+  if (!p || !st) { el.innerHTML = studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''; el.dataset.html = ''; sw.hidden = true; renderSwitcher(); return; }
+  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
+  const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
+  const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
+  const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
+  if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
+  if (ready) parts.push(`<span>${ready} ready to post</span>`);
+  if (running) parts.push(`<span>${running} running</span>`);
+  if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
+  parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Click to check Jira now')}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira checked ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+  const html = parts.join('<span class="sep" aria-hidden="true"> · </span>');
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } // unchanged: keep the nodes (and focus)
+  renderSwitcher();
+}
+function renderSwitcher() {
+  const el = document.getElementById('switcher'); const d = studio.data;
+  for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', b.dataset.act === 'studio' ? studio.open : !studio.open);
+  if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; return; }
+  const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.jira.projectKey)} · ${esc(p.name)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+// "needs you" in the status line: the first ticket that needs you, on Projects
+async function openNeeds() {
+  const t = studio.status?.tickets.find((x) => x.state === 'needs-you'); if (!t) return;
+  if (!studio.open) await openStudio();
+  studio.sel = t.key; studio.eventsRun = undefined; await loadStatus(); renderStudio();
+}
+setInterval(() => { if (typeof studio !== 'undefined' && studio.status) renderStatus(); }, 30_000);
