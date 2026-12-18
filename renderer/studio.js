@@ -268,8 +268,8 @@ function coordAskHtml() {
   const pr = typeof coordProblem === 'function' ? coordProblem() : null;
   if (!pr || (studio.builder && BUILD_STEPS[studio.builder.step] === 'review' && pr.kind === 'trust')) return '';
   return pr.kind === 'trust'
-    ? `<div class="s-note need" id="coord-ask" role="status"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it use Test Lab's data folder, <code>${esc(pr.folder ?? '')}</code>, where the requests you send it and its status files are kept. ${esc(pr.next ?? '')}<span class="frow2"><button class="btn primary" data-chat="trust-setup">let it use the folder…</button><button class="btn" data-chat="retry">try again</button></span></div>`
-    : `<div class="s-note need" id="coord-ask" role="status"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">open the console</button></span></div>`;
+    ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it use Test Lab's data folder, <code>${esc(pr.folder ?? '')}</code>, where the requests you send it and its status files are kept. ${esc(pr.next ?? '')}<span class="frow2"><button class="btn primary" data-chat="trust">let it use the folder…</button><button class="btn" data-chat="retry">try again</button></span></div>`
+    : `<div class="s-note need coord-ask" id="coord-ask" role="status"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">open the console</button></span></div>`;
 }
 // health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
 function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && coordAskHtml() !== (studio.coordAsk ?? '')) renderStudio(); }

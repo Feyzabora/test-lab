@@ -25,7 +25,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // there asks now). "needs you" leads to the first ticket that needs you.
 // The coordinator's problem (Claude Code wants an OK for Test Lab's data folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
-function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.status === 'down' && h.problem && !h.product ? h.problem : null; }
+function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
 function coordStatusHtml() {
   const pr = coordProblem(); if (!pr) return '';
   return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;

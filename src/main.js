@@ -135,7 +135,9 @@ function loopStatus() {
   // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
   let p = null; try { p = productHealth(); } catch { /* the product is not set up yet */ }
   const pick = p && (p.status === 'needs-you' || h.status === 'down') ? p : h;
-  return { ...pick, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  // the coordinator's own problem (a folder to trust, a failed start) is kept whatever status is shown
+  const problem = h.status === 'down' && startProblem ? startProblem : null;
+  return { ...pick, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, dataDir: heldFile ? path.dirname(heldFile) : null, dataTrusted: heldFile ? coord.trusted(claudeConfig(), path.dirname(heldFile)) : false, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
