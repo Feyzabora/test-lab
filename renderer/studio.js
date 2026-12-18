@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {} };
+const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {}, defectEdits: {} };
 const S = () => window.lab.studio;
 const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
@@ -465,16 +465,28 @@ function ticketPane() {
     ${studio.pane === 'assistant' ? assistantHtml(t.key) : `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>
     ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`}`;
 }
+// One defect to file: its summary and body are the owner's to edit before approving; one the ticket assistant
+// proposed says so, with the evidence that goes on it.
+function defectHtml(t, x, i) {
+  const e = studio.defectEdits[`${t.key}:${i}`];
+  const where = `${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
+  const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
+  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
+    <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
+    ${x.attachments?.length ? `<div class="faint">evidence on the new issue: ${x.attachments.map((a) => esc(a.name)).join(', ')}</div>` : ''}
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><button class="btn" data-s="drop-defect" data-i="${i}">don't file</button></div>`;
+}
 // Everything one approval sends, laid out so the person sees each write before it happens.
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
-  return `<div class="s-draft"><b>${verdict}</b> ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
+  const head = d.by === 'assistant' ? '<b>Proposed by the ticket assistant.</b>' : `<b>${verdict}</b>`;
+  return `<div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     <div class="dim">${nothing ? 'This stage sends nothing; approving only marks it done.' : `On approval Test Lab sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>` : ''}
-    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => `<div class="s-item"><span><b>${esc(x.summary)}</b> <span class="faint">${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}</span><details><summary class="faint">body</summary><pre>${esc(x.body)}</pre></details></span><button class="btn" data-s="drop-defect" data-i="${i}">don't file</button></div>`).join('')}`
+    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length ? `<div class="dim">Defects found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
@@ -521,6 +533,7 @@ function renderStudio() {
   el.hidden = !studio.open;
   if (!studio.open) return;
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
+  const dEl = document.activeElement?.closest?.('#studio') && (document.activeElement.dataset.defectSummary != null ? `[data-defect-summary="${document.activeElement.dataset.defectSummary}"]` : document.activeElement.dataset.defectBody != null ? `[data-defect-body="${document.activeElement.dataset.defectBody}"]` : null); const dCaret = dEl ? caretOf(document.activeElement) : null;
   const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
@@ -536,11 +549,15 @@ function renderStudio() {
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
   if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
+  if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
 }
 
 /* ---------- events ---------- */
 document.addEventListener('input', (e) => {
   if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
+  // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
+  const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
+  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
   const path = e.target.dataset?.b;
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
 });
@@ -638,10 +655,21 @@ document.addEventListener('click', async (e) => {
   }
   if (a === 'approve') {
     const typed = $('#studio [data-draft]')?.value ?? t.draft.text;
-    return act('approve', async () => { let fp = t.draft.sha; if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; fp = r.sha; } return S().approve(pid, t.key, fp); });
+    return act('approve', async () => {
+      let fp = t.draft.sha;
+      if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; fp = r.sha; }
+      // the defects the owner edited go in with their words, each re-fingerprinting the draft
+      for (const [i, x] of (t.draft.defects ?? []).entries()) {
+        const e = studio.defectEdits[`${t.key}:${i}`];
+        if (!e || (e.summary.trim() === x.summary && e.body.trim() === x.body)) continue;
+        const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; fp = r.sha;
+      }
+      for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k];
+      return S().approve(pid, t.key, fp);
+    });
   }
-  if (a === 'reject') return act('reject', () => S().reject(pid, t.key));
-  if (a === 'drop-defect') return act('drop', () => S().dropDefect(pid, t.key, Number(btn.dataset.i)));
+  if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
+  if (a === 'drop-defect') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('drop', () => S().dropDefect(pid, t.key, Number(btn.dataset.i))); }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'open-evidence') { closeStudio(); if (typeof openTicket === 'function') openTicket(t.key); }

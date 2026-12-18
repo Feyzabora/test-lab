@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('lab', {
     events: (...a) => ipcRenderer.invoke('studio-events', ...a),
     draftEdit: (...a) => ipcRenderer.invoke('studio-draft-edit', ...a),
     dropDefect: (...a) => ipcRenderer.invoke('studio-draft-drop-defect', ...a),
+    editDefect: (...a) => ipcRenderer.invoke('studio-draft-edit-defect', ...a),
     dropAttachment: (...a) => ipcRenderer.invoke('studio-draft-drop-attachment', ...a),
     approve: (...a) => ipcRenderer.invoke('studio-approve', ...a),
     reject: (...a) => ipcRenderer.invoke('studio-reject', ...a),
