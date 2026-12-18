@@ -37,12 +37,12 @@ module.exports = (win, app, getProduct = () => null) => {
   };
   // 2 run controls: icons only, chosen by the ticket's state; each has its name as aria-label and tooltip, an svg and no
   // visible text, a hit target of at least 28px, and a visible focus ring when reached from the keyboard
-  const controls = async (want, where) => {
-    const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
+  const controls = async (want, where, at = '#studio [data-runrow] .runctl') => {
+    const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('${at} button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
     log(`2 run controls ${where}:`, c.map((x) => `${x.label} ${x.w}x${x.h}`).join(', '));
     if (c.map((x) => x.label).join() !== want.join() || c.some((x) => x.label !== x.title || x.text || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only and at least 28px: ${JSON.stringify(c)}`);
     if (c.length) {
-      const ring = await keyRing('#studio [data-runrow] .runctl button');
+      const ring = await keyRing(`${at} button`);
       if (!ring.focused || !ring.visible || !ring.ring) throw new Error(`no visible focus ring on the run controls ${where}: ${JSON.stringify(ring)}`);
     }
   };
@@ -361,7 +361,19 @@ module.exports = (win, app, getProduct = () => null) => {
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
         log('5 post button:', lbl, '| confirm lists:', items);
         if (lbl !== 'Post comment, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
-      await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`); await wait(300);
+      await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__fail?attach=1`); // Jira refuses the attachment once
+      await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
+      // 8 posted with a ✗: the record shows each write, and Retry posting sends only the refused one, once
+      {
+        const rec0 = await until(`(() => { const p = document.querySelector('#studio #pin'); return p && /✗/.test(p.innerText) && p.querySelector('[data-s=retry-post]') ? p.innerText.replace(/\\s+/g, ' ') : null; })()`);
+        const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
+        await js(`(() => { const b = document.querySelector('#studio [data-s=retry-post]'); b.click(); b.click(); })()`);
+        await until(`(() => { const p = document.querySelector('#studio #pin'); return p && !/✗/.test(p.innerText) && !p.querySelector('[data-s=retry-post]'); })()`);
+        const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
+        log('8 posted with a refused write:', rec0.slice(0, 140), '| Retry posting sent:', ws.map((w) => `${w.kind} ${w.name ?? ''}`).join(', '));
+        await shot('8-retry-posted');
+        if (!/Retry posting/.test(rec0) || ws.length !== 1 || ws[0].kind !== 'attachment') throw new Error(`Retry posting did not send exactly the refused write once: ${JSON.stringify({ rec0, ws })}`);
+      } await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('#studio #pin').innerText.replace(/\\n/g, ' ')`));
       { const pg = await page(); const fpWant = await js(`(() => { const x = studio.status.tickets.find((t) => t.key === 'SHOP-101').posted.sha; return 'draft ' + x.slice(0, 4) + '·' + x.slice(4, 8); })()`); const fpShown = await js(`document.querySelector('#studio #pin .fp')?.textContent ?? null`); log('4 posted card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60), '| fingerprint:', fpShown); if (fpShown !== fpWant || pg.pins !== 1 || pg.pinKind !== 'posted' || !/^Posted/.test(pg.pin) || pg.names.overview !== 'Overview') throw new Error(`a posted ticket's Overview does not show the posted record: ${JSON.stringify(pg)}`); }
@@ -678,6 +690,19 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`!!document.querySelector('#overlay [data-dlg=stop]')`); await click('#overlay [data-dlg=stop]');
         await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`); await wait(200);
         { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
+        // 8 the recovery card: ▶ Continue where it stopped (primary) and ↻ Start over, on the card only (the Will-test row
+        // has none); it names the step it reached; Start over asks first and "Keep it" starts nothing
+        {
+          await controls(['Continue where it stopped', 'Start over'], 'on the recovery card', '#studio #pin .runctl');
+          const rec = JSON.parse(await js(`JSON.stringify({ row: document.querySelectorAll('#studio [data-runrow] .runctl button').length, primary: document.querySelector('#studio #pin .runctl [aria-label="Continue where it stopped"]')?.classList.contains('primary'), step: document.querySelector('#studio #pin .laststep')?.innerText ?? null })`));
+          await click('#studio #pin [aria-label="Start over"]'); await until(`!!document.querySelector('#overlay [data-dlg]')`);
+          const dlg = await js(`JSON.stringify({ text: document.querySelector('#overlay .dialog h3')?.textContent, buttons: [...document.querySelectorAll('#overlay button')].map((x) => x.textContent.trim()) })`);
+          await click('#overlay [data-dlg=keep]'); await wait(300);
+          const still = await js(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped' && !studio.status.active`);
+          log('8 recovery card:', JSON.stringify(rec), '| Start over asks:', dlg, '| Keep it starts nothing:', still);
+          await shot('8-recovery-card');
+          if (rec.row !== 0 || !rec.primary || !/^Stopped at: /.test(rec.step ?? '') || !new RegExp(`"text":"Start ${a} over\\?"`).test(dlg) || !/"buttons":\["Keep it","Start over"\]/.test(dlg) || !still) throw new Error(`the recovery card is not as designed: ${JSON.stringify({ rec, dlg, still })}`);
+        }
         await js(`(async () => { for (const k of ${JSON.stringify([a, b])}) await window.lab.studio.requeue(studio.pid, k); await loadStatus(); renderStudio(); })()`);
         log('2 stopped the running one and the paused one; both queued again for the loop');
       }

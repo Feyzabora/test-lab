@@ -165,6 +165,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
+  ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
   const search = createSearch({ projects, pipeline, jiraFor });

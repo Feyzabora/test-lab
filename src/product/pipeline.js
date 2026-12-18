@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { tokenName, allStages, stageJql } = require('./projects');
+const { plainSteps } = require('../../renderer/activity.js');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 const now = () => new Date().toISOString();
@@ -351,6 +352,54 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (state === 'posted' || early.length) x.posted = { url, at: now(), sha: approved, movedTo: moved, auto, status: moved || status || x.status, writes: [...early, ...writes] };
   }
 
+  // A run that did not finish: can it be continued in its own session, and the last plain step it reached
+  const DIDNT_STATES = ['failed', 'interrupted', 'stopped'];
+  function recovery(pid, t) {
+    const last = t.runs?.at(-1);
+    if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
+    let lastStep = null;
+    try { const ev = fs.readFileSync(eventsFile(pid, last.id), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
+    // no events on disk (Test Lab closed before they were written): the run had at least started
+    if (!lastStep && last) lastStep = 'Started the run';
+    return { resumable: !!last?.sessionId, lastStep };
+  }
+
+  // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
+  // went through are never sent again. One retry at a time per ticket.
+  const retrying = new Set();
+  async function retryPost(pid, key) {
+    const project = projects.get(pid); const t = load(pid).tickets[key];
+    if (!project || !t?.posted || !t.draft) return { ok: false, error: 'Nothing was posted for this ticket' };
+    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok);
+    if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
+    const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
+    retrying.add(slot);
+    try {
+      const jira = jiraFor(project); const pr = project.practices; const d = t.draft; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+      let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
+      if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
+      const done = new Map();
+      for (const [w, i] of failed) {
+        const out = [];
+        if (w.kind === 'attachment') { const a = (d.attachments ?? []).find((x) => x.name === w.name) ?? (d.defects ?? []).flatMap((x) => x.attachments ?? []).find((x) => x.name === w.name); if (!a) continue; const on = w.key ?? key; try { await jira.attach(on, a.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
+        else if (w.kind === 'move') {
+          if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
+          try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
+        } else if (w.kind === 'pr-comment') {
+          const gh = githubFor(); if (!gh || !d.pr) continue;
+          try { const c = await gh.comment(d.pr.url, d.pr.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); }
+        } else if (w.kind === 'defect') {
+          const x = (d.defects ?? []).find((y) => y.summary === w.title); if (!x) continue;
+          const ws = []; await fileOne(jira, project, key, x, ws); out.push(...ws.map((y) => ({ ...y, retried: now() })));
+        }
+        if (out.length) done.set(i, out);
+      }
+      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; x.posted.writes = x.posted.writes.flatMap((w, i) => done.get(i) ?? [w]); if (done.size && x.posted.writes.some((w) => w.kind === 'move' && w.ok)) x.posted.movedTo = x.posted.writes.find((w) => w.kind === 'move' && w.ok).to; x.error = failNote(x.posted.writes); });
+      const left = load(pid).tickets[key].posted.writes.filter((w) => !w.ok).length;
+      return { ok: true, sent: [...done.values()].flat().filter((w) => w.ok).length, left };
+    } finally { retrying.delete(slot); }
+  }
+
   async function post(pid, key, approvedSha, { auto = false } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
@@ -517,7 +566,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
@@ -550,6 +599,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     },
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
+    retryPost,
     attachFile(pid, key, file) {
       const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
       const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));

@@ -252,6 +252,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     fs.writeFileSync(stateFile, JSON.stringify(fsState));
     const pB = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
     assert.equal(pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state, 'interrupted');
+    { const tI = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104'); assert.equal(tI.resumable, true, 'an interrupted run with a session can be continued'); assert(typeof tI.lastStep === 'string' && tI.lastStep && !/orchestrator|inspector/.test(tI.lastStep), `the last step is plain: ${tI.lastStep}`);
+      assert(pB.status(pid).tickets.filter((t) => !['failed', 'interrupted', 'stopped'].includes(t.state)).every((t) => t.resumable === false), 'only a run that did not finish can be continued'); }
     const r7 = await pB.resume(pid, 'SHOP-104'); assert(r7.ok, JSON.stringify(r7));
     assert.equal(resumed.resume, first.sessionId, 'resumed in the interrupted run\'s session'); assert(/do not start over/.test(resumed.prompt) && /delegate_qa/.test(resumed.prompt));
     const answer7 = () => { const a = pB.status(pid).active; for (const q of a?.requests ?? []) pB.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state === 'awaiting-approval'; };
@@ -260,6 +262,28 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(runs7.at(-1).resumedFrom, first.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
     console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
+  // 13h a write Jira refused is recorded per write; retry sends only the failed writes, once (no second comment or bug)
+  {
+    const pR = createPipeline({ dir: `${dir}/state13h`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pR.requeue(pid, 'SHOP-104'); await pR.poll(pid); assert((await pR.run(pid, 'SHOP-104')).ok);
+    const tR = () => pR.status(pid).tickets.find((x) => x.key === 'SHOP-104');
+    await until(() => { for (const q of pR.status(pid).active?.requests ?? []) pR.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tR().state === 'awaiting-approval'; }, 8000);
+    assert(tR().draft.attachments.length && tR().draft.move, 'the draft has an attachment and a move');
+    const w0 = jira.writes.length; jira.fails.attach = 1; jira.fails.transition = 1;
+    const r = await pR.post(pid, 'SHOP-104', tR().draft.sha); assert(r.ok, JSON.stringify(r));
+    const failed = tR().posted.writes.filter((w) => !w.ok).map((w) => w.kind).sort();
+    assert.deepEqual(failed, ['attachment', 'move', 'pr-comment'], JSON.stringify(tR().posted.writes)); assert.equal(tR().state, 'posted');
+    const sent1 = jira.writes.slice(w0).map((w) => w.kind); assert.deepEqual(sent1, ['comment'], sent1.join());
+    assert.equal(typeof pR.retryPost, 'function');
+    const [a1, a2] = await Promise.all([pR.retryPost(pid, 'SHOP-104'), pR.retryPost(pid, 'SHOP-104')]);
+    assert(a1.ok !== a2.ok, `two retries at once: one sends, the other is refused: ${JSON.stringify([a1, a2])}`);
+    const sent2 = jira.writes.slice(w0 + 1).map((w) => w.kind).sort(); assert.deepEqual(sent2, ['attachment', 'move'], `only the failed writes went again: ${sent2}`);
+    assert.equal(jira.issues['SHOP-104'].fields.status.name, 'Tested', 'the move went through on retry');
+    assert.deepEqual(tR().posted.writes.filter((w) => !w.ok).map((w) => w.kind), ['pr-comment'], 'what cannot go yet (no GitHub token) stays failed, with its reason'); assert.equal(jira.writes.filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length - jira.writes.slice(0, w0).filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length, 1, 'one comment');
+    const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert.equal(again.left, 1, JSON.stringify(again));
+    pR.close();
+    console.log('13h a refused attachment and move are recorded per write; retry sends only those, once; nothing left to retry after');
+  }
     pB.close();
   }
   // 13c pause keeps the run resumable (play continues its session); stop ends it for good (only a fresh replay)
