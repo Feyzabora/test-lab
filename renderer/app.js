@@ -547,6 +547,7 @@ function drawDetail() {
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title">${esc(d.summary ?? '')}</div>
       <div id="d-ask">${(state.askHtml = askHtml())}</div>
+      <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
       <div class="tabs">${only.map((t) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${TABS.indexOf(t) + 1}</span> ${t}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${state.tab === 'assistant' ? tabAssistant() : tabActivity()}</div>`;
@@ -589,6 +590,7 @@ function drawDetail() {
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title ${tk.titleFromRun ? 'dim' : ''}">${esc(tk.title ?? 'No title yet for this ticket')}</div>
       <div id="d-ask">${(state.askHtml = askHtml())}</div>
+      <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
       <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${content}</div>`;
@@ -614,6 +616,9 @@ async function refreshRunCtl(key = state.ticket) {
   }
   if (state.ticket !== key) return;
   state.runCtl = found;
+  const vh = verdictHtml(); const vEl = $('#d-verdict');
+  if (vEl && vh !== state.verdictHtml) vEl.innerHTML = vh;
+  state.verdictHtml = vh;
   const ask = askHtml(); const askEl = $('#d-ask');
   // never redraw under the person typing an answer
   if (askEl && ask !== state.askHtml && !document.activeElement?.matches?.('#d-ask .ask-text')) askEl.innerHTML = ask;
@@ -662,6 +667,23 @@ async function askAnswer(el) {
   state.askNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
   if (!state.askNote && state.askPicks) delete state.askPicks[id];
   await refreshRunCtl();
+}
+// The run's verdict on the ticket page: the draft waiting for approval (verdict, summary, what would be posted), or the
+// verdict that was posted. Approving and editing stay in the Projects view, one click away.
+function verdictHtml() {
+  const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
+  const t = c.t; const d = t?.draft;
+  const glyph = (v) => v === 'pass' ? '<span class="g pass">✓ Passed</span>' : v === 'fail' ? '<span class="g fail">✗ Failed</span>' : '<span class="g warn">⊘ Blocked</span>';
+  const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
+  if (d) {
+    const parts = [d.text != null ? 'a comment' : null, (() => { const n = (d.bugs?.length ? d.bugs : d.defects ?? []).length; return n ? `${n} bug ${n === 1 ? 'ticket' : 'tickets'}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
+    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] })}</div></details>` : '';
+    return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
+      <div class="dim" style="margin-top:6px">Waiting for your approval: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
+  }
+  const last = [...(t?.history ?? [])].reverse().find((h) => h.verdict);
+  if (t?.state === 'posted' && last) return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(last.verdict)} <span>${esc(last.summary ?? '')}</span> <span class="faint">· posted</span><div class="frow2">${open}</div></div>`;
+  return '';
 }
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
@@ -726,7 +748,13 @@ async function showViewer() {
     <div class="v-body" id="vbody"></div>`;
   const body = $('#vbody');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
-  else if (f.kind === 'video') body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay></video>`;
+  // a captioned recording carries its captions as a track the browser's player does not read from the mp4: load the
+  // .vtt sidecar Achilles writes beside it (name.captioned.mp4 -> name.vtt, or name.mp4 -> name.vtt) and show it
+  else if (f.kind === 'video') {
+    const vtt = f.path.replace(/(\.captioned)?\.(mp4|m4v|mov|webm)$/i, '.vtt');
+    const hasVtt = vtt !== f.path && await window.lab.exists?.(vtt);
+    body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay>${hasVtt ? `<track kind="captions" srclang="en" label="Captions" src="${esc(fileUrl(vtt))}" default>` : ''}</video>`;
+  }
   else if (f.kind === 'doc' || f.kind === 'text') {
     body.classList.add('text');
     body.innerHTML = '<span class="dim">reading…</span>';
@@ -782,6 +810,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'studio') openStudio();
     else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'health') openWaiting();
+    else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
     else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
