@@ -614,7 +614,8 @@ async function refreshRunCtl(key = state.ticket) {
   if (state.ticket !== key) return;
   state.runCtl = found;
   const ask = askHtml(); const askEl = $('#d-ask');
-  if (askEl && ask !== state.askHtml) askEl.innerHTML = ask;
+  // never redraw under the person typing an answer
+  if (askEl && ask !== state.askHtml && !document.activeElement?.matches?.('#d-ask .ask-text')) askEl.innerHTML = ask;
   state.askHtml = ask;
   // replace the buttons only when they change: a run sends many events, and swapping a button between mousedown and
   // mouseup swallows the click
@@ -632,13 +633,14 @@ function askHtml() {
     const a = (act, extra = '') => `data-act="${act}" data-pid="${esc(c.pid)}" data-id="${esc(r.id)}" ${extra}`;
     if (r.kind === 'permission') return `<div class="q"><b>May it do this?</b> <span class="faint">${esc(r.tool ?? '')}</span> ${esc(r.text ?? '')}</div>
       <div class="frow2"><button class="btn primary" ${a('ask-allow')}>allow</button><button class="btn" ${a('ask-deny')}>don't allow</button></div>`;
-    return (r.questions ?? []).map((x, qi) => `<div class="q">${esc(x.question)}</div><div class="frow2">${(x.options ?? []).map((o) => {
+    return (r.questions ?? []).map((x, qi) => `<div class="q">${pick[r.id]?.[x.question] != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${(x.options ?? []).map((o) => {
       const on = pick[r.id]?.[x.question] === o.label;
       return `<button class="btn ${on ? 'primary' : ''}" ${a('ask-choose', `data-q="${qi}" data-label="${esc(o.label)}"`)} title="${esc(o.description ?? '')}">${esc(o.label)}</button>`;
-    }).join('')}<input class="ask-text" data-ask-text="${esc(r.id)}:${qi}" placeholder="or type your answer"><button class="btn" ${a('ask-text', `data-q="${qi}"`)}>answer</button></div>`).join('');
+    }).join('')}<input class="ask-text" data-ask-text="${esc(r.id)}:${qi}" value="${esc(state.askDrafts?.[`${r.id}:${qi}`] ?? '')}" placeholder="or type your answer"><button class="btn" ${a('ask-text', `data-q="${qi}"`)}>answer</button></div>`).join('');
   };
   const many = reqs.reduce((n, r) => n + (r.kind === 'permission' ? 1 : (r.questions ?? []).length), 0);
-  return `<div class="s-req ask"><b>⚠ The run is waiting for you</b>${many > 1 ? ` <span class="faint">· ${many} questions; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
+  const got = reqs.reduce((n, r) => n + Object.keys(pick[r.id] ?? {}).length, 0);
+  return `<div class="s-req ask"><b>⚠ The run is waiting for you</b>${many > 1 ? ` <span class="faint">· ${got} of ${many} answered; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
 }
 async function askAnswer(el) {
   const c = state.runCtl; if (!c) return;
@@ -855,3 +857,5 @@ window.lab.onOpenSettings(() => openSettings());
 window.lab.onOpenOnboarding(() => openOnboarding());
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
 load();
+// a typed answer on the board's question panel is kept across redraws
+document.addEventListener('input', (e) => { const k = e.target?.dataset?.askText; if (k) state.askDrafts = { ...(state.askDrafts ?? {}), [k]: e.target.value }; });
