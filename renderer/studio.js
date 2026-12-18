@@ -283,22 +283,21 @@ function builderStep() {
     ${coordinatorSetup()}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
 }
-// The QA coordinator needs Claude Code to trust Test Lab's data folder (the requests you send it, the status it writes back).
-// Test Lab asks in its own dialog; on Allow it answers Claude Code's trust prompt for the owner, for that folder only.
+// The QA coordinator runs in the folder that holds the projects; Claude Code must trust it. Asked only when it does not.
 // On Projects (home), above everything: what the coordinator needs from the owner, with the button that does it
 function coordAskHtml() {
   const pr = typeof coordProblem === 'function' ? coordProblem() : null;
   if (!pr || (studio.builder && BUILD_STEPS[studio.builder.step] === 'review' && pr.kind === 'trust')) return '';
   return pr.kind === 'trust'
-    ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it use Test Lab's data folder, <code>${esc(pr.folder ?? '')}</code>, where the requests you send it and its status files are kept. ${esc(pr.next ?? '')}<span class="frow2">${typeof canAllow === 'function' && canAllow(chat.health) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></span></div>`
+    ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it work in <code>${esc(pr.folder ?? '')}</code>, the folder it runs in. ${esc(pr.next ?? '')}<span class="frow2">${typeof canAllow === 'function' && canAllow(chat.health) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></span></div>`
     : `<div class="s-note need coord-ask" id="coord-ask" role="status"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">open the console</button></span></div>`;
 }
 // health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
 function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && coordAskHtml() !== (studio.coordAsk ?? '')) renderStudio(); }
 function coordinatorSetup() {
   const h = typeof chat !== 'undefined' ? chat.health : null;
-  if (!h?.dataDir || h.dataTrusted || h.keepRunning === false) return '';
-  return `<div class="s-note" id="coord-setup"><b>The QA coordinator.</b> Test Lab keeps a Claude Code session you can work with in the console. Let it use Test Lab's data folder, <code>${esc(h.dataDir)}</code>, where the requests you send it and the status files it writes go. Claude Code needs to be told once that you trust that folder.<div class="frow2"><button class="btn" data-chat="allow-ask">let the coordinator use the folder…</button></div></div>`;
+  if (!h?.workspace || h.workspaceTrusted || h.keepRunning === false) return '';
+  return `<div class="s-note" id="coord-setup"><b>The QA coordinator.</b> Test Lab keeps a Claude Code session you can work with in the console. It works in <code>${esc(h.workspace)}</code>, which Claude Code has not been told you trust yet.<div class="frow2"><button class="btn" data-chat="allow-ask">let the coordinator use the folder…</button></div></div>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,

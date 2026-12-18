@@ -23,7 +23,7 @@ document.addEventListener('click', (e) => { const pop = document.getElementById(
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
 // there asks now). "needs you" leads to the first ticket that needs you.
-// The coordinator's problem (Claude Code wants an OK for Test Lab's data folder, or it could not start): never only
+// The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
 function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
 function coordStatusHtml() {

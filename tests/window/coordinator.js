@@ -45,8 +45,12 @@ module.exports = (win, app) => {
         check(a.includes('--name') && a[a.indexOf('--name') + 1] === 'QA Loop' && a[a.indexOf('--permission-mode') + 1] === 'auto' && !a.includes('--resume'), 'not a new QA Loop in auto mode');
         check(/mode: ready/.test(a.at(-1)) && /Do not start the ticket watcher/.test(a.at(-1)), 'the ready-mode prompt was not used');
         check(fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), `started in ${first.cwd}, not the checkout`);
-        const heldFile = path.join(data, 'coordination', 'held-by-projects.json');
-        check(a.at(-1).includes(heldFile) && fs.existsSync(heldFile), 'the coordinator is not pointed at the tickets the project runs hold');
+        // plan A: no --add-dir; the exchange files live in <workspace>/.testlab/coordination (the old data folder's moved in)
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cdir = path.join(ws, '.testlab', 'coordination');
+        const heldFile = path.join(cdir, 'held-by-projects.json');
+        log('c1b no --add-dir:', !a.includes('--add-dir'), '| exchange folder:', path.relative(ws, cdir), '| held file named:', a.at(-1).includes(heldFile), '| old folder moved:', fs.existsSync(path.join(data, 'coordination', 'MOVED.txt')), '| git exclude:', fs.existsSync(path.join(ws, '.git')) ? /\/\.testlab\//.test(fs.readFileSync(path.join(ws, '.git', 'info', 'exclude'), 'utf8')) : 'not a git checkout');
+        check(!a.includes('--add-dir') && a.at(-1).includes(heldFile) && fs.existsSync(heldFile) && !fs.existsSync(path.join(data, 'coordination', 'held-by-projects.json')), 'the coordinator is not pointed at the tickets the project runs hold, inside its own folder');
+        check(!fs.existsSync(path.join(ws, '.git')) || /\/\.testlab\//.test(fs.readFileSync(path.join(ws, '.git', 'info', 'exclude'), 'utf8')), 'the exchange folder is not excluded locally');
         // c2 the console and the status say ready, with no warning
         const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
         await js('typeof closeStudio === "function" && closeStudio()'); await js('openChat()'); await until(() => js('!!chat.co?.coordinator'), 8000, 'the console sees the coordinator');
@@ -125,7 +129,7 @@ module.exports = (win, app) => {
         await until(() => sent().length >= 1, 8000, 'the request sent');
         await wait(1500);
         const m = sent(); const body = m[0]?.argv.at(-1) ?? '';
-        const reqFile = path.join(data, 'coordination', 'requests', `${card[0].id}.json`);
+        const reqFile = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'requests', `${card[0].id}.json`);
         log('r3 clicked send → messages:', m.length, '| to:', m[0]?.argv[1], '| verbatim message:', body.includes(mine), '| ticket and request id:', body.includes('SHOP-101') && body.includes(card[0].id), '| request file:', fs.existsSync(reqFile));
         check(m.length === 1 && /^claude:\d+$/.test(m[0].argv[1]) && body.includes(mine) && /Re-run stage 7 of SHOP-101/.test(body) && body.includes(card[0].id) && fs.existsSync(reqFile), 'not exactly one message with the owner\'s words and the request');
         fs.writeFileSync(reqFile.replace(/\.json$/, '.status.json'), JSON.stringify({ status: 'done', summary: 'Re-ran stage 7, captions fixed' }));
@@ -185,8 +189,8 @@ module.exports = (win, app) => {
         check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
         check(h.status === 'down' && h.stoppedByUser && /is stopped/.test(await js("document.querySelector('#chat .c-start')?.innerText ?? ''")) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]')"), 'the console does not say it was stopped by you, with a way to continue it');
       } else if (which === 'trust') {
-        // Claude Code does not trust Test Lab's data folder yet: no doomed start, the plain reason and a way to say yes
-        const dataDir = path.join(data, 'coordination');
+        // plan B: Claude Code does not trust the coordinator's own folder: no doomed start, the plain reason and a way to say yes
+        const dataDir = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cfgBefore = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
         // t0 the owner is on Projects (home) and has never opened the console: the ask is still in sight, in the header's
         // status line and on the Projects screen, and either button opens Claude Code's own trust prompt
         {
@@ -223,24 +227,28 @@ module.exports = (win, app) => {
         await js('(() => { studio.builder ??= newBuilder(); studio.builder.step = BUILD_STEPS.indexOf("review"); renderStudio(); })()'); await wait(300);
         const setup = await js("document.querySelector('#studio #coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? document.querySelector('#coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"));
-        check(setup.includes(dataDir) && /requests you send it and the status files/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
+        check(setup.includes(dataDir) && /has not been told you trust/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
         // its button opens Test Lab's own question: the folder, what trusting means, Allow and Not now; no terminal
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
         const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('t2b the question:', dlg.slice(0, 260));
-        check(/Let the QA coordinator use Test Lab's data folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
+        check(/Let the QA coordinator work in this folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /for this folder only/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
         check(!(await js('con.attached')), 'a terminal was shown');
         await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(2500);
         const kept = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''"); // the redesign's one status line
         log('t2c Not now → nothing answered, starts:', bgs().length, '| the ask stays:', /needs your OK/.test(kept), '| recorded:', JSON.stringify(JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustNotNow ?? null).slice(0, 80));
         check(!(await js("!!document.querySelector('#coord-dialog')")) && /needs your OK/.test(kept) && bgs().length === 0 && !trusts(dataDir), 'Not now did more than wait');
-        check(fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').split('\n').filter((l) => l.includes('"argv":[]')).length === 0, 'Claude Code was run before Allow');
+        check(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfgBefore, 'Claude Code\'s settings changed before Allow');
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
-        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); // Test Lab answers Claude Code's prompt for the person
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); // Test Lab records the OK for that folder
         await until(() => bgs().length >= 1, 15000, 'a start after Allow');
         const decided = JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustAllowed;
-        log('t2d Allow → Claude Code recorded it:', trusts(dataDir), '| decision kept:', JSON.stringify(decided).slice(0, 120));
-        check(trusts(dataDir) && decided?.folder === dataDir && !Number.isNaN(Date.parse(decided.at)), 'the answer or the decision was not recorded');
+        const was = JSON.parse(cfgBefore); const now = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8'));
+        const backups = fs.readdirSync(path.join(data, 'claude-config-backups'));
+        log('t2d Allow → trusted:', trusts(dataDir), '| only that key:', JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [dataDir]: { hasTrustDialogAccepted: true } } }), '| backup:', backups.length, '| decision kept:', JSON.stringify(decided).slice(0, 140));
+        check(trusts(dataDir) && JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [dataDir]: { hasTrustDialogAccepted: true } } }), 'more than that folder\'s trust changed');
+        check(backups.length === 1 && fs.readFileSync(path.join(data, 'claude-config-backups', backups[0]), 'utf8') === cfgBefore, 'no backup of Claude Code\'s settings as they were');
+        check(decided?.folder === dataDir && !Number.isNaN(Date.parse(decided.at)), 'the decision was not recorded');
         await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
@@ -249,7 +257,7 @@ module.exports = (win, app) => {
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
         const t0 = Date.now(); await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
-        log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| args have the data folder:', bgs().at(-1).argv.includes(dataDir) || bgs().at(-1).argv.includes(fs.realpathSync(dataDir)));
+        log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| no --add-dir:', !bgs().at(-1).argv.includes('--add-dir'));
         check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
       } else if (which === 'refused') {
         // Claude Code's record says trusted, Claude Code refuses anyway: it decides. One attempt, then nothing until the
@@ -285,7 +293,7 @@ module.exports = (win, app) => {
       } else if (which === 'project') {
         // a project is configured and the coordinator cannot start yet: the ask is not hidden behind the project's own
         // status. It shows in the header line and on Projects without opening the console, and in the console banner
-        const dataDir = path.join(data, 'coordination');
+        const dataDir = fs.realpathSync(process.env.TEST_LAB_WORKSPACE);
         await wait(3500);
         const h = await health();
         const head = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // the redesigned header: the ask is in the one status line
@@ -326,28 +334,24 @@ module.exports = (win, app) => {
         await js(`(async () => { chat.health = window.__h; await refreshHealth(); })()`);
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
-        // Allow, but Claude Code shows something other than its trust prompt: Test Lab answers nothing and shows it;
-        // then Claude Code shows nothing: a time-out with the reason; then its prompt: answered, one start
-        const dataDir = path.join(data, 'coordination'); const home = process.env.TEST_LAB_SESSIONS_HOME;
+        // plan B when Claude Code's settings cannot be read safely: nothing is written, the reason shows with try again;
+        // once they are readable, Allow records the OK and the coordinator starts once
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cfg = process.env.TEST_LAB_CLAUDE_CONFIG;
         await until(async () => (await health()).problem?.kind === 'trust', 8000, 'the ask');
+        fs.writeFileSync(cfg, '{ "projects": { broken');
         await until(() => js("refreshHealth().then(() => !!document.querySelector('#coord-ask [data-chat=allow-ask]'))"), 8000, 'the ask in the header');
         await js("document.querySelector('#coord-ask [data-chat=allow-ask]').click()"); await wait(300);
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
-        try { await until(() => js("/did not answer/.test(document.querySelector('#coord-dialog')?.innerText ?? '')"), 15000, 'the unexpected screen shown'); } catch (e) { log('dialog now:', JSON.stringify(await js("document.querySelector('#coord-dialog')?.innerText ?? 'none'")), '| log:', JSON.stringify((() => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').slice(-300); } catch (e) { return String(e); } })())); throw e; }
-        const odd = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('a1 unexpected screen →', odd.slice(0, 220));
-        check(/Please sign in to continue/.test(odd) && /try again/i.test(odd) && !trusts(dataDir) && bgs().length === 0, 'an unexpected screen was answered or not shown');
-        fs.renameSync(path.join(home, 'trust-screen'), path.join(home, 'trust-hang'));
-        const t0 = Date.now(); await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
-        await until(() => js("/within/.test(document.querySelector('#coord-dialog')?.innerText ?? '')"), 15000, 'the time-out shown');
-        const late = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('a2 nothing shown → after', Date.now() - t0, 'ms:', late.slice(0, 160));
-        check(/did not show its trust prompt within/.test(late) && bgs().length === 0, 'no time-out with the reason');
-        fs.rmSync(path.join(home, 'trust-hang'));
+        await until(() => js("/not valid JSON/.test(document.querySelector('#coord-dialog')?.innerText ?? '')"), 8000, 'the reason shown');
+        const box = JSON.parse(await js("JSON.stringify((() => { const e = document.querySelector('#coord-dialog .cd-err'); const r = e.getBoundingClientRect(); return { text: e.innerText, w: r.width, lines: Math.round(r.height / parseFloat(getComputedStyle(e).lineHeight || '16')) }; })())"));
+        log('a1 unreadable settings →', box.text.slice(0, 160), '| width', Math.round(box.w), 'px, lines', box.lines, '| untouched:', fs.readFileSync(cfg, 'utf8') === '{ "projects": { broken', '| starts:', bgs().length);
+        check(fs.readFileSync(cfg, 'utf8') === '{ "projects": { broken' && bgs().length === 0 && /try again/i.test(box.text), 'unreadable settings were touched or the reason not shown');
+        check(box.w > 300 && box.lines <= 4, `the error text wraps one word per line (${Math.round(box.w)}px)`);
+        fs.writeFileSync(cfg, JSON.stringify({ projects: {} }));
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
-        log('a3 prompt shown → answered, trusted:', trusts(dataDir), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
-        check(trusts(dataDir) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+        log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
+        check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();
