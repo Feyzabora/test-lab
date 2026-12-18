@@ -114,6 +114,8 @@ function coordAskHtml(where) {
   const h = chat.health; const pb = h?.problem;
   if (!pb) return '';
   const title = pb.kind === 'trust' ? 'Coordinator needs your OK' : 'Coordinator could not start';
+  // the header line has room for the ask itself; the reason is its tooltip and is written out on Projects and the console
+  if (where === 'top') return `<div class="coord-ask top" title="${esc(`${pb.why} ${pb.next}`)}"><b class="warn">△<span class="wide"> ${title}</span></b>${canAllow(h) ? '<button class="btn primary" data-chat="allow-ask"><span class="wide">let it use the folder…</span><span class="narrow">coordinator: allow…</span></button>' : ''}<button class="btn" data-chat="retry">try again</button></div>`;
   return `<div class="coord-ask ${where}"><b class="warn">△ ${title}.</b> <span class="dim">${esc(pb.why)} ${esc(pb.next)}</span> ${canAllow(h) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></div>`;
 }
 // Allow is offered for Test Lab's data folder only, and only while Claude Code's record does not trust it yet
@@ -144,7 +146,8 @@ async function refreshHealth() {
   if (pill) {
     const h = chat.health;
     const cls = { working: 'ok', idle: 'ok', ready: 'ok', 'needs-you': 'need', down: 'down', stale: 'stale' }[h.status] ?? '';
-    pill.className = `pill ${cls}`; pill.hidden = false;
+    // the ask in the header says it once: the pill steps aside while it shows
+    pill.className = `pill ${cls}`; pill.hidden = !!h.problem && h.status !== 'needs-you';
     if (h.problem && h.status !== 'needs-you') pill.className = 'pill stale';
     pill.textContent = h.status === 'needs-you' ? '● waiting for you' : h.problem ? `△ coordinator ${h.coordinatorLabel ?? h.label}` : h.status === 'down' ? (h.stoppedByUser && !h.product ? '○ coordinator stopped' : h.starting ? '○ coordinator starting' : '○ loop not running') : h.status === 'stale' ? `△ ${h.label}` : h.status === 'ready' ? '● coordinator ready' : `● loop ${h.label}`;
     pill.title = h.reason ?? '';

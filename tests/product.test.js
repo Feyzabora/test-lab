@@ -743,6 +743,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       const drawn = c.readTrustScreen('\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust the files\x1b[22m in this folder?\r\n/x\r\n\x1b[36m❯\x1b[39m 1. Yes, proceed\r\n   2. No, exit');
       assert(drawn.prompt && drawn.yes, drawn.plain);
       assert(!c.readTrustScreen('Welcome to Claude Code\r\nPlease sign in to continue.').prompt);
+      // Claude Code 2.1 places words with absolute columns (ESC[nG), as on the owner's machine
+      const real = c.readTrustScreen('\x1b[38;2;215;119;87mDo\x1b[4Gyou\x1b[8Gtrust\x1b[14Gthe\x1b[18Gfiles\x1b[24Gin\x1b[27Gthis\x1b[32Gfolder?\r\r\n\x1b[3G\x1b[36m❯\x1b[39m\x1b[5G1.\x1b[8GYes,\x1b[13Gproceed');
+      assert(real.prompt && real.yes, real.plain);
       const noChosen = c.readTrustScreen('Do you trust the files in this folder?\r\n   1. Yes, proceed\r\n ❯ 2. No, exit'); assert(noChosen.prompt && !noChosen.yes, 'Yes is not the chosen answer'); }
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
     const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));

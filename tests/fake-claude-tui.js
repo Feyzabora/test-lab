@@ -71,8 +71,9 @@ if (cmd === undefined && config) {
   if (fs.existsSync(marker('trust-screen'))) process.stdout.write(`\x1b[2J\x1b[H${fs.readFileSync(marker('trust-screen'), 'utf8')}\r\n`);
   else if (!fs.existsSync(marker('trust-hang'))) {
     // drawn as Ink draws it: words placed with cursor moves, in two pieces
-    process.stdout.write(`\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust the files\x1b[22m`);
-    setTimeout(() => process.stdout.write(` in this folder?\r\n${process.cwd()}\r\n\r\n\x1b[36m❯\x1b[39m 1. Yes, proceed\r\n   2. No, exit\r\n`), 150);
+    // (relative moves, ESC[nC, and absolute columns, ESC[nG, as Claude Code 2.1 does)
+    process.stdout.write(`\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust\x1b[14Gthe\x1b[18Gfiles\x1b[22m`);
+    setTimeout(() => process.stdout.write(`\x1b[24Gin\x1b[27Gthis\x1b[32Gfolder?\r\r\n${process.cwd()}\r\r\n\r\r\n\x1b[3G\x1b[36m❯\x1b[39m\x1b[5G1.\x1b[8GYes,\x1b[13Gproceed\r\r\n\x1b[5G2.\x1b[8GNo,\x1b[12Gexit\r\r\n`), 150);
   }
   process.stdin.on('data', (d) => {
     const k = String(d);
