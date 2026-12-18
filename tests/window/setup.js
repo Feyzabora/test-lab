@@ -74,8 +74,15 @@ module.exports = (win, app) => {
       log('s6 Settings → Project Jira:', jr.slice(0, 120), '| wrong token:', bad.slice(0, 60), '| right token:', good);
       if (!/shop\.atlassian\.net/.test(jr) || !/qa@example\.test/.test(jr) || !bad || good !== 'Tess Tester') throw new Error(`Settings does not hold the Jira sign-in: ${JSON.stringify({ jr, bad, good })}`);
       await click('#sheet [data-sheet=run-setup]'); await until(`!sheet.mode && !!studio.builder`);
-      log('s7 run setup again opens the setup at:', await on());
-      if (!/Workflow|Pick/.test(await on())) throw new Error('run setup again does not open the setup');
+      const again = { names: await steps(), at: await on(), kept: await js(`JSON.stringify({ repo: studio.builder.repo, trigger: studio.builder.wf.trigger })`) };
+      log('s7 run setup again opens the 3-step setup:', JSON.stringify(again));
+      if (again.names !== 'Connect Jira | Pick status & project folder | Review' || !/Pick status/.test(again.at) || !/prod1\/repo/.test(again.kept) || !/Ready for QA/.test(again.kept)) throw new Error(`run setup again does not open the 3-step setup with the project's values: ${JSON.stringify(again)}`);
+      await until(`!!studio.builder.disc`); await wait(200);
+      const link = await js(`!!document.querySelector('#studio [data-s=open-queries]') && !document.querySelector('#studio textarea.s-jql')`);
+      log('s7b the setup points to Settings → Jira queries:', link); if (!link) throw new Error('the 3-step setup of an existing project does not point to Settings → Jira queries');
+      await click('[data-s=next]'); await until(`/Review/.test(document.querySelector('.s-steps .on')?.textContent ?? '')`); await click('[data-s=create]'); await until(`!studio.builder`);
+      const same = await js(`(() => { const p = studio.data.projects.find((x) => x.id === studio.pid); return JSON.stringify({ n: studio.data.projects.length, repo: p.repo, trigger: p.workflow.trigger }); })()`);
+      log('s7c saved again, still one project with its values:', same); if (!/"n":1/.test(same) || !/prod1\/repo/.test(same)) throw new Error(`saving the setup again changed the project: ${same}`);
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });
