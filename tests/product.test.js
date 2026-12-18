@@ -465,6 +465,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(d({ live: [{ id: 'bbbb2222', name: 'QA Loop', cwd: W }] }), 'none', 'a loop session already in the folder: no second one');
     assert.equal(d({ workspace: null }), 'none', 'no folder to start in');
     assert.equal(d({ cwd: '/work', live: [{ id: 'cccc3333', name: 'QA pipeline', cwd: '/work/other-repo' }] }), 'none', 'a loop session inside the folder it would run in: no second one');
+    assert.equal(d({ coordinator: stopped, noContinue: true }), 'start', 'a coordinator that could not be continued (its conversation gone) is replaced, not retried for ever');
+    {
+      // the remembered coordinator is the coordinator, even when another session in the folder owns a run in flight
+      const coordination = require(`${APP}/src/coordination.js`);
+      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, state: 'idle', ...o })); };
+      job('aaaa0001', { name: 'QA Loop', state: 'stopped' }); job('bbbb0002', { name: 'other work', fan: [{ label: `node ${require(`${APP}/src/legacy.js`).NAME}.mjs watch` }] });
+      const mf = path.join(JH, 'coordinator.json'); fs.writeFileSync(mf, JSON.stringify({ job: 'aaaa0001' }));
+      coordination.rememberIn(mf);
+      assert.equal(coordination.coordination({ workspace: WS, items: [], roots: [WS] }, { home: JH }).coordinator.job, 'aaaa0001', 'the remembered coordinator wins over another session in the folder');
+      assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).job, 'aaaa0001', 'and stays remembered');
+      coordination.rememberIn(null);
+    }
     console.log('20a coordinator: started when none, a stopped one continued, never when the person stopped it, the switch is off, or one exists');
     const held = '/data/coordination/held-by-projects.json';
     const args = coord.startArgs({ mode: 'ready', cwd: W, folders: ['/other/repo', W], heldFile: held });
@@ -520,6 +533,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), GH, 'the highest folder with the owner\'s Claude Code memory, so it applies');
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H, override: repoA }), repoA, 'a chosen folder that holds the projects wins');
     assert.equal(coord.chooseFolder({ workspace: repoA, folders: [repoB], home: H, override: repoA }), GH, 'a chosen folder that leaves a project out is not used');
+    const far = path.join(H, 'elsewhere', 'repo'); fs.mkdirSync(far, { recursive: true });
+    assert.equal(coord.chooseFolder({ workspace: repoA, folders: [far, '/opt/x'], home: H }), repoA, 'projects that share only the home folder or the root: the checkout, never the home folder');
     console.log('20e folder: the one that holds the projects and has the owner\'s memory (', path.relative(H, GH), ')');
     // bugs the coordinator proposes go to the approval queue through propose(); a relayed request quotes the owner
     const PD = path.join(home, 'proposals'); fs.mkdirSync(PD, { recursive: true });
@@ -533,6 +548,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
+    const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));
+    assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');
     console.log('20d no double work: a project run refuses a ticket the coordinator holds (', queued.join(', '), '), the queue skips it with the reason; the coordinator is told what the runs hold');
   }
   jira.close(); console.log('all product checks passed');
