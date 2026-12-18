@@ -634,3 +634,14 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .ccard .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
 .ccard blockquote, .dialog blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--line); white-space: pre-wrap; color: var(--text); }
 .ccard .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+/* the coordinator's ask (trust a folder, a failed start): header line, Projects and the console */
+#coord-ask { min-width: 0; }
+.coord-ask { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.coord-ask .warn { color: var(--yellow); white-space: nowrap; }
+.coord-ask.top .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
+.coord-ask.studio { padding: 8px 14px; border-bottom: 1px solid var(--line, #333); flex-wrap: wrap; }
+#coord-dialog { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; }
+#coord-dialog .cd-box { background: var(--bg, #111); border: 1px solid var(--line, #333); border-radius: 8px; padding: 18px 20px; width: min(640px, 92vw); display: flex; flex-direction: column; gap: 10px; }
+#coord-dialog h3 { margin: 0; font-size: 15px; }
+#coord-dialog .cd-path { word-break: break-all; }
+#coord-dialog .cd-screen { max-height: 160px; overflow: auto; font-size: 11px; background: rgba(255, 255, 255, .04); padding: 8px; margin: 0; white-space: pre-wrap; }

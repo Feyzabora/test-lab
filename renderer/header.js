@@ -30,10 +30,10 @@ function coordStatusHtml() {
   const pr = coordProblem(); if (!pr) return '';
   return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
 }
-// The status line's coordinator link: the trust prompt in the console for a trust ask, else the console with the reason
+// The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
 async function openCoordinatorAsk() {
-  const pr = coordProblem(); await openChat();
-  if (pr?.kind === 'trust' && typeof attachConsole === 'function') attachConsole(true);
+  if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
+  await openChat();
 }
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;

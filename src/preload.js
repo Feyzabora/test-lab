@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('lab', {
   coordinatorWatcher: (on) => ipcRenderer.invoke('coordinator-watcher', on),
   coordinatorKeep: (on) => ipcRenderer.invoke('coordinator-keep', on),
   coordinatorRetry: () => ipcRenderer.invoke('coordinator-retry'),
+  coordinatorAllow: () => ipcRenderer.invoke('coordinator-allow'),
+  coordinatorNotNow: () => ipcRenderer.invoke('coordinator-not-now'),
   relayGet: (ids) => ipcRenderer.invoke('relay-get', ids),
   relaySend: (id, edited) => ipcRenderer.invoke('relay-send', id, edited),
   relayCancel: (id) => ipcRenderer.invoke('relay-cancel', id),
