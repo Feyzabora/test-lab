@@ -82,15 +82,18 @@ function assistantHtml(key) {
 // redraws only the assistant's own box, wherever it is shown
 // The same ticket's assistant can be on screen twice (the board's ticket pane and the Projects view): repaint each,
 // keeping its scroll and, where the person is typing, the cursor.
-function paintAssistant(key, { stick = true } = {}) {
+// force: the person just sent a message, so the log goes to its end even if they had scrolled up in it
+function paintAssistant(key, { stick = true, force = false } = {}) {
   for (const box of panesOf(key)) {
     const log = box.querySelector('.t-log');
+    const away = !force && !!log?.dataset.away; const top = log?.scrollTop ?? 0;
     const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const input = box.querySelector('#ticket-in');
     const caret = input && document.activeElement === input ? caretOf(input) : null;
     const tpl = document.createElement('template'); tpl.innerHTML = assistantHtml(key).trim();
     const nb = tpl.content.firstElementChild; box.replaceWith(nb);
-    const l2 = nb.querySelector('.t-log'); if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
+    const l2 = nb.querySelector('.t-log');
+    if (l2 && away) { l2.dataset.away = '1'; l2.scrollTop = top; } else if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
     if (caret) restoreCaret(nb.querySelector('#ticket-in'), caret);
   }
 }
@@ -105,7 +108,7 @@ async function askTicket(key, text) {
   if (!body || c.busy) return;
   c.draft = ''; c.busy = true;
   c.msgs.push({ role: 'user', text: body }, { role: 'bot', key, text: '', streaming: true });
-  paintAssistant(key);
+  paintAssistant(key, { force: true });
   const r = await window.lab.ticketAsk(key, body);
   const bot = c.msgs.findLast((m) => m.role === 'bot');
   bot.streaming = false; c.busy = false;
@@ -126,12 +129,12 @@ window.lab.onTicketChat((ev) => {
   if (!bot) return;
   if (ev.type === 'delta') bot.text += ev.text;
   else if (ev.kind === 'say' && !ev.agent) bot.text += `${bot.text ? '\n\n' : ''}${ev.text}`;
-  else if (ev.kind === 'tool' && !ev.agent && ev.tool !== 'AskUserQuestion') (bot.steps ??= []).push(`${String(ev.tool).replace(/^mcp__achilles__/, '')}${ev.text ? `: ${ev.text}` : ''}`.slice(0, 200));
+  else if (ev.kind === 'tool' && !ev.agent && ev.tool !== 'AskUserQuestion') (bot.steps ??= []).push(`${String(ev.tool).replace(/^mcp__[^_]+__/, '')}${ev.text ? `: ${ev.text}` : ''}`.slice(0, 200));
   else if (ev.kind === 'task' && ev.state === 'started') (bot.steps ??= []).push(`expert ${ev.agent ?? ''}: ${ev.text ?? ''}`.slice(0, 200));
   else return;
   for (const box of panesOf(ev.key)) {
     const log = box.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
-    if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
+    if (last) { const stick = !log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
   }
 });
 
@@ -199,7 +202,7 @@ async function refreshTicketActivity() {
     a.events = (tr?.events ?? []).filter((e) => a.agent || JSON.stringify(e).includes(key));
   }
   if (tkey() !== key || state.tab !== 'activity') return;
-  const log = $('#t-actlog'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const log = $('#t-actlog'); const stick = !log || (!log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 80);
   renderDetail();
   const l2 = $('#t-actlog'); if (l2 && (stick || fresh)) l2.scrollTop = l2.scrollHeight;
   if (!a.pid && a.coordinator) a.timer = setTimeout(refreshTicketActivity, 8000);
@@ -211,7 +214,7 @@ window.lab.studio.onChanged(({ pid, runId, event }) => {
   if (runId !== a.runId) { if (!a.runs.some((r) => r.id === runId)) setTimeout(refreshTicketActivity, 300); return; }
   a.events.push(event);
   const log = $('#t-actlog'); const html = actEventHtml(event);
-  if (log && html) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80; if (a.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; }
+  if (log && html) { const stick = !log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 80; if (a.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; }
 });
 
 // called by the ticket pane when a tab is chosen

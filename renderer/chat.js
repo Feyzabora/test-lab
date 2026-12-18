@@ -216,7 +216,7 @@ async function refreshRunConsole() {
   const runId = st?.active?.runId ?? null;
   if (runId) {
     const r = await window.lab.studio.events(p.pid, runId);
-    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60; runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
+    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || (!log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 60); runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
   }
   runCon.timer = setTimeout(refreshRunConsole, 2000);
 }

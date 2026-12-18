@@ -36,7 +36,7 @@ function publishes(command) {
 function toolBrief(name, input = {}) {
   if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
-  if (/__propose_bug$/.test(name)) return clip(`propose bug: ${input.summary ?? ''}`, 300);
+  if (/__propose_bug$/.test(name)) return clip(input.summary ?? '', 300); // shown after the tool's name: "propose_bug: <summary>"
   if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((q) => q.question).join(' / '), 600);
   if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
   if (/^(Read|Edit|Write|NotebookEdit)$/.test(name)) return clip(input.file_path, 300);
