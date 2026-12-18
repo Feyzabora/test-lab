@@ -148,16 +148,27 @@ module.exports = (win, app, getProduct = () => null) => {
       { const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
         const stop = await js(`getComputedStyle(document.querySelector('#studio [data-runrow] [aria-label="Stop"]')).color`); log('8g stop colour:', stop, '| theme red:', red);
         if (stop !== red) throw new Error(`stop is not red: ${stop}`); }
-      // 8i the board's ticket pane has the same controls for the project that owns the ticket, aimed at that ticket
-      // even when the Projects view has another one selected; a ticket no project owns gets none
-      const board = await js(`(async () => { const keep = studio.sel; studio.sel = 'SHOP-102'; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const own = runCtlHtml(); state.ticket = 'NOPE-1'; await refreshRunCtl('NOPE-1'); const none = runCtlHtml(); state.ticket = null; state.runCtl = null; studio.sel = keep; const d = document.createElement('div'); d.innerHTML = own; return JSON.stringify({ own: [...d.querySelectorAll('button')].map((b) => b.dataset.do + '@' + b.dataset.key + (b.dataset.s ? ' data-s' : '')), none }); })()`);
-      log('8i board run controls:', board);
-      if (board !== JSON.stringify({ own: ['pause@SHOP-101', 'stop@SHOP-101'], none: '' })) throw new Error(`the board's ticket pane does not carry the owning project's run controls: ${board}`);
-      // ...and a click on the board's stop reaches the board's handler with that project and ticket (runCtl swapped for
-      // a recorder so the demo run keeps going for the next steps)
-      const clicked = await js(`(async () => { studio.sel = 'SHOP-102'; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const real = runCtl; let got = null; runCtl = (el) => { got = { ...el.dataset }; }; const host = document.createElement('div'); host.innerHTML = runCtlHtml(); document.body.appendChild(host); host.querySelector('[data-do=stop]').dispatchEvent(new MouseEvent('click', { bubbles: true })); runCtl = real; host.remove(); state.ticket = null; state.runCtl = null; return JSON.stringify({ ...got, pid: got?.pid === studio.data.projects.find((p) => p.name === 'SHOP')?.id ? 'SHOP' : got?.pid, stillRunning: studio.status.active?.key ?? null }); })()`);
-      log('8i board stop click:', clicked);
-      if (clicked !== JSON.stringify({ act: 'runctl', do: 'stop', pid: 'SHOP', key: 'SHOP-101', stillRunning: 'SHOP-101' })) throw new Error(`a board stop click does not reach the board handler for SHOP-101: ${clicked}`);
+      // 12 the header's Loop opens a read-only lane view (the old board is gone): every lane with its hint and count, a
+      // "this week" line, and ticket keys that open the ticket page in Projects, where the run controls are (8i moved:
+      // the controls are the ticket page's own, aimed at that ticket)
+      {
+        await js(`document.querySelector('#top .navtab[data-act=loop]').click()`); await wait(400);
+        const loop = JSON.parse(await js(`JSON.stringify({ studio: studio.open, board: !!document.querySelector('#main .board, #view'), list: !!document.querySelector('#main .list'), lanes: [...document.querySelectorAll('#main .lane-v')].map((l) => [l.dataset.lane, l.querySelector('.lane-name')?.textContent, l.querySelector('.lane-hint')?.textContent ?? '', Number(l.querySelector('.lane-n')?.textContent)]), week: document.querySelector('#main .week')?.innerText ?? '', keys: [...document.querySelectorAll('#main .lane-v [data-open-key]')].map((a) => a.dataset.openKey), inputs: document.querySelectorAll('#main input, #main select, #main textarea').length, nav: document.querySelector('#top .navtab[data-act=loop]').classList.contains('on') })`));
+        const model = JSON.parse(await js(`JSON.stringify(state.model.lanes.filter((l) => l.id !== 'unrouted').map((l) => [l.id, l.name, l.hint ?? '']))`));
+        await shot('12-loop-view');
+        log('12 Loop view:', JSON.stringify({ ...loop, lanes: loop.lanes.map((l) => l.slice(0, 2).join(':') + ` ${l[3]}`) }));
+        if (loop.studio || loop.board || loop.list || !loop.nav || loop.inputs || JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model) || !/^This week/.test(loop.week) || !loop.keys.includes('SHOP-101')) throw new Error(`the Loop is not a read-only lane view: ${JSON.stringify(loop)} vs ${JSON.stringify(model)}`);
+        // j/k move between its keys and Enter opens the ticket page (Projects, that ticket, its own controls)
+        await js(`document.activeElement?.blur()`);
+        const first = loop.keys[0]; const idx = loop.keys.indexOf('SHOP-101');
+        for (let n = 0; n <= idx; n++) await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }))`); // the first j picks the first key
+        const focused = await js(`document.querySelector('#main [data-open-key].sel')?.dataset.openKey ?? null`);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+        await until(`studio.open && studio.sel === 'SHOP-101'`, 8000); await wait(300);
+        const ctl = await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => b.getAttribute('aria-label')))`);
+        log('12 keys:', first, '→ j ×' + (idx + 1), '→', focused, '| Enter opens:', await js(`studio.sel`), '| its controls:', ctl);
+        if (focused !== 'SHOP-101' || ctl !== JSON.stringify(['Pause', 'Stop'])) throw new Error(`the Loop's keys do not open the ticket page with its controls: ${JSON.stringify({ focused, ctl })}`);
+      }
       await vocab('a run asking permission', [/needs you/i]);
       { const labels = await js(`JSON.stringify(STATE_LABEL)`); log('1v state names:', labels); const L = JSON.parse(labels); if (L['needs-you'] !== 'needs you' || L.failed !== "didn't finish" || L.interrupted !== "didn't finish" || L['awaiting-approval'] !== 'ready to post') throw new Error(`state names are not the one vocabulary: ${labels}`); }
       {

@@ -652,3 +652,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #chat .c-start .c-start-t { min-width: 0; }
 #chat .c-start code { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #chat-console .bar[hidden] { display: none; }
+/* the Loop (step 12): read-only lanes; the board, its list and the lane sidebar are gone */
+#side { display: none; }
+.lanes-v { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.lanes-v .week { color: var(--dim); }
+.lane-v { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.lane-v .lane-h { display: flex; gap: 8px; align-items: center; }
+.lane-v .lane-t { display: flex; gap: 6px; align-items: center; padding: 2px 0 2px 4px; min-width: 0; }
+.lane-v .lane-t .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lane-v .lane-t .link-btn.sel { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lane-v.on { border-color: var(--accent); }
