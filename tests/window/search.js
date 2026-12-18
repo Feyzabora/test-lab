@@ -1,0 +1,82 @@
+// Driven by tests/window.js after the studio step (its project and tickets); fictional data, the stand-in Jira only.
+// 4b the ticket search box at the top of the list: always there, "/" focuses it, typing filters your own tickets with
+// the matches marked, Enter asks Jira ("From Jira"), Esc clears; Test this and Queue on a ticket the project does not
+// have; the empty and sign-in states; chips for the queue, the sprint and saved filters, with aria-pressed in step.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const log = (...a) => console.log('[h]', ...a);
+  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const shot = async (name) => { await win.webContents.capturePage(); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) throw new Error('no ' + ${JSON.stringify(sel)}); b.click(); })()`);
+  const key = (k, on = 'document.activeElement ?? document.body') => js(`(${on}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
+  const type = (text) => js(`(() => { const i = document.querySelector('#s-find'); i.focus(); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const rows = () => js(`JSON.stringify([...document.querySelectorAll('#studio .s-list .s-ticket')].map((r) => r.dataset.key))`).then(JSON.parse);
+  const jiraRows = () => js(`JSON.stringify([...document.querySelectorAll('#studio .s-list .jrow, #studio .s-list .jknown')].map((r) => ({ key: r.dataset.key, text: r.innerText.replace(/\\s+/g, ' ').trim() })))`).then(JSON.parse);
+  const check = (ok, what) => { if (!ok) throw new Error(what); };
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      await wait(1500); await js(`openStudio()`); await until(`!!studio.status && !studio.builder`);
+      await js(`(async () => { studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); })()`);
+      // 1 always there, and at least 200px wide also in a narrow list
+      const box = JSON.parse(await js(`(async () => { const i = document.querySelector('#s-find'); const wide = Math.round(i.getBoundingClientRect().width); const l = document.querySelector('.s-list'); l.style.flex = '0 0 300px'; l.style.width = '300px'; await new Promise((r) => setTimeout(r, 60)); const narrow = Math.round(i.getBoundingClientRect().width); l.style.flex = ''; l.style.width = ''; return JSON.stringify({ placeholder: i.placeholder, label: i.getAttribute('aria-label'), wide, narrow, visible: !!i.getClientRects().length, color: getComputedStyle(i).color }); })()`));
+      log('1 search box:', JSON.stringify(box));
+      check(box.visible && box.narrow >= 200 && box.placeholder === 'Find a ticket: key, number or words' && /Enter searches Jira/.test(box.label) && !/rgba\(0, 0, 0, 0\)/.test(box.color), `the search box is not always there and readable: ${JSON.stringify(box)}`);
+      // 2 "/" focuses it
+      await js(`document.activeElement?.blur()`); await key('/', 'document.body');
+      const focused = await js(`document.activeElement?.id`); log('2 "/" focuses:', focused); check(focused === 's-find', `"/" does not focus the search box: ${focused}`);
+      // 3 typing filters your own tickets, matches marked
+      await type('checkout'); await wait(150);
+      const own = await rows(); const marks = await js(`JSON.stringify([...document.querySelectorAll('#studio .s-list .s-ticket mark')].map((m) => m.textContent.toLowerCase()))`);
+      log('3 "checkout" in your tickets:', JSON.stringify(own), '| marked:', marks);
+      check(own.length >= 1 && own.includes('SHOP-101') && !own.includes('SHOP-104') && JSON.parse(marks).every((m) => m === 'checkout') && JSON.parse(marks).length >= 1, 'typing does not filter your own tickets with the matches marked');
+      const hint = await js(`document.querySelector('#studio [data-s=ask-jira]')?.innerText ?? null`); log('  hint:', hint); check(/Search Jira for "checkout"/.test(hint ?? ''), 'no hint that Enter asks Jira');
+      // 4 Enter asks Jira: "From Jira", a ticket you have says where it is and opens its page
+      await key('Enter'); await until(`!!document.querySelector('#studio .s-group.jira') && !/Asking Jira/.test(document.querySelector('#studio .s-list').innerText)`);
+      const from = await jiraRows(); const head = await js(`document.querySelector('#studio .s-group.jira').innerText.replace(/\\s+/g, ' ')`);
+      log('4 From Jira:', head, JSON.stringify(from));
+      const known = from.find((r) => r.key === 'SHOP-101');
+      check(/^FROM JIRA/i.test(head) && known && /in Posted ›|in [A-Z][a-z' ]+ ›/.test(known.text), `Enter does not list Jira's results with your own ticket marked: ${JSON.stringify(from)}`);
+      await shot('from-jira');
+      await js(`studio.sel = null`); await click('#studio .jknown[data-key="SHOP-101"]'); await until(`studio.sel === 'SHOP-101'`);
+      log('  a known ticket opens its page:', await js(`document.querySelector('#studio .s-thead a.jira')?.textContent`));
+      // 5 Esc clears
+      await js(`document.querySelector('#s-find').focus()`); await key('Escape');
+      const cleared = await js(`JSON.stringify({ value: document.querySelector('#s-find').value, jira: !!document.querySelector('#studio .s-group.jira'), rows: document.querySelectorAll('#studio .s-list .s-ticket').length })`);
+      log('5 Esc clears:', cleared); check(/"value":"","jira":false/.test(cleared) && JSON.parse(cleared).rows >= 4, `Esc does not clear the search: ${cleared}`);
+      // 6 a ticket the project does not have, while another runs: "starts after"; Test this queues it, Queue only queues
+      const running = await js(`studio.status.active?.key ?? null`);
+      await type('110'); await key('Enter'); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-110"]')`);
+      const row = (await jiraRows()).find((r) => r.key === 'SHOP-110'); log('6 unknown ticket while', running, 'runs:', row.text);
+      check(/Will test .*(staging|test env)/.test(row.text) && (!running || row.text.includes(`starts after ${running}`)) && /Test this/.test(row.text) && /Queue/.test(row.text), `an unknown ticket does not say what a run would test and when: ${row.text}`);
+      await click('#studio .jrow[data-key="SHOP-110"] [data-s=test-this]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-110')`);
+      const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
+      log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
+      const activeNow = await js(`studio.status.active?.key ?? null`);
+      await type('106'); await key('Enter'); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"]')`);
+      await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
+      const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
+      log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
+      // 7 the empty state and the sign-in state
+      await type('no such words here'); await key('Enter'); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
+      const empty = await js(`document.querySelector('#studio .s-list .lnote:last-child').innerText`); log('7 empty:', empty);
+      check(/^No SHOP ticket matches "no such words here"\. Try a key \(SHOP-\d+\), a number \(\d+\) or other words\.$/.test(empty), `the empty state is not as designed: ${empty}`);
+      await js(`(() => { studio.jira = { ok: false, signIn: true, error: 'Jira needs you to sign in again.' }; renderStudio(); })()`);
+      const signIn = await js(`document.querySelector('#studio .s-list .lnote.err')?.innerText ?? null`); log('  sign in:', signIn);
+      check(/^Jira needs you to sign in again\. Sign in \(Settings\)$/.test(signIn ?? ''), `the sign-in state is not as designed: ${signIn}`);
+      await shot('sign-in');
+      await js(`document.querySelector('#s-find').focus()`); await key('Escape');
+      // 8 chips: queue, sprint, saved filters; aria-pressed follows
+      const chips = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .chips button')].map((b) => b.textContent.trim() + ':' + (b.getAttribute('aria-pressed') ?? '-')))`));
+      const c0 = await chips(); await click('#studio .chips [data-s=filter][data-i=sprint]'); await until(`studio.filterResult?.ok`); await wait(100);
+      const c1 = await chips(); const sprintHead = await js(`document.querySelector('#studio .s-group.jira')?.innerText.replace(/\\s+/g, ' ')`);
+      await click('#studio .chips [data-s=filter][data-i=""]'); await wait(150); const c2 = await chips();
+      log('8 chips:', JSON.stringify(c0), '→ sprint', JSON.stringify(c1), sprintHead, '→ queue', JSON.stringify(c2));
+      check(c0[0] === 'queue:true' && c0[1] === 'sprint:false' && c0.at(-1) === '+ filter:-' && c1[0] === 'queue:false' && c1[1] === 'sprint:true' && /^FROM JIRA · SPRINT/i.test(sprintHead ?? '') && JSON.stringify(c2) === JSON.stringify(c0), 'the chips do not switch the list or keep aria-pressed in step');
+      await shot('chips');
+    } catch (err) { log('FAILED', err.stack ?? err); }
+    app.quit();
+  });
+};

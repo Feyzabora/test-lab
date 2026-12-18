@@ -82,7 +82,8 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if (only.includes('coordinator') && !only.includes('studio')) only.unshift('studio');
-  const STEPS = ['studio', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused'];
+  if (only.includes('search') && !only.includes('studio')) only.unshift('studio');
+  const STEPS = ['studio', 'search', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     const r = await new Promise((resolve) => {

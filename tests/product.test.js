@@ -318,6 +318,46 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await pD.stop(pid); pD.close();
     console.log('13e will test: target known before a run; run again re-runs the same scenarios; pause holds one ticket, the queue and another run carry on; a paused ticket can be stopped');
   }
+  // 13f ticket search in the list: a key, a number, a key prefix and words find tickets in the project's Jira; each
+  // result says whether the project already has it (and where) and what a run would test; an expired sign-in says so
+  // instead of looking empty; a saved filter runs its query
+  {
+    const { createSearch } = require(`${APP}/src/product/search.js`);
+    const pS = createPipeline({ dir: `${dir}/state13f`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    await pS.poll(pid);
+    const withFilter = { get: (id) => ({ ...projects.get(id), filters: [{ name: 'Bugs', jql: 'project = "SHOP" AND issuetype = "Bug"' }] }) };
+    const search = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => client });
+    const keys = (r) => r.tickets.map((t) => t.key);
+    const byKey = await search.find(pid, 'search', 'SHOP-101');
+    assert.equal(byKey.ok, true); assert.deepEqual(keys(byKey), ['SHOP-101']);
+    assert.equal(byKey.tickets[0].known, 'queued', 'a ticket the project has says where it is');
+    assert.equal(byKey.tickets[0].target.env, projects.get(pid).environments?.[0]?.name ?? 'test env', 'each result says what a run would test');
+    assert.deepEqual(keys(await search.find(pid, 'search', '107')), ['SHOP-107'], 'a bare number is a key in the project');
+    const lower = await search.find(pid, 'search', 'shop-107'); assert.deepEqual(keys(lower), ['SHOP-107']);
+    assert.equal(lower.tickets[0].known, null, 'a ticket the project does not have is not known');
+    const prefix = await search.find(pid, 'search', 'SHOP-10');
+    assert(keys(prefix).includes('SHOP-101') && keys(prefix).includes('SHOP-109') && keys(prefix).every((k) => /^SHOP-10\d$/.test(k)), `a key prefix finds the keys that start with it: ${keys(prefix)}`);
+    const words = await search.find(pid, 'search', 'discount');
+    assert(keys(words).includes('SHOP-102') && keys(words).includes('SHOP-108') && words.tickets.every((t) => /discount/i.test(t.summary)), `words search the summaries: ${keys(words)}`);
+    const none = await search.find(pid, 'search', 'no such words here');
+    assert.equal(none.ok, true); assert.deepEqual(none.tickets, []); assert.match(none.empty, /^No SHOP ticket matches "no such words here"\. Try a key \(SHOP-\d+\), a number \(\d+\) or other words\.$/);
+    const missing = await search.find(pid, 'search', 'SHOP-999');
+    assert.equal(missing.ok, true); assert.deepEqual(missing.tickets, []); assert.match(missing.note, /SHOP-999 does not exist, or you cannot see it/);
+    const blank = await search.find(pid, 'search', '  ');
+    assert.equal(blank.ok, false);
+    const filtered = await search.filter(pid, 0);
+    assert.equal(filtered.ok, true); assert.equal(filtered.name, 'Bugs'); assert(filtered.tickets.length && filtered.tickets.every((t) => t.type === 'Bug'), 'a saved filter runs its query');
+    const sprint = await search.find(pid, 'sprint'); assert.equal(sprint.ok, true);
+    // an expired sign-in: say so, not an empty list
+    const expired = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'expired', baseUrl: jira.url }) });
+    for (const r of [await expired.find(pid, 'search', 'SHOP-101'), await expired.find(pid, 'search', 'discount'), await expired.filter(pid, 0)]) {
+      assert.equal(r.ok, false); assert.equal(r.signIn, true); assert.equal(r.error, 'Jira needs you to sign in again.');
+    }
+    // searching never starts a run
+    assert.equal(pS.status(pid).active, null);
+    pS.close();
+    console.log('13f search: key, number, key prefix and words; known tickets and run targets marked; empty, missing and sign-in states; saved filters');
+  }
   // 13d the ticket assistant's context: the Jira ticket and its comments, the run state and draft, what the agent said,
   // and the Achilles run folders that name the ticket (not another ticket's), masked. Then the follow-up path: an
   // owner's message continues the finished run in its own session and ends with a new draft that waits for approval.

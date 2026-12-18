@@ -59,11 +59,13 @@ async function loadStatus() {
   if (run !== studio.eventsRun) { studio.eventsRun = run; studio.events = run ? (await S().events(studio.pid, run)).events ?? [] : []; }
 }
 async function openStudio() { studio.open = true; renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder) studio.builder = newBuilder(); renderStudio(); }
+// Enter in the search box: ask Jira; the answer shows under your own tickets as "From Jira"
 async function findTickets(text) {
   const pid = studio.pid; if (!pid) return;
-  studio.findText = String(text ?? ''); studio.filter = 'search'; studio.filterResult = null; renderStudio();
-  studio.filterResult = await S().find(pid, 'search', studio.findText); renderStudio();
-  document.querySelector('#s-find')?.focus();
+  studio.q = String(text ?? ''); if (!studio.q.trim()) return;
+  studio.jira = 'asking'; renderStudio();
+  const r = await S().find(pid, 'search', studio.q);
+  if (studio.jira === 'asking') { studio.jira = r; renderStudio(); }
 }
 // From the QA LOOP panel: straight to a project's ticket, where its run is followed and answered.
 async function openProjectTicket(pid, key) {
@@ -568,25 +570,61 @@ function draftHtml(t, d) {
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
     <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : nothing ? 'mark done' : `approve and send to ${esc(t.key)}`}</button><button class="btn" data-s="reject">don't post</button></div></div>`;
 }
-function filterList() {
-  const r = studio.filterResult;
-  if (!r) return '<div class="dim" style="padding:12px">asking Jira…</div>';
-  if (!r.ok) return `<div class="g fail" style="padding:12px;width:auto">${esc(r.error)}</div>`;
-  const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t]));
-  return `<div class="s-group">${esc(r.name.toUpperCase())} · ${r.tickets.length}</div>${r.note ? `<div class="dim" style="padding:4px 16px 8px">${esc(r.note)}</div>` : ''}${r.tickets.map((t) => { const k = known.get(t.key); return `<div class="s-ticket"><span class="g idle">●</span><b>${esc(t.key)}</b><span class="sum" title="${esc(t.summary)}">${esc(t.summary)} <span class="faint">${esc(t.status ?? '')}</span></span>${k && k.state !== 'skipped' ? `<span class="dim">${esc(STATE_LABEL[k.state] ?? k.state)}</span>` : `<button class="btn" data-s="enqueue" data-key="${esc(t.key)}">+ queue</button><button class="btn" data-s="run-key" data-key="${esc(t.key)}" title="Queue it and start it now when nothing else runs">run now</button>`}</div>`; }).join('') || (r.note ? '' : '<div class="dim" style="padding:12px">No ticket matches.</div>')}`;
+// the search's words marked in a text
+function hl(text) {
+  const words = String(studio.q ?? '').trim().split(/\s+/).filter((w) => w.length > 0).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const t = String(text ?? ''); if (!words.length) return esc(t);
+  const re = new RegExp(`(${words.join('|')})`, 'gi');
+  return t.split(re).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
+}
+// one of your tickets matches when every word of the search is in its key or summary; a number matches a key's number
+function matches(t) {
+  const q = String(studio.q ?? '').trim().toLowerCase(); if (!q) return true;
+  const hay = `${t.key} ${t.summary ?? ''}`.toLowerCase();
+  return q.split(/\s+/).every((w) => hay.includes(w));
+}
+const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: 'Stopped', posted: 'Posted', rejected: 'Not posted', skipped: 'Left the status' };
+// Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
+// Test this (queue it and start it as soon as nothing else runs) and Queue
+function jiraBlock(title, r) {
+  const p = project(); const pk = p?.jira.projectKey ?? '';
+  const head = (n) => `<div class="s-group jira">${esc(title.toUpperCase())}${n != null ? ` <span class="n">${n}</span>` : ''}</div>`;
+  if (!r || r === 'asking') return `${head()}<div class="lnote">Asking Jira…</div>`;
+  if (r.signIn) return `${head()}<div class="lnote err">Jira needs you to sign in again. <a data-s="sign-in">Sign in (Settings)</a></div>`;
+  if (!r.ok) return `${head()}<div class="lnote err">${esc(r.error ?? 'Jira did not answer.')}</div>`;
+  const list = studio.filter != null && studio.q?.trim() ? r.tickets.filter(matches) : r.tickets;
+  const running = studio.status?.active?.key ?? null;
+  const rows = list.map((t) => {
+    if (t.known) return `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side">in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`;
+    const x = t.target ?? {};
+    const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
+    return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
+      <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · starts after ${esc(running)}` : ''}</div></div>
+      <div class="acts"><button class="btn primary" data-s="test-this" data-key="${esc(t.key)}" title="Queue it and start it as soon as nothing else runs">Test this</button><button class="btn" data-s="enqueue" data-key="${esc(t.key)}">Queue</button></div></div>`;
+  }).join('');
+  const note = r.note ? `<div class="lnote">${esc(r.note)}</div>` : '';
+  if (!list.length) return `${head(0)}${note || `<div class="lnote">${esc(r.empty ?? `No ${pk} ticket matches "${String(studio.q ?? '').trim()}". Try a key (${pk}-101), a number (101) or other words.`)}</div>`}`;
+  return `${head(list.length)}${note}${rows}`;
+}
+function findbarHtml(p) {
+  const q = studio.q ?? '';
+  const chip = (i, name, title = '') => { const on = String(studio.filter ?? '') === String(i); return `<button data-s="filter" data-i="${esc(i)}" aria-pressed="${on}"${title ? ` title="${esc(title)}"` : ''}>${esc(name)}</button>`; };
+  return `<div id="s-findbar" role="search"><label class="qbox">${icon('search')}<input id="s-find" type="text" autocomplete="off" spellcheck="false" placeholder="Find a ticket: key, number or words" aria-label="Find a ticket by key, number or words. Enter searches Jira." value="${esc(q)}">${q ? '<button type="button" class="clear" data-s="find-clear" aria-label="Clear search" title="Clear search">×</button>' : '<kbd aria-hidden="true">/</kbd>'}</label>
+    <div class="chips" role="group" aria-label="Show">${chip('', 'queue')}${chip('sprint', 'sprint', `Every ticket in ${p.jira.projectKey}'s open sprint`)}${(p.filters ?? []).map((f, i) => chip(i, f.name, f.jql)).join('')}<button class="add" data-s="add-filter-chip" title="Saved filters live in Settings">+ filter</button></div></div>`;
 }
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
   const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', 'STOPPED'], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'LEFT THE STATUS']];
   let lastTitle = null; let list = '';
-  for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state)) {
+  for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state && matches(x))) {
     if (title !== lastTitle) { list += `<div class="s-group">${title}</div>`; lastTitle = title; }
     const need = t.state === 'needs-you' || t.state === 'awaiting-approval';
-    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${need ? `<span class="g need-sign" title="${t.state === 'needs-you' ? 'needs you: the run asks something' : 'ready to post'}">⚠</span>` : `<span class="g ${STATE_CLASS[t.state]}">●</span>`}<b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
+    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${need ? `<span class="g need-sign" title="${t.state === 'needs-you' ? 'needs you: the run asks something' : 'ready to post'}">⚠</span>` : `<span class="g ${STATE_CLASS[t.state]}">●</span>`}<b>${hl(t.key)}</b><span class="sum">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
   }
   return `${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
-    <div class="s-cols"><div class="s-list"><div class="filters" style="padding:6px 16px 0"><button class="${studio.filter == null ? 'on' : ''}" data-s="filter" data-i="">queue</button><button class="${studio.filter === 'sprint' ? 'on' : ''}" data-s="filter" data-i="sprint" title="Every ticket in ${esc(p.jira.projectKey)}'s open sprint">sprint</button>${(p.filters ?? []).map((f, i) => `<button class="${studio.filter === i ? 'on' : ''}" data-s="filter" data-i="${i}" title="${esc(f.jql)}">${esc(f.name)}</button>`).join('')}<input id="s-find" class="${studio.filter === 'search' ? 'on' : ''}" type="search" placeholder="find a ticket: key, number or words ↵" title="Find a ticket: a key, a number or words, then Enter" value="${esc(studio.findText ?? '')}" spellcheck="false"></div>${studio.filter != null ? filterList() : list || '<div class="dim" style="padding:12px">Nothing yet.</div>'}</div><div class="s-pane">${ticketPane()}</div></div>`;
+    <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)
+      : `${list || (studio.q?.trim() ? `<div class="lnote">None of your tickets match "${esc(studio.q.trim())}".</div>` : '<div class="dim" style="padding:12px">Nothing yet.</div>')}${studio.q?.trim() ? (studio.jira == null ? `<button class="hint-row" data-s="ask-jira">↵ Search Jira for "${esc(studio.q.trim())}"</button>` : jiraBlock('From Jira', studio.jira)) : ''}`}</div><div class="s-pane">${ticketPane()}</div></div>`;
 }
 
 // A re-render replaces a text box the person may be typing in. Focus alone puts the cursor at the start (or the end),
@@ -622,6 +660,8 @@ function renderStudio() {
 
 /* ---------- events ---------- */
 document.addEventListener('input', (e) => {
+  // typing in the search filters your own tickets at once; Jira is asked only on Enter
+  if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
   if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
@@ -649,6 +689,13 @@ function shiftEdits(key, gone) {
   const kept = {};
   for (const [k, v] of Object.entries(studio.defectEdits)) { const [kk, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (kk !== key) kept[k] = v; else if (!gone.includes(i)) kept[`${kk}:${i - gone.filter((g) => g < i).length}`] = v; }
   studio.defectEdits = kept;
+}
+// after Test this or Queue, Jira's results learn that the project has the ticket now
+async function refreshFound() {
+  await loadStatus();
+  const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t.state]));
+  for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) if (known.has(t.key)) t.known = known.get(t.key);
+  renderStudio();
 }
 async function act(name, fn) { studio.busy = name; studio.note = null; renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) studio.note = r.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return r; }
 
@@ -691,14 +738,25 @@ document.addEventListener('click', async (e) => {
   }
   const pid = studio.pid; const t = ticket();
   if (a === 'select') { if (studio.sel !== btn.dataset.key) studio.pane = 'overview'; studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
-  if (a === 'filter') { const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
+  if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
+  if (a === 'ask-jira') return findTickets(studio.q);
+  if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
+  if (a === 'sign-in') return openSettings();
+  if (a === 'add-filter-chip') return openQueries(pid);
+  // Test this: queue it, and start it now when nothing else runs (the same single-run rule as the loop)
+  if (a === 'test-this') {
+    const key = btn.dataset.key;
+    const r = await act('test-this', async () => { const q = await S().enqueue(pid, key); if (!q?.ok) return q; const s = await S().status(pid); return s?.active ? { ok: true } : S().run(pid, key); });
+    if (r?.ok) { await refreshFound(); }
+    return;
+  }
   if (a === 'run-key') {
     const key = btn.dataset.key;
     const r = await act('run-key', async () => { const q = await S().enqueue(pid, key); if (!q?.ok) return q; const s = await S().status(pid); return s?.active ? { ok: true } : S().run(pid, key); });
     if (r?.ok) { studio.filter = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
-  if (a === 'enqueue') return act('enqueue', () => S().enqueue(pid, btn.dataset.key));
+  if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key)); if (r?.ok !== false) await refreshFound(); return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
@@ -788,15 +846,15 @@ document.addEventListener('click', async (e) => {
 });
 
 // While the projects view is open, the keyboard belongs to it.
-// the search box opens over the tabs while it is being used (see #s-find in style.css)
-document.addEventListener('focusin', (e) => { if (e.target.id === 's-find') e.target.classList.add('open'); });
-document.addEventListener('focusout', (e) => { if (e.target.id === 's-find') e.target.classList.remove('open'); });
 document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
   e.stopPropagation();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-  if (e.target.id === 's-find' && e.key === 'Enter') { findTickets(e.target.value); return; }
+  if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
+  // Esc in the search: clear it (a second Esc leaves the box)
+  if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }
+  if (e.key === '/' && !typing && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); $('#s-find')?.focus(); $('#s-find')?.select(); return; }
   // the ticket's tablist: ← → move (wrapping), Home and End go to the ends; 1–7 choose a tab from anywhere on the page
   const ids = TICKET_TABS.map(([id]) => id);
   if (e.target.getAttribute?.('role') === 'tab' && e.target.closest('#studio') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
