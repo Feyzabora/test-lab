@@ -754,6 +754,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       fs.writeFileSync(path.join(old, 'late.json'), '{}'); c.prepareCoordDir(ws, { legacy: old });
       assert.equal(fs.readFileSync(path.join(ws, '.git', 'info', 'exclude'), 'utf8'), ex, 'excluded once'); assert(!fs.existsSync(path.join(cd, 'late.json')), 'moved once only');
       assert(!fs.existsSync(path.join(ws, '.gitignore')), 'no tracked .gitignore');
+      // trust as Claude Code reads it: a folder inside a git checkout counts only by the checkout root's own entry (a
+      // trusted folder above the checkout does not count); a plain folder counts by its own entry or one above it; the
+      // home folder's trust is never recorded
+      { const top = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-tr-')); const realTop = fs.realpathSync(top);
+        const gitWs = path.join(top, 'git-ws'); fs.mkdirSync(path.join(gitWs, '.git'), { recursive: true }); fs.mkdirSync(path.join(gitWs, 'sub'));
+        const plain = path.join(top, 'plain'); fs.mkdirSync(plain);
+        const wt = path.join(top, 'worktree'); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere/.git/worktrees/x');
+        const cf = path.join(top, 'c.json'); fs.writeFileSync(cf, JSON.stringify({ projects: { [realTop]: { hasTrustDialogAccepted: true }, [os.homedir()]: { hasTrustDialogAccepted: true } } }));
+        assert(c.trusted(cf, plain), 'a plain folder below a trusted one starts');
+        assert(!c.trusted(cf, gitWs) && !c.trusted(cf, path.join(gitWs, 'sub')) && !c.trusted(cf, wt), 'a checkout below a trusted folder is not trusted (Claude Code refuses it)');
+        assert(!c.trusted(cf, os.homedir()), 'the home folder is never trusted for a background session');
+        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync(gitWs), 'a checkout\'s trust is recorded at its root');
+        assert.equal(c.trustRecord(plain), fs.realpathSync(plain));
+        const r = c.allowTrust({ configFile: cf, folder: path.join(gitWs, 'sub'), backupDir: path.join(top, 'b') });
+        assert(r.ok && r.folder === fs.realpathSync(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it'); }
       // plan B: the owner allowed it; Test Lab records the trust for that folder only, with a backup, nothing else changed
       const cfg2 = path.join(dir, 'claude2.json'); const orig = { numStartups: 7, theme: 'dark', projects: { '/elsewhere': { allowedTools: ['Read'], hasTrustDialogAccepted: false } }, oauthAccount: { emailAddress: 'someone@example.com' } };
       fs.writeFileSync(cfg2, JSON.stringify(orig)); fs.chmodSync(cfg2, 0o600);

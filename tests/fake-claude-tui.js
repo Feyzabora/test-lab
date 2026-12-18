@@ -21,7 +21,13 @@ const all = () => { try { return fs.readdirSync(jobs).map((id) => ({ id, st: rea
 // the answer. A file "fail-start" in the sessions folder makes a start fail with its text.
 const config = process.env.TEST_LAB_CLAUDE_CONFIG;
 const readConfig = () => { try { return JSON.parse(fs.readFileSync(config, 'utf8')); } catch { return { projects: {} }; } };
-const isTrusted = (dir) => { const p = readConfig().projects ?? {}; for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (p[d]?.hasTrustDialogAccepted) return true; if (path.dirname(d) === d) return false; } };
+// as Claude Code 2.1 reads it: inside a git checkout only the checkout root's own entry counts; otherwise the folder's
+// entry or one above it
+const isTrusted = (dir) => {
+  const p = readConfig().projects ?? {}; const real = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
+  for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return !!p[d]?.hasTrustDialogAccepted; if (path.dirname(d) === d) break; }
+  for (let d = real; ; d = path.dirname(d)) { if (p[d]?.hasTrustDialogAccepted) return true; if (path.dirname(d) === d) return false; }
+};
 if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd() })}\n`);
 
 if (cmd === 'agents') {
@@ -34,7 +40,7 @@ if (argv.includes('--bg')) {
   if (config) {
     const a = argv.indexOf('--add-dir'); const dirs = [];
     if (a >= 0) for (let k = a + 1; k < argv.length && !argv[k].startsWith('--'); k += 1) dirs.push(argv[k]);
-    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
+    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`); process.exit(1); }
     const no = dirs.find((d) => !isTrusted(d));
     if (no) { process.stderr.write(`Error: Added folder not trusted: ${no}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
     // Claude Code refusing although its record says trusted (a record kept under another key, say)
