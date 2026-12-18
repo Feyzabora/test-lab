@@ -161,6 +161,10 @@ module.exports = (win, app) => {
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
       await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
       log('  then a question:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
+      // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
+      const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
+      log('8m board shows the question:', boardAsk);
+      if (boardAsk !== JSON.stringify({ waiting: true, option: true })) throw new Error(`the board ticket page does not show the run's question: ${boardAsk}`);
       await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
       log('9 draft waits:', await js(`document.querySelector('.s-draft').innerText.replace(/\\n/g, ' ').slice(0, 170)`), '| Jira writes so far:', JSON.stringify(await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()));
       await shot('9-draft');

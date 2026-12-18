@@ -545,6 +545,7 @@ function renderDetail() {
       <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span><span class="dim">${esc(d.project ?? '')}</span>
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title">${esc(d.summary ?? '')}</div>
+      <div id="d-ask">${(state.askHtml = askHtml())}</div>
       <div class="tabs">${only.map((t) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${TABS.indexOf(t) + 1}</span> ${t}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${state.tab === 'assistant' ? tabAssistant() : tabActivity()}</div>`;
@@ -586,6 +587,7 @@ function renderDetail() {
         ${tk.url ? `<a data-ext="${esc(tk.url)}">open in Jira ↗</a>` : ''}
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title ${tk.titleFromRun ? 'dim' : ''}">${esc(tk.title ?? 'No title yet for this ticket')}</div>
+      <div id="d-ask">${(state.askHtml = askHtml())}</div>
       <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${content}</div>`;
@@ -611,11 +613,52 @@ async function refreshRunCtl(key = state.ticket) {
   }
   if (state.ticket !== key) return;
   state.runCtl = found;
+  const ask = askHtml(); const askEl = $('#d-ask');
+  if (askEl && ask !== state.askHtml) askEl.innerHTML = ask;
+  state.askHtml = ask;
   // replace the buttons only when they change: a run sends many events, and swapping a button between mousedown and
   // mouseup swallows the click
   const html = runCtlHtml(); const el = $('#d-runctl');
   if (el && html !== state.runCtlHtml) el.innerHTML = html;
   state.runCtlHtml = html;
+}
+// What the ticket's run is waiting on (a question or a permission), on the ticket itself, answerable here: the same
+// requests the Projects view shows, so a question is never only reachable from one view.
+function askHtml() {
+  const c = state.runCtl; const reqs = c && c.key === state.ticket ? c.active?.requests ?? [] : [];
+  if (!reqs.length) return '';
+  const pick = state.askPicks ?? {};
+  const one = (r) => {
+    const a = (act, extra = '') => `data-act="${act}" data-pid="${esc(c.pid)}" data-id="${esc(r.id)}" ${extra}`;
+    if (r.kind === 'permission') return `<div class="q"><b>May it do this?</b> <span class="faint">${esc(r.tool ?? '')}</span> ${esc(r.text ?? '')}</div>
+      <div class="frow2"><button class="btn primary" ${a('ask-allow')}>allow</button><button class="btn" ${a('ask-deny')}>don't allow</button></div>`;
+    return (r.questions ?? []).map((x, qi) => `<div class="q">${esc(x.question)}</div><div class="frow2">${(x.options ?? []).map((o) => {
+      const on = pick[r.id]?.[x.question] === o.label;
+      return `<button class="btn ${on ? 'primary' : ''}" ${a('ask-choose', `data-q="${qi}" data-label="${esc(o.label)}"`)} title="${esc(o.description ?? '')}">${esc(o.label)}</button>`;
+    }).join('')}<input class="ask-text" data-ask-text="${esc(r.id)}:${qi}" placeholder="or type your answer"><button class="btn" ${a('ask-text', `data-q="${qi}"`)}>answer</button></div>`).join('');
+  };
+  const many = reqs.reduce((n, r) => n + (r.kind === 'permission' ? 1 : (r.questions ?? []).length), 0);
+  return `<div class="s-req ask"><b>⚠ The run is waiting for you</b>${many > 1 ? ` <span class="faint">· ${many} questions; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
+}
+async function askAnswer(el) {
+  const c = state.runCtl; if (!c) return;
+  const { act, pid, id } = el.dataset;
+  const S = window.lab.studio;
+  const req = (c.active?.requests ?? []).find((x) => x.id === id); if (!req) return;
+  let r;
+  if (act === 'ask-allow' || act === 'ask-deny') r = await S.answer(pid, id, { allow: act === 'ask-allow' });
+  else {
+    const qi = Number(el.dataset.q); const q = req.questions[qi];
+    const value = act === 'ask-choose' ? el.dataset.label : $(`[data-ask-text="${id}:${qi}"]`)?.value.trim();
+    if (!value) return;
+    state.askPicks = { ...(state.askPicks ?? {}), [id]: { ...(state.askPicks?.[id] ?? {}), [q.question]: value } };
+    const answers = state.askPicks[id];
+    if (Object.keys(answers).length < req.questions.length) { const h = askHtml(); state.askHtml = h; const e = $('#d-ask'); if (e) e.innerHTML = h; return; }
+    r = await S.answer(pid, id, answers);
+  }
+  state.askNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
+  if (!state.askNote && state.askPicks) delete state.askPicks[id];
+  await refreshRunCtl();
 }
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
@@ -633,6 +676,13 @@ async function runCtl(el) {
 let runCtlTimer = null;
 window.lab.studio.onChanged(() => { clearTimeout(runCtlTimer); if (state.ticket) runCtlTimer = setTimeout(() => refreshRunCtl(), 300); });
 
+// "waiting for you" (the pill, a card's ACTION NEEDED): straight to the ticket whose run is asking, with the question
+// at the top; the loop's own questions still open in the console.
+async function openWaiting() {
+  const h = await window.lab.loopStatus();
+  if (h?.status === 'needs-you' && h.product?.key) { await openTicket(h.product.key); await refreshRunCtl(h.product.key); return; }
+  openChat();
+}
 async function openTicket(key, hit = null) {
   if (state.ticket !== key) { state.detail = null; state.tab = 'overview'; state.kind = 'all'; }
   state.scope = null;
@@ -728,7 +778,8 @@ document.addEventListener('click', (e) => {
     else if (act === 'settings') openSettings();
     else if (act === 'studio') openStudio();
     else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
-    else if (act === 'health') openChat();
+    else if (act === 'health') openWaiting();
+    else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
     else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
     return;
