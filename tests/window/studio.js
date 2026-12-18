@@ -176,6 +176,25 @@ module.exports = (win, app) => {
       })()`);
       log('8n a pick survives a redraw:', multi);
       if (multi !== JSON.stringify({ kept: true, progress: true, open: true })) throw new Error(`a partly answered question set is lost on redraw: ${multi}`);
+      // 8o one at a time: type an answer, press its "answer", then pick the next; the first is kept (✓, 1 of 2) and the
+      // second sends both. A fake request, so the send ends in "no longer open": proof it was attempted with both.
+      const oneByOne = await js(`(async () => {
+        const fake = { id: 'fake-1by1', kind: 'question', questions: [{ question: 'First?', options: [{ label: 'x', description: '' }] }, { question: 'Second?', options: [{ label: 'y', description: '' }] }] };
+        const push = () => { if (!studio.status.active.requests.some((r) => r.id === fake.id)) studio.status.active.requests.push(fake); renderStudio(); };
+        push();
+        const box = document.querySelector('#studio [data-answer="fake-1by1:0"]'); box.value = 'typed first'; box.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#studio [data-s=answer-text][data-id="fake-1by1"][data-q="0"]').click();
+        await new Promise((r) => setTimeout(r, 200)); await loadStatus(); push();
+        const blk = document.querySelector('#studio [data-answer="fake-1by1:0"]').closest('.s-req');
+        const after1 = { kept: document.querySelector('#studio [data-answer="fake-1by1:0"]').value === 'typed first', count: /1 of 2 answered/.test(blk.innerText), sent: !!studio.note };
+        document.querySelector('#studio [data-s=choose][data-id="fake-1by1"][data-label="y"]').click();
+        await new Promise((r) => setTimeout(r, 400));
+        const after2 = { sent: /no longer open/.test(studio.note ?? '') };
+        delete studio.picks['fake-1by1']; for (const k of Object.keys(studio.drafts)) if (k.startsWith('fake-1by1')) delete studio.drafts[k]; studio.note = null; await loadStatus(); renderStudio();
+        return JSON.stringify({ after1, after2 });
+      })()`);
+      log('8o answering one question at a time:', oneByOne);
+      if (oneByOne !== JSON.stringify({ after1: { kept: true, count: true, sent: false }, after2: { sent: true } })) throw new Error(`answering one question at a time does not work: ${oneByOne}`);
       // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
       const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run is waiting for you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);
