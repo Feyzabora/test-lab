@@ -188,7 +188,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // the ticket assistant's "continue the run with this": the run's own session takes the message; posting still waits for approval
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
-  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data });
+  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data, canRun, whyNot });
   return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
