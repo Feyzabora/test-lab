@@ -261,12 +261,12 @@ function menu() {
   ]));
 }
 
-// A test run is headless: its window is never shown, the app has no Dock icon and is not in the app switcher,
-// takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window (without focus) to watch a run.
+// A test run is headless: its window is never shown (it still paints, for screenshots), the app is not a Dock or ⌘Tab
+// app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
+// (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
-function hideFromDock() { if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); app.dock?.hide(); } catch { /* older Electron */ } } }
-hideFromDock();
+if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
 function createWindow() {
   win = new BrowserWindow({
@@ -285,7 +285,6 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  hideFromDock(); // set again once ready: the policy set at launch can be reset while the app finishes launching
   // From source, show the app icon in the Dock; a built app carries it in its bundle.
   if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
