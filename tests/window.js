@@ -54,7 +54,7 @@ function electronBin() {
   fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
   const tuiBin = standIn('fake-claude-tui.js');
-  const extra = { console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
+  const extra = { studio: { TEST_LAB_LEGACY_SETUP: '1' }, setup: { TEST_LAB_USERDATA: path.join(T, 'userdata-setup') }, console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
   // The persistent coordinator, three launches against the stand-in claude, each with its own sessions folder and log:
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
@@ -86,7 +86,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project')) && !only.includes('studio')) only.unshift('studio');
   if (only.includes('search') && !only.includes('studio')) only.unshift('studio');
-  const STEPS = ['studio', 'search', 'jql', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
