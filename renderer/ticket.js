@@ -118,7 +118,7 @@ window.lab.studio.onChanged(({ event }) => { if (event) return; clearTimeout(car
 async function cardAct(key, b) {
   const d = tk.cards.get(key); if (!d?.pid) return;
   const S = window.lab.studio; const what = b.dataset.do;
-  if (what === 'review') { await openProjectTicket(d.pid, key); studio.pane = 'activity'; renderStudio(); document.querySelector('#studio .s-draft')?.scrollIntoView({ block: 'start' }); return; }
+  if (what === 'review') { await openProjectTicket(d.pid, key); studio.pane = 'overview'; renderStudio(); document.querySelector('#studio .s-draft')?.scrollIntoView({ block: 'start' }); return; }
   if (d.busy) return;
   d.busy = true; d.note = null; paintAssistant(key, { stick: false });
   // the same calls as the approval pane: post with the fingerprint of the draft this card showed, or reject
@@ -348,7 +348,7 @@ document.addEventListener('click', async (e) => {
     const { kind, what, arg } = b.dataset;
     if (kind === 'do' && what === 'replay') { c.confirm = { kind: 'replay', text: '' }; paintAssistant(key); }
     else if (what === 'project') { const r = tk.ctx.get(key)?.reach; if (r?.pid && typeof openProjectTicket === 'function') openProjectTicket(r.pid, key); }
-    else if (what === 'evidence') { if (b.closest('#studio')) $('#studio [data-s="open-evidence"]')?.click(); else { state.tab = 'evidence'; renderDetail(); } }
+    else if (what === 'evidence') { if (b.closest('#studio')) setPane('evidence'); else { state.tab = 'evidence'; renderDetail(); } }
     else if (what === 'settings') { await openSettings(); if (arg) document.querySelector(`#sheet [data-group="${CSS.escape(arg)}"]`)?.scrollIntoView({ block: 'start' }); }
   }
   else if (a === 'card') { if (b.closest('.t-card[data-card]') && !b.closest('.md')) cardAct(key, b); }
