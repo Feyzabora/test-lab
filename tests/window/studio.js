@@ -712,6 +712,26 @@ module.exports = (win, app, getProduct = () => null) => {
         await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Stop"]');
         await until(`!!document.querySelector('#overlay [data-dlg=stop]')`); await click('#overlay [data-dlg=stop]');
         await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`); await wait(200);
+        // the header at 1480 and 1100px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
+        // nothing clipped, nothing under the auto-run switch, the switcher names the project once and stays compact
+        { const fit = {};
+          await js(`(() => { window.__st = studio.status; window.__hh = chat.health; window.__rh = refreshHealth; refreshHealth = async () => {}; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
+          const [w0, h0] = win.getContentSize();
+          for (const w of [1480, 1100]) {
+            for (const pill of [true, false]) {
+              await js(`(() => { chat.health = ${pill} ? { ...chat.health, coordinator: { name: 'QA Loop', job: 'abc12345' } } : { ...chat.health, coordinator: null }; renderPill(); })()`);
+              win.setContentSize(w, 900); await wait(500); await js(`(() => { document.querySelector('#status').dataset.html = ''; renderStatus(); })()`); await wait(100);
+              fit[`${w}${pill ? '+pill' : ''}`] = JSON.parse(await js(`(() => { const st = document.querySelector('#status'); const r = (e) => e.getBoundingClientRect(); const sw = document.querySelector('#switcher select'); const ar = document.querySelector('#autorun');
+                const clipped = [...st.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().width && (r(e).right > r(st).right + 0.5)).map((e) => e.textContent.trim().slice(0, 20));
+                return JSON.stringify({ text: st.innerText.replace(/\\s+/g, ' '), over: st.scrollWidth > st.clientWidth + 1, clipped, under: (() => { const a = r(st), b = r(ar); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; })(), rows: document.querySelector('#top').classList.contains('two-row'), seen: (() => { const a = r(st); const e = document.elementFromPoint(a.left + 12, (a.top + a.bottom) / 2); return !!e && st.contains(e); })(), sw: sw ? Math.round(r(sw).width) : 0, label: sw?.selectedOptions[0]?.textContent ?? '' }); })()`));
+              await shot(`4c-header-${w}${pill ? '-pill' : ''}`);
+            }
+          }
+          win.setContentSize(w0, h0); await wait(300);
+          await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
+          log('4c header fit:', JSON.stringify(fit));
+          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
+          if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
         { const voc = JSON.parse(await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent.trim()), row: document.querySelector('#studio .s-list [data-key="${a}"]')?.closest('.s-list > *')?.innerText ?? '', head: document.querySelector('#studio .s-thead .dim')?.innerText ?? '' })`));
           const groupOf = await js(`(() => { let g = null; for (const el of document.querySelectorAll('#studio .s-list > *')) { if (el.classList.contains('s-group')) g = el.textContent.trim(); if (el.querySelector?.('[data-key="${a}"]') || el.dataset?.key === '${a}') return g; } return g; })()`);
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
