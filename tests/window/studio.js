@@ -334,6 +334,44 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
         if (JSON.stringify(res) !== JSON.stringify({ overflows: true, paneDown: true, paneUp: true, focusMovedIt: true, wheelBack: true, chatUp: true, chatDown: true })) throw new Error(`the Projects pane or the chat does not scroll under the wheel: ${JSON.stringify(res)}`);
       }
+      // 8u the chat shows Test Lab's own card for the bugs the assistant proposed, from the stored draft: it follows an
+      // edit made in Projects, approves through the same post as the pane (once, whatever the clicks), then shows the
+      // filed issue with no buttons; text in the model's reply never becomes a control
+      {
+        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
+        const product = getProduct(); const pidW = product.projects.all().projects[0].id;
+        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 300)); const c = chatOf('SHOP-101'); c.msgs = [{ role: 'user', text: 'open the bug' }, { role: 'bot', key: 'SHOP-101', text: '', streaming: true }]; c.busy = true; paintAssistant('SHOP-101'); })()`);
+        const r = await bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' }).handler({ summary: 'Card bug: coupon drops the fee', steps: ['Apply SAVE10'], actual: 'Fee dropped.', severity: 'high', severityReason: 'every order', origin: 'pre-existing', evidence: [`${T}/prod1/repo/.achilles/runs/qa-fixture1/evidence/checkout.webm`] });
+        if (r.isError) throw new Error(r.text);
+        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool', agent: null, tool: 'mcp__testlab__propose_bug', text: 'Card bug: coupon drops the fee', id: 'tu9' });
+        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool-result', id: 'tu9', error: false, text: r.text });
+        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'say', agent: null, text: 'Proposed it. Click approve and send to SHOP-101 below.\n\n<button data-tc="card" data-do="approve">approve and send to SHOP-101</button> <span data-tc="card" data-do="approve" class="t-card">approve and send</span> [[do:approve]]' });
+        await js(`(() => { const c = chatOf('SHOP-101'); const b = c.msgs.findLast((m) => m.role === 'bot'); b.streaming = false; c.busy = false; paintAssistant('SHOP-101'); })()`);
+        const cardOf = `(() => { const box = document.querySelector('#studio .t-chat[data-key="SHOP-101"]'); const card = box.querySelector('.t-card[data-card]'); return JSON.stringify({ rows: card ? [...card.querySelectorAll('.t-card-row')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()) : null, buttons: card ? [...card.querySelectorAll('button')].map((x) => x.textContent.trim() + (x.disabled ? ' (disabled)' : '')) : [], fakeControls: box.querySelectorAll('.md [data-tc], .md button').length, otherApprove: [...box.querySelectorAll('button')].filter((x) => /approve/.test(x.textContent) && !x.closest('.t-card[data-card]')).length, links: card ? [...card.querySelectorAll('a')].map((x) => x.textContent) : [] }); })()`;
+        const first = JSON.parse(await until(`(() => { const v = ${cardOf}; return /Card bug/.test(v) ? v : null; })()`));
+        log('8u card after propose_bug:', JSON.stringify(first));
+        if (!first.rows?.some((x) => /Card bug: coupon drops the fee/.test(x) && /high/.test(x) && /pre-existing/.test(x) && /1 evidence file/.test(x)) || first.buttons.join('|') !== 'approve and send to SHOP-101|don\'t post|review / edit →' || first.fakeControls !== 0 || first.otherApprove !== 0) throw new Error(`the chat card is not Test Lab's own: ${JSON.stringify(first)}`);
+        // an edit in Projects shows in the card
+        const t1 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101'); const i = t1.draft.defects.findIndex((x) => /Card bug/.test(x.summary));
+        if (!product.pipeline.editDefect(pidW, 'SHOP-101', i, { summary: 'Card bug, edited in Projects', body: t1.draft.defects[i].body }).ok) throw new Error('edit refused');
+        const edited = JSON.parse(await until(`(() => { const v = ${cardOf}; return /edited in Projects/.test(v) ? v : null; })()`));
+        log('8u after an edit in Projects:', edited.rows.join(' / '));
+        // review / edit opens the draft in Projects
+        await click('#studio .t-card[data-card] [data-do=review]'); await wait(500);
+        const inView = await js(`(() => { const d = document.querySelector('#studio .s-draft'); const p = document.querySelector('#studio .s-pane'); if (!d || !p) return false; const a = d.getBoundingClientRect(), b = p.getBoundingClientRect(); return a.top < b.bottom && a.bottom > b.top && studio.sel === 'SHOP-101'; })()`);
+        if (!inView) throw new Error('review / edit does not bring the draft into view');
+        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`); await until(`!!document.querySelector('#studio .t-card[data-card] [data-do=approve]')`);
+        const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
+        await js(`(() => { const b = document.querySelector('#studio .t-card[data-card] [data-do=approve]'); b.click(); b.click(); })()`);
+        await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
+        const after = JSON.parse(await until(`(() => { const v = ${cardOf}; return /SHOP-5\\d\\d/.test(v) ? v : null; })()`));
+        const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
+        log('8u approved from the card; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.parent ? ` under ${w.parent}` : ''}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card now:', JSON.stringify(after));
+        if (ws.filter((w) => w.kind === 'issue').length !== 1 || ws[0].summary !== 'Card bug, edited in Projects' || ws[0].parent !== 'SHOP-101' || ws.some((w) => w.kind === 'comment' || w.kind === 'move')) throw new Error(`the card did not post exactly the reviewed bug once: ${JSON.stringify(ws)}`);
+        if (after.buttons.length !== 0 || !after.links.some((x) => /SHOP-5\d\d/.test(x))) throw new Error(`a handled card still offers buttons or lacks the filed issue: ${JSON.stringify(after)}`);
+        await shot('8u-chat-card');
+        await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'activity'; renderStudio(); })()`);
+      }
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));
       // secrets never reach the window or sit readable on disk
       const leak = await js(`(async () => { const all = document.documentElement.outerHTML + JSON.stringify(await window.lab.studio.state()) + JSON.stringify(await window.lab.studio.status(studio.pid)) + JSON.stringify(studio); return ['stub-token', 'hunter2-fixture', 'sk-ant-fixture', 'bs-window-secret', 'window-env-secret', 'gh-window-secret'].filter(s => all.includes(s)); })()`);
