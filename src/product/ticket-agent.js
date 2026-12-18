@@ -27,9 +27,11 @@ Re-check step 3 on the checkout page and report what the total shows.
 
 Test Lab shows that block to the owner as a card with one button, and sends it to the run (or continues the finished run with it) only after they confirm. This works whether or not the run is still going. Never stop, restart or resume a run yourself, and never take over its device session while it is using the device: ask the owner first.
 
-When the owner asks you to DO something you cannot do yourself (run or re-run tests or a stage, re-caption or check evidence, change the project's conventions, file or move something, work across projects), hand it to the QA coordinator, the owner's own Claude Code session in Test Lab's console: put the request in a fenced to-coordinator block, saying what to do, for which ticket, which run and which files. Test Lab shows it to the owner as a card with their own message attached and sends it only when they click send; until then nothing happens, so say that it waits for their click. Use it only when the owner asks for an action, one block per request.
+Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Nothing leaves the machine from here: posting, pushing and publishing are refused, and you never call Jira or GitHub yourself. Secrets stay in environment variables; never print them.
 
-Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Anything for Jira or a pull request (a comment, a defect, a status move) is drafted for the owner, never posted: posting, pushing and publishing are refused here. Secrets stay in environment variables; never print them.
+Opening bugs: when the owner asks you to open, file or raise bugs (defects) for this ticket, propose each one with the propose_bug tool, one call per bug. Do not say you cannot open bugs, and do not paste drafts instead. The tool puts the bug in this ticket's approval queue, filed the way the project files defects (its issue type, labels, linked to or under this ticket); Test Lab creates it in Jira only after the owner reviews, edits and approves it. Give each bug what a developer needs, from what you checked: a one-line summary; the steps; expected and actual; the environment (app id, environment, device) and the builds with their version numbers (the build under test and main when compared); the root cause when the source shows it; the severity (low, medium, high or critical) and, in severityReason, its reason in full; and its origin: "pre-existing" only when it was reproduced on main, "introduced" only when shown to come from this change, otherwise "undetermined", with the counts behind it in originNote. Evidence goes in "evidence" as absolute paths of files inside the project (screenshots, captioned or masked videos, logs, reports): never a recording that shows an unmasked account, never a .env file. Keep file paths, e-mail addresses, tokens and other secrets out of the text; name accounts and settings by their environment variable (ACCOUNT_EMAIL_UK). Then tell the owner which bugs wait, and where: in Projects, on this ticket ("ready for approval"; the ticket page's "review, edit and post →" goes there), where they edit, drop or approve them; Test Lab also shows them under your reply with its own approve and review controls. You cannot approve or post them yourself, and nothing you write becomes a button. If the tool refuses one, fix what it names (a field over its limit is refused, never cut) and propose it again; say why if you cannot.
+
+Actions you cannot take yourself: when the owner asks you to DO something beyond this ticket's session (re-run a stage or tests on another build, re-caption or check evidence across runs, change the project's conventions, file or move something other than a bug, work across projects), hand it to the QA coordinator, the owner's own Claude Code session in Test Lab's console, with the request_coordinator tool: say what to do, and name the run and the files it needs. Test Lab shows the owner a card with the request and their own message, and sends it only when they click send; until then nothing happens, so say it waits for their click. Use it only when the owner asks for an action, one call per request; for bugs use propose_bug.
 
 Style: short and plain, the answer first.`;
 
@@ -51,7 +53,61 @@ const transcriptDirs = (claudeHome, repo) => {
 const posix = (dir) => { const f = path.resolve(dir).split(path.sep).join('/'); const m = /^([A-Za-z]):(\/.*)?$/.exec(f); return m ? `/${m[1].toLowerCase()}${m[2] ?? ''}` : f; };
 const readRule = (tool, dir) => `${tool}(/${posix(dir)}/**)`;
 
-function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir() }) {
+// The one way the assistant reaches the coordinator: request_coordinator, bound to its ticket. It only stores a request:
+// Test Lab attaches the owner's own message (the model cannot supply it) and shows a card that sends it on a click.
+function coordinatorTool({ key, relay, asked }) {
+  return {
+    name: 'request_coordinator',
+    description: `Hand an action the owner asked for on ${key} to the QA coordinator (the owner's Claude Code session in Test Lab's console). Test Lab shows it to the owner with their own message; it is sent only when they click send.`,
+    shape: (z) => ({
+      request: z.string().describe('What the coordinator should do, as an instruction to a colleague, and what to report back'),
+      run: z.string().optional().describe('The run id it concerns, when there is one'),
+      files: z.array(z.string()).optional().describe('Files it needs (absolute paths)'),
+    }),
+    handler: async (args) => {
+      const text = [String(args?.request ?? '').trim(), args?.run ? `Run: ${args.run}` : null, (args?.files ?? []).length ? `Files: ${args.files.slice(0, 20).join(', ')}` : null].filter(Boolean).join('\n');
+      if (!text) return { isError: true, text: 'Not passed on: the request is empty.' };
+      const q = relay ? relay(key, text, asked()) : null;
+      if (!q) return { isError: true, text: 'Not passed on: Test Lab cannot reach the coordinator from here.' };
+      return { text: `Shown to the owner as a card under your reply, with their own message. It goes to the coordinator only when they click send; nothing has been sent yet.` };
+    },
+  };
+}
+
+// The one way the assistant reaches the approval queue: propose_bug, bound to its own ticket and project (the input
+// names no ticket). It only adds a draft; Test Lab posts after the owner approves.
+const TOOL_SERVER = 'testlab';
+function bugTool({ pipeline, pid, key }) {
+  return {
+    name: 'propose_bug',
+    description: `Propose a bug found while testing ${key} (or one that also happens on main) for the owner's approval. It joins ${key}'s approval queue in Test Lab, filed the project's way; nothing is posted until the owner approves it. One call per bug.`,
+    shape: (z) => ({
+      summary: z.string().describe('One line a developer understands at a glance, e.g. "[Android] Payment Pending shown after leaving PayPal without approving"'),
+      description: z.string().optional().describe('What is wrong, in a few sentences; how often it reproduces'),
+      steps: z.array(z.string()).optional().describe('Steps to reproduce, one per item, without numbers'),
+      expected: z.string().optional(), actual: z.string().optional(),
+      environment: z.string().optional().describe('App id, environment, device and OS; accounts by environment variable name'),
+      build: z.string().optional().describe('Builds with version numbers: the build under test and main when compared'),
+      severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
+      severityReason: z.string().optional().describe('Why that severity, in full (who is affected, the workaround)'),
+      rootCause: z.string().optional().describe('Where in the source it comes from, when known'),
+      origin: z.enum(['pre-existing', 'introduced', 'undetermined']).optional().describe(`pre-existing: also happens on main; introduced: shown to come from ${key}'s change; undetermined: not shown either way`),
+      originNote: z.string().optional().describe('The evidence for the origin, e.g. "2 of 20 on the PR build, 0 of 8 on main"'),
+      evidence: z.array(z.string()).optional().describe('Absolute paths of evidence files inside the project, attached to the new bug (at most 10)'),
+    }),
+    handler: async (args) => {
+      const r = pipeline.propose(pid, key, args ?? {});
+      if (!r.ok) return { isError: true, text: `Not proposed: ${r.error}` };
+      if (r.filed) return { text: `"${r.summary}" was already filed as ${r.filed}, after the owner's approval. Not proposed again.` };
+      if (r.already) return { text: `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.` };
+      const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
+      return { text: `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. Nothing is posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready for approval; the ticket page's "review, edit and post →" opens it).${r.attached.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}` };
+    },
+  };
+}
+
+// relay(key, request, ownerMessage): stores a request for the coordinator and returns it (Test Lab's relay store).
+function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir(), relay = null }) {
   const sessions = new Map(); // ticket key -> session
   const own = new Map(); // ticket key -> the assistant's own session id, kept when its process ends (stop, restart)
   const owner = (key) => {
@@ -69,20 +125,24 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
     const p = o.project;
     const mine = own.get(key) ?? null;
     const from = mine ? null : latestSession(o.t);
-    const s = { key, pid: p.id, handle: null, sessionId: null, busy: true, closed: false, reply: '', done: null, onEvent: null, forkedFrom: from };
+    const s = { key, pid: p.id, handle: null, sessionId: null, busy: true, closed: false, reply: '', done: null, onEvent: null, forkedFrom: from, asked: '', requests: [] };
     const relay = (ev) => {
       if (ev.kind === 'status' && ev.sessionId) { s.sessionId = String(ev.sessionId); own.set(key, s.sessionId); }
       if (ev.kind === 'say' && !ev.agent) s.reply += `${s.reply ? '\n\n' : ''}${ev.text}`;
       try { s.onEvent?.(ev); } catch { /* the window may be gone */ }
     };
-    const settle = (r) => { const d = s.done; s.done = null; s.busy = false; d?.(r); };
+    const settle = (r) => { const d = s.done; s.done = null; s.busy = false; const requests = s.requests; s.requests = []; d?.({ ...r, requests }); };
+    // the request the tool stores carries the owner's own message of this turn, kept here, never taken from the model
+    const toRelay = relay ? (k, text, userText) => { const q = relay(k, text, userText); if (q) s.requests.push(q); return q; } : null;
     const reads = [path.join(dataDir, 'projects', p.id), ...transcriptDirs(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), p.repo)];
     s.handle = engine.start({
       cwd: p.repo, prompt, systemAppend: SYSTEM, model: p.agent.model, budgetUsd: p.agent.budgetUsd > 0 ? Math.min(p.agent.budgetUsd, TURN_CAP_USD) : TURN_CAP_USD, autonomy: p.agent.autonomy, ...authFor(),
       resume: mine ?? from, forkSession: !mine && !!from,
       readDirs: reads,
       // reads without asking only where the ticket's material is; anywhere else goes through the owner's permission prompt
-      allowedTools: [...['Read', 'Glob', 'Grep'].flatMap((t) => [p.repo, ...reads].map((d) => readRule(t, d))), 'mcp__achilles__delegate_qa'],
+      allowedTools: [...['Read', 'Glob', 'Grep'].flatMap((t) => [p.repo, ...reads].map((d) => readRule(t, d))), 'mcp__achilles__delegate_qa', `mcp__${TOOL_SERVER}__propose_bug`, `mcp__${TOOL_SERVER}__request_coordinator`],
+      // proposing a bug only adds a draft behind the owner's approval, so it needs no permission prompt
+      tools: [bugTool({ pipeline, pid: p.id, key }), coordinatorTool({ key, relay: toRelay, asked: () => s.asked })], toolServer: TOOL_SERVER,
       deny: DENY, readRoots: [p.repo, ...reads],
       onEvent: relay,
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
@@ -101,7 +161,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
     if (!canRun()) return Promise.resolve({ ok: false, error: whyNot() ?? 'Runs cannot start yet; see the project setup' });
     return new Promise((resolve) => {
       if (live && !live.closed) {
-        Object.assign(live, { busy: true, reply: '', onEvent, done: resolve });
+        Object.assign(live, { busy: true, reply: '', onEvent, done: resolve, asked: text, requests: [] });
         const now = context ? { runs: (context.projects ?? []).map((x) => ({ project: x.project, state: x.state, verdict: x.verdict ?? null })), achilles: (context.achillesRuns ?? []).map((r) => ({ run: r.run, updatedAt: r.updatedAt, progress: r.progress })) } : null;
         if (!live.handle.send(`${now ? `<ticket-now>\n${JSON.stringify(now)}\n</ticket-now>\n\n` : ''}${text}`)) { live.busy = false; live.done = null; resolve({ ok: false, error: 'The assistant session has ended; start a new conversation' }); }
         return;
@@ -109,7 +169,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       // A forked or resumed session keeps the run's own system prompt and does not take a new one, so the assistant's
       // instructions open the conversation's first message (and stay in the system prompt for a fresh session).
       const s = start(key, `<assistant-instructions>\n${SYSTEM}\n</assistant-instructions>\n\n<ticket>\n${JSON.stringify(context ?? {})}\n</ticket>\n\n${text}`);
-      Object.assign(s, { onEvent, done: resolve });
+      Object.assign(s, { onEvent, done: resolve, asked: text });
     });
   }
 
@@ -126,4 +186,4 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
   };
 }
 
-module.exports = { createTicketAgents, SYSTEM, DENY, TURN_CAP_USD, transcriptDirs, readRule };
+module.exports = { createTicketAgents, bugTool, coordinatorTool, SYSTEM, DENY, TURN_CAP_USD, transcriptDirs, readRule };

@@ -145,11 +145,13 @@ function renderChat() {
   const modeText = !h ? '' : h.status === 'ready' ? ' · ready' : h.mode === 'watching' ? ' · watching Jira' : '';
   // the two switches: the ticket watcher (ready vs watching) and whether Test Lab keeps a coordinator running at all
   const toggles = !h ? '' : `<button class="btn tog ${h.watcher ? 'on' : ''}" data-chat="watcher" data-on="${h.watcher ? '0' : '1'}" ${chat.acting ? 'disabled' : ''} title="${h.watcher ? 'The coordinator watches Jira and claims tickets. Switch off: it waits for you in the console (ready mode).' : 'Ready mode: the coordinator picks up no ticket by itself. Switch on to have it watch Jira and work tickets.'}">ticket watcher: ${h.watcher ? 'on' : 'off'}</button><button class="btn tog ${h.keepRunning ? 'on' : ''}" data-chat="keep" data-on="${h.keepRunning ? '0' : '1'}" title="${h.keepRunning ? 'Test Lab starts or continues the coordinator whenever none runs. Switch off to start it only by hand.' : 'Test Lab does not start the coordinator by itself. Switch on to keep one running.'}">keep running: ${h.keepRunning ? 'on' : 'off'}</button>`;
+  holdScroll(el, () => {
   el.innerHTML = `<div class="c-head"><b>CONSOLE</b><span class="dim c-sub">${up ? `${esc(chat.co.coordinator.name ?? 'the coordinator')}${modeText}` : h?.product?.key ? `${esc(h.product.project ?? '')} · ${esc(h.product.key)}` : 'the QA loop'}</span><span class="grow"></span>${toggles}
       ${!up && h?.product ? `<button class="btn" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key ?? '')}" title="This loop is a project's runs: open them in the Projects view">open ${esc(h.product.key ?? h.product.project)}</button>` : up ? '<button class="btn" data-chat="control" data-action="restart" title="Restart the coordinator session">restart</button><button class="btn" data-chat="control" data-action="stop" title="Stop the coordinator session">stop</button>' : `<button class="btn" data-chat="control" data-action="start">${h?.stopped ? 'continue the loop…' : 'start the loop…'}</button>`}
       <button class="x" data-chat="close">esc ✕</button></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}${banner ? banner.replace(/^<div class="c-banner/, `<div ${sizeStyle('banner')} class="c-banner`) + '<div class="c-split" data-resize="banner" title="Drag to resize · double-click to reset"></div>' : ''}${actBox}${body}`;
+  });
   placeConsole();
 }
 
@@ -219,7 +221,7 @@ async function refreshRunConsole() {
   const runId = st?.active?.runId ?? null;
   if (runId) {
     const r = await window.lab.studio.events(p.pid, runId);
-    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60; runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
+    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || (!log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 60); runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
   }
   runCon.timer = setTimeout(refreshRunConsole, 2000);
 }

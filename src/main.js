@@ -121,7 +121,7 @@ function productHealth() {
         const questions = reqs.flatMap((r) => (r.kind === 'permission'
           ? [{ question: `Allow ${r.tool ?? 'a tool'}: ${String(r.text ?? '').slice(0, 300)}`, options: ['allow', 'deny'] }]
           : (r.questions ?? []).map((q) => ({ question: String(q.question ?? ''), options: (q.options ?? []).map((o) => String(o?.label ?? o)) }))));
-        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: answer it on the ticket in the Projects view.`, questions, product: { ...ref, key } };
+        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: open the ticket to answer it (the board's ticket page or the Projects view).`, questions, product: { ...ref, key } };
       }
       return { status: 'working', label: `running ${key}`, reason: `${proj.name} is testing ${key}.`, product: { ...ref, key } };
     }
@@ -249,14 +249,14 @@ function relayPublic(q) {
     progress: status ? { status: String(status.status ?? '').slice(0, 20), summary: String(status.summary ?? '').slice(0, 300) } : null,
     coordinator: { up, name: co?.name ?? null, off: !up && (!pr.keepRunning || pr.stoppedByUser), why: !pr.keepRunning ? 'Keep running is off.' : pr.stoppedByUser ? 'You stopped it.' : null } };
 }
-function relaysFrom(key, userText, reply) {
-  return coord.requestBlocks(reply).map((text) => {
-    const id = `rq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const q = { id, key, text: text.slice(0, 2000), userText: String(userText).slice(0, 4000), state: 'pending', at: new Date().toISOString() };
-    relays.set(id, q); if (relays.size > 200) relays.delete(relays.keys().next().value);
-    return relayPublic(q);
-  });
+// One stored request: from the ticket agent's request_coordinator tool, or a to-coordinator block of the tool-less assistant.
+function relayStore(key, text, userText) {
+  const id = `rq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const q = { id, key, text: String(text).slice(0, 2000), userText: String(userText ?? '').slice(0, 4000), state: 'pending', at: new Date().toISOString() };
+  relays.set(id, q); if (relays.size > 200) relays.delete(relays.keys().next().value);
+  return relayPublic(q);
 }
+const relaysFrom = (key, userText, reply) => coord.requestBlocks(reply).map((text) => relayStore(key, text, userText));
 async function sendRelay(id, edited) {
   const q = relays.get(String(id));
   if (!q) return { ok: false, error: 'That request is gone; ask the assistant again.' };
@@ -426,7 +426,8 @@ function createWindow() {
   win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
-  if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app);
+  // the window checks reach the product (in dev, under the harness only) through a getter: it is set up after this
+  if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app, () => product);
 }
 
 app.whenReady().then(() => {
@@ -443,7 +444,7 @@ app.whenReady().then(() => {
     const co = coordination(model);
     return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(path.dirname(heldFile), 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
   };
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -530,8 +531,8 @@ app.whenReady().then(() => {
     if (agents?.covers(k) && !process.env.TEST_LAB_ASSISTANT_BIN) {
       if (agents.busy(k)) return { ok: false, error: 'Still answering the previous message' };
       const { context } = await readTicket(k);
-      const r = await agents.ask(k, body, context, toWindow);
-      return { ...r, requests: relaysFrom(k, body, r.text) };
+      // the agent session asks through its request_coordinator tool; its requests come back with the turn
+      return agents.ask(k, body, context, toWindow);
     }
     const a = ticketChat(k);
     if (a.busy()) return { ok: false, error: 'Still answering the previous message' };
