@@ -200,17 +200,24 @@ function sessionsNear(sessions, workspace) {
 const printedJob = (out) => [...String(out ?? '').matchAll(/(?<![\w-])([a-f0-9]{8})(?![\w-])/g)].map((m) => m[1]).at(-1) ?? null;
 
 // args(stopped): the command line for continuing the stopped coordinator, or (null) for starting a new one.
+// What Start may do, from Claude Code's own session list: one loop at a time. refuse (with the reason), continue the
+// stopped coordinator, or start a new one.
+function startDecision({ live, coordinator = null, workspace, cwd = workspace }) {
+  if (!workspace) return { do: 'refuse', error: 'Choose the test-automation checkout in Settings first' };
+  if (!live) return { do: 'refuse', error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
+  if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${coordinator.name ?? 'The loop'} is already running` };
+  if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
+  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
+  if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the console instead of starting a second one: two loops would claim and post twice.` };
+  return { do: 'start' };
+}
 // cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
 async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
-    if (!workspace) return { ok: false, error: 'Choose the test-automation checkout in Settings first' };
-    const live = await listSessions(claudeBin);
-    if (!live) return { ok: false, error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
-    if (coordinator && live.some((s) => s.id === coordinator.job)) return { ok: false, error: `${coordinator.name ?? 'The loop'} is already running` };
-    if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return ok(await run(claudeBin, args(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
-    const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
-    if (near.length) return { ok: false, error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the console instead of starting a second one: two loops would claim and post twice.` };
+    const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd });
+    if (d.do === 'refuse') return { ok: false, error: d.error };
+    if (d.do === 'continue') return ok(await run(claudeBin, args(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
     return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
@@ -220,4 +227,4 @@ async function control({ action, claudeBin, workspace, cwd = workspace, job, coo
   return { ok: false, error: 'Unknown action' };
 }
 
-module.exports = { transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };
+module.exports = { startDecision, transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };

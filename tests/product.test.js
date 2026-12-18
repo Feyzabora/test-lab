@@ -833,6 +833,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     // 20 the persistent coordinator: when Test Lab starts or continues it, the ready-mode prompt, health, holds
     const coord = require(`${APP}/src/coordinator.js`); const loop = require(`${APP}/src/loop.js`);
+    { // the start decision, one loop at a time: what Start does given Claude Code's session list
+      const co = { job: 'abc12345', name: 'QA Loop', sessionId: '00000000-0000-4000-8000-0000000000c0', cwd: '/w' };
+      assert.deepEqual(loop.startDecision({ live: null, coordinator: co, workspace: '/w' }).do, 'refuse', 'no session list: nothing is started');
+      assert.match(loop.startDecision({ live: [{ id: 'abc12345', name: 'QA Loop', state: 'working' }], coordinator: co, workspace: '/w' }).error, /QA Loop is already running/);
+      assert.equal(loop.startDecision({ live: [], coordinator: co, workspace: '/w' }).do, 'continue', 'a stopped coordinator is continued, not duplicated');
+      const near = loop.startDecision({ live: [{ id: 'ffff0000', name: 'QA Loop 2', state: 'idle', cwd: '/w' }], coordinator: null, workspace: '/w', cwd: '/w' });
+      assert(near.do === 'refuse' && /already exists here/.test(near.error), 'a loop session near the workspace blocks a second one');
+      assert.equal(loop.startDecision({ live: [{ id: 'eeee0000', name: 'notes', state: 'idle', cwd: '/elsewhere' }], coordinator: null, workspace: '/w', cwd: '/w' }).do, 'start');
+      assert.equal(loop.startDecision({ live: [], coordinator: null, workspace: null }).do, 'refuse', 'no workspace: nothing is started');
+    }
     const P = { keepRunning: true, watcher: false, stoppedByUser: false }; const W = '/work/checkout';
     const stopped = { job: 'aaaa1111', sessionId: '00000000-0000-4000-8000-0000000000aa', cwd: W, name: 'QA Loop' };
     // a start or continue needs two checks in a row that agree: the first one only notes it

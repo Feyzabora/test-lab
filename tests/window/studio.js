@@ -749,7 +749,7 @@ module.exports = (win, app, getProduct = () => null) => {
         // SHOP-102 waits to be confirmed on the test env in the project's own loop (its Jira status is one the loop
         // reads as "on the test env"; a Jira status the team named "In trunk" would be their data, shown as it is)
         { const P = path.join(T, 'prod1', 'repo', '.achilles', 'pipeline'); fs.mkdirSync(P, { recursive: true });
-          fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'SHOP-102': 'In production' } })); fs.writeFileSync(path.join(P, 'inbox.jsonl'), JSON.stringify({ id: 'e-102', key: 'SHOP-102' }) + '\n'); }
+          fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'SHOP-102': 'In production', 'OPS-7': 'In production' } })); fs.writeFileSync(path.join(P, 'inbox.jsonl'), JSON.stringify({ id: 'e-102', key: 'SHOP-102' }) + '\n' + JSON.stringify({ id: 'e-ops7', key: 'OPS-7' }) + '\n'); }
         await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 600)); state.model = await window.lab.model(); studio.sel = 'SHOP-102'; studio.pane = 'overview'; renderStudio(); })()`);
         await until(`state.model.items.some((i) => i.ticket === 'SHOP-102' && i.lane === '2')`, 8000);
         await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-sheet-env]')`, 8000);
@@ -780,6 +780,15 @@ module.exports = (win, app, getProduct = () => null) => {
         const opened = await js(`JSON.stringify({ studio: studio.open, lane: state.lane })`);
         log('13 the lane link opens:', opened);
         if (JSON.parse(opened).lane !== JSON.parse(link).lane) throw new Error(`the lane link does not open its lane: ${opened}`);
+        // a ticket no project owns (OPS-7, in the loop's lanes) opens in the ticket page too, read-only, never the old side pane
+        await js(`(() => { closeStudio(); renderMain(); })()`); await wait(300);
+        await js(`document.querySelector('#main [data-open-key="OPS-7"]').click()`); await wait(600);
+        const foreign = JSON.parse(await js(`JSON.stringify({ studio: studio.open, head: document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? '', tabs: [...document.querySelectorAll('#studio [role=tab]')].map((b) => b.dataset.tab), side: !document.querySelector('#detail').hidden, run: !!document.querySelector('#studio .runctl') })`));
+        await shot('13-foreign-ticket');
+        log('4 a ticket no project owns:', JSON.stringify(foreign));
+        if (!foreign.studio || !/OPS-7/.test(foreign.head) || !/No project runs this ticket/.test(foreign.head) || foreign.side || foreign.run || JSON.stringify(foreign.tabs) !== JSON.stringify(['overview', 'scenarios', 'evidence', 'bugs', 'docs'])) throw new Error(`a ticket no project owns does not open in the ticket page: ${JSON.stringify(foreign)}`);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
+        if (await js(`!!studio.foreign`)) throw new Error('Esc does not leave the ticket page of a ticket no project owns');
         await js(`(async () => { state.lane = null; await window.lab.studio.saveTestEnv({ pid: studio.pid, name: '' }); openStudio(); })()`); await until(`studio.open && state.model.lanes.some((l) => l.name === 'staging')`, 8000);
       }
       // 3k every key the shortcuts list names works from Projects: j/k move, r is the run control, c the console, ","
