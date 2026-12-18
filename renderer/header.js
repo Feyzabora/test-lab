@@ -58,7 +58,7 @@ function renderStatus() {
 function renderSwitcher() {
   const el = document.getElementById('switcher'); const d = studio.data;
   for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', b.dataset.act === 'studio' ? studio.open : !studio.open);
-  if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; return; }
+  if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.jira.projectKey)} · ${esc(p.name)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
 }

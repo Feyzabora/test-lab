@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null }); await loadAppInfo(); await reloadSheet(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null }); await loadAppInfo(); await reloadSheet(); }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
 async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
 function closeSheet() { sheet.mode = null; renderSheet(); }
@@ -52,6 +52,17 @@ function checksHtml() {
 }
 
 // The Jira queries each project picks tickets up with, and its saved filters; edited in the project's workflow step.
+// Settings → Project: what the active project calls its test environment; the Loop's lanes and messages use it
+function projectHtml() {
+  const p = (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0];
+  if (!p) return '';
+  const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
+  const v = sheet.envEdit ?? p.testEnv ?? '';
+  return `<section class="sgroup" data-group="project"><h3>Project · ${esc(p.name)}</h3>
+    <div class="frow2"><label for="sheet-env">Test environment name</label><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">
+    <button class="btn" data-sheet="save-env" data-pid="${esc(p.id)}">save</button>${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</div>
+    <p class="dim">What the Loop's lanes and messages call the environment tickets are confirmed on, e.g. "Rework on ${esc(v.trim() || first)}". Empty: the first environment's name.</p></section>`;
+}
 function queriesHtml() {
   const ps = sheet.projects ?? [];
   return `<section class="sgroup"><h3>Jira queries</h3>
@@ -129,7 +140,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<b>SETTINGS</b>';
-    body = appHtml() + queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
+    body = appHtml() + projectHtml() + queriesHtml() + (sheet.data.legacy ? sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('') + titlesHtml() : '');
     foot = !sheet.data.legacy ? '<span class="grow"></span><span class="dim">Everything else is set up per project under ◆ projects.</span>' : `${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn" data-sheet="onboarding">run onboarding</button><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button>`;
   } else {
     const last = sheet.step === ONBOARD_STEPS.length - 1;
@@ -172,6 +183,13 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   const act = b.dataset.sheet;
   if (act === 'close') closeSheet();
+  else if (act === 'save-env') {
+    const name = $('#sheet [data-sheet-env]')?.value ?? '';
+    const r = await window.lab.studio.saveTestEnv({ pid: b.dataset.pid, name });
+    sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
+    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+    renderSheet();
+  }
   else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
   else if (act === 'save') { await saveSheet(); renderSheet(); }

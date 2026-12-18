@@ -137,6 +137,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, project: pub(r.project) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
+  ipcMain.handle('studio-save-test-env', safe(({ pid, name }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const r = projects.save({ ...p, testEnv: String(name ?? '').trim() });
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });

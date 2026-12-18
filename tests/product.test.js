@@ -49,7 +49,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const projects = createProjects({ file: `${dir}/projects.json` });
   assert.equal(projects.save({ jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: {}, repo: `${dir}/repo` }).ok, false);
   const saved = projects.save({ name: 'Web shop', jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { ...d.proposal, posting: 'confirm' }, repo: `${dir}/repo`, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }], agent: { autonomy: 'supervised' }, properties: [{ name: 'browserstack_access_key', description: 'BrowserStack key for real-device runs', secret: true, value: 'should-not-be-kept' }, { name: 'FLAGS_HOST', description: 'Feature flag service', value: 'https://flags.example.test' }] });
-  assert(saved.ok); const pid = saved.project.id; vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
+  assert(saved.ok); const pid = saved.project.id;
+  { // 13 the test environment's name lives in Test Lab's own project record: set, it wins; empty, the first environment; none, "test env"
+    const { testEnvName } = require(`${APP}/src/product/projects.js`);
+    assert.equal(testEnvName(saved.project), 'staging');
+    const named = projects.save({ ...saved.project, testEnv: '  UK staging ' }); assert(named.ok); assert.equal(named.project.testEnv, 'UK staging'); assert.equal(testEnvName(named.project), 'UK staging');
+    assert.equal(testEnvName({ environments: [] }), 'test env'); assert.equal(testEnvName(null), 'test env');
+    assert(projects.save({ ...named.project, testEnv: '' }).ok); assert.equal(projects.get(pid).testEnv, '');
+  } vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
   assert.deepEqual(saved.project.properties.map((x) => [x.name, x.secret, x.value]), [['BROWSERSTACK_ACCESS_KEY', true, ''], ['FLAGS_HOST', false, 'https://flags.example.test']]);
   for (const bad of ['ANTHROPIC_API_KEY', 'PATH', 'ADMIN_PASSWORD', 'NODE_OPTIONS']) assert.equal(projects.save({ ...saved.project, properties: [{ name: bad, value: 'x' }] }).ok, false, bad);
   assert.equal(projects.save({ ...saved.project, properties: [{ name: 'A_KEY', value: '1' }, { name: 'a-key', value: '2' }] }).ok, false, 'duplicate');

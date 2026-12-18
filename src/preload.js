@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('lab', {
     enqueue: (...a) => ipcRenderer.invoke('studio-enqueue', ...a),
     achillesAuto: (...a) => ipcRenderer.invoke('studio-achilles-auto', ...a),
     saveQueries: (...a) => ipcRenderer.invoke('studio-save-queries', ...a),
+    saveTestEnv: (...a) => ipcRenderer.invoke('studio-save-test-env', ...a),
     engine: (...a) => ipcRenderer.invoke('studio-engine', ...a),
     prereqs: (...a) => ipcRenderer.invoke('studio-prereqs', ...a),
     achillesCheck: (...a) => ipcRenderer.invoke('studio-achilles-check', ...a),
