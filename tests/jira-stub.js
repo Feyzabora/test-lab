@@ -56,6 +56,7 @@ module.exports = function startJira() {
         const nst = jql.match(/status not in \(([^)]*)\)/); if (nst) { const names = [...nst[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => !names.includes(i.fields.status.name)); }
         const tx = jql.match(/text ~ "([^"]+)"/); if (tx) list = list.filter((i) => i.fields.summary.toLowerCase().includes(tx[1].toLowerCase()));
         const k1 = jql.match(/^key = "([^"]+)"$/); if (k1) { if (!issues[k1[1]]) return send(400, { errorMessages: [`An issue with key '${k1[1]}' does not exist for field 'key'.`] }); list = list.filter((i) => i.key === k1[1]); }
+        const kr = jql.match(/key >= "([A-Z]+)-(\d+)" AND key <= "[A-Z]+-(\d+)"/); if (kr) list = list.filter((i) => { const [pk, n] = i.key.split('-'); return pk === kr[1] && Number(n) >= Number(kr[2]) && Number(n) <= Number(kr[3]); });
         const nl = jql.match(/labels not in \("([^"]+)"\)/); if (nl) list = list.filter((i) => !(i.fields.labels ?? []).includes(nl[1]));
         return send(200, { issues: list, isLast: true });
       }

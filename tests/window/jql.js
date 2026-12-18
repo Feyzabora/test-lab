@@ -28,7 +28,7 @@ module.exports = (win, app) => {
       await click('[data-s=create]'); await until(`!studio.builder && !!studio.status`); await wait(500);
       log('5 after saving, pickup uses the own query; queue:', await js(`JSON.stringify(studio.status.tickets.filter(t => t.state === 'queued').map(t => t.key))`), '| left the query:', await js(`JSON.stringify(studio.status.tickets.filter(t => t.state === 'skipped').map(t => t.key))`));
       await click('[data-s=filter][data-i="0"]'); await until(`studio.filterResult?.ok`); await wait(200);
-      log('6 filter on the board:', await js(`[...document.querySelectorAll('div.s-ticket')].map(d => d.innerText.replace(/\\n/g, ' ')).join(' | ')`)); await shot('12-filter');
+      log('6 filter on the board:', await js(`[...document.querySelectorAll('.s-list .jrow, .s-list .jknown')].map(d => d.innerText.replace(/\\s+/g, ' ').trim()).join(' | ')`)); await shot('12-filter');
       await click('[data-s=enqueue]'); await until(`studio.status.tickets.some(t => t.key === 'SHOP-107' && t.state === 'queued')`);
       await click('[data-s=filter][data-i=""]'); await wait(200); await click('[data-s=poll]'); await wait(900);
       log('7 hand-queued ticket stays queued after a Jira check:', await js(`studio.status.tickets.find(t => t.key === 'SHOP-107').state`));

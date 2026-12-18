@@ -7,6 +7,7 @@ const { createProjects, triggerJql, generatedJql, tokenName } = require('./proje
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
+const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createTicketAgents } = require('./ticket-agent');
 const { createGithub } = require('./github');
@@ -165,27 +166,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
-  ipcMain.handle('studio-filter', P(async (pid, index) => { const p = projects.get(pid); const f = p.filters[Number(index)]; if (!f) return { ok: false, error: 'No such filter' }; return { ok: true, name: f.name, tickets: await jiraFor(p).search(f.jql, 50) }; }));
-  // Built-in tabs beside the saved filters: the project's open sprint, and a search by key, number or words.
-  ipcMain.handle('studio-find', P(async (pid, kind, text) => {
-    const p = projects.get(pid); const pk = p.jira.projectKey;
-    if (kind === 'sprint') return { ok: true, name: 'Sprint', tickets: await jiraFor(p).search(`project = "${pk}" AND sprint in openSprints() ORDER BY status ASC, updated DESC`, 100) };
-    const t = String(text ?? '').trim().slice(0, 100);
-    if (!t) return { ok: false, error: 'Type a ticket key, a number or some words.' };
-    const key = /^\d+$/.test(t) ? `${pk}-${t}` : /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(t) ? t.toUpperCase() : null;
-    const jql = key ? `key = "${key}"` : `project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`;
-    const name = `Search: ${t}`;
-    const words = async () => jiraFor(p).search(`project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`, 50);
-    try {
-      if (!key) return { ok: true, name, tickets: await words() };
-      const hit = await jiraFor(p).search(jql, 1).catch(() => []);
-      if (hit.length) return { ok: true, name, tickets: hit };
-      // no such ticket: say so, and for a bare number also list tickets that mention it (a PR or board number)
-      const note = `${key} does not exist, or you cannot see it.`;
-      const mention = /^\d+$/.test(t) ? await words() : [];
-      return { ok: true, name, note: !/^\d+$/.test(t) ? note : mention.length ? `${note} Tickets in ${pk} that mention ${t}:` : `${note} No ticket in ${pk} mentions ${t} either.`, tickets: mention };
-    } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 300) }; }
-  }));
+  // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
+  const search = createSearch({ projects, pipeline, jiraFor });
+  ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
+  ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));

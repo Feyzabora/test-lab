@@ -1,0 +1,58 @@
+// Ticket search for the list on Projects: a key, a number, a key prefix or words, the open sprint, or a saved filter,
+// asked of the project's Jira. Each result says whether the project already has the ticket (its state) and what a run
+// of it would test. Searching only reads: it never queues or starts anything.
+'use strict';
+
+const { runTarget } = require('./pipeline.js');
+
+const SIGN_IN = 'Jira needs you to sign in again.';
+const q = (s) => `"${String(s).replace(/["\\]/g, ' ')}"`;
+
+function createSearch({ projects, pipeline, jiraFor }) {
+  const mark = (pid, project, tickets) => {
+    const known = new Map((pipeline.status(pid)?.tickets ?? []).map((t) => [t.key, t]));
+    return tickets.map((t) => { const k = known.get(t.key); return { ...t, known: k && k.state !== 'skipped' ? k.state : null, target: runTarget(project, { ...k, ...t }, {}) }; });
+  };
+  // an expired or refused sign-in reads as "sign in again", never as an empty list
+  const failed = (err) => {
+    const msg = String(err?.message ?? err);
+    if (/refused the sign-in|token for this project is not stored/i.test(msg)) return { ok: false, signIn: true, error: SIGN_IN };
+    return { ok: false, error: err?.name === 'TimeoutError' ? 'Jira did not answer in time.' : msg.slice(0, 300) };
+  };
+
+  async function find(pid, kind, text) {
+    const p = projects.get(pid); if (!p) return { ok: false, error: 'No such project' };
+    const pk = p.jira.projectKey;
+    try {
+      const jira = jiraFor(p);
+      if (kind === 'sprint') return { ok: true, name: 'Sprint', tickets: mark(pid, p, await jira.search(`project = ${q(pk)} AND sprint in openSprints() ORDER BY status ASC, updated DESC`, 100)) };
+      const t = String(text ?? '').trim().slice(0, 100);
+      if (!t) return { ok: false, error: 'Type a ticket key, a number or some words.' };
+      const name = `Search: ${t}`;
+      const empty = `No ${pk} ticket matches "${t}". Try a key (${pk}-${/^\d+$/.test(t) ? t : '101'}), a number (${/^\d+$/.test(t) ? t : '101'}) or other words.`;
+      const words = async () => jira.search(`project = ${q(pk)} AND text ~ ${q(t)} ORDER BY updated DESC`, 50);
+      const key = /^\d+$/.test(t) ? `${pk}-${t}` : /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(t) ? t.toUpperCase() : null;
+      if (!key) { const found = mark(pid, p, await words()); return { ok: true, name, tickets: found, ...(found.length ? {} : { empty }) }; }
+      // the key itself, then the keys that continue it (SHOP-10 → SHOP-100 … SHOP-109): Jira compares keys by number
+      const exact = await jira.search(`key = ${q(key)}`, 1).catch((err) => { if (/sign-in/i.test(String(err?.message))) throw err; return []; });
+      const [proj, n] = key.split('-');
+      const more = proj === pk ? await jira.search(`project = ${q(pk)} AND key >= ${q(`${pk}-${n}0`)} AND key <= ${q(`${pk}-${n}9`)} ORDER BY key ASC`, 20).catch(() => []) : [];
+      const found = mark(pid, p, [...exact, ...more.filter((x) => !exact.some((e) => e.key === x.key))]);
+      if (found.length) return { ok: true, name, tickets: found };
+      // no such ticket: say so, and for a bare number also list tickets that mention it (a PR or board number)
+      const note = `${key} does not exist, or you cannot see it.`;
+      const mention = /^\d+$/.test(t) ? mark(pid, p, await words()) : [];
+      return { ok: true, name, note: !/^\d+$/.test(t) ? note : mention.length ? `${note} Tickets in ${pk} that mention ${t}:` : `${note} No ticket in ${pk} mentions ${t} either.`, tickets: mention };
+    } catch (err) { return failed(err); }
+  }
+
+  async function filter(pid, index) {
+    const p = projects.get(pid); if (!p) return { ok: false, error: 'No such project' };
+    const f = p.filters?.[Number(index)]; if (!f) return { ok: false, error: 'No such filter' };
+    try { return { ok: true, name: f.name, tickets: mark(pid, p, await jiraFor(p).search(f.jql, 50)) }; } catch (err) { return failed(err); }
+  }
+
+  return { find, filter };
+}
+
+module.exports = { createSearch, SIGN_IN };

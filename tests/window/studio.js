@@ -184,31 +184,25 @@ module.exports = (win, app, getProduct = () => null) => {
       const banner = await js(`(async () => { await loadStatus(); renderStatus(); studio.sel = null; renderStudio(); const a = document.querySelector('#status [data-act=needs]'); const t = document.querySelector('#status').textContent.replace(/\\s+/g, ' '); a?.click(); await new Promise((r) => setTimeout(r, 600)); return JSON.stringify({ t, link: a?.textContent, sel: studio.sel }); })()`);
       log('8c status line:', banner);
       if (!/"link":"1 needs you"/.test(banner) || !/"sel":"SHOP-101"/.test(banner)) throw new Error(`the status line does not lead to the ticket that needs you: ${banner}`);
-      // 8d the sprint tab and the search box list tickets with + queue / run now
+      // 8d the sprint chip and the search box list tickets from Jira (the search box itself: tests/window/search.js)
       await click('[data-s=filter][data-i=sprint]'); await until(`studio.filterResult && studio.filterResult.ok`);
-      const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group')?.innerText, rows: document.querySelectorAll('.s-list [data-s="run-key"], .s-list .s-ticket').length })`);
-      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '102'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
-      await until(`studio.filter === 'search' && studio.filterResult && studio.filterResult.ok`);
-      const found = await js(`JSON.stringify(studio.filterResult.tickets.map((t) => t.key))`);
-      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '9453'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
-      await until(`studio.filterResult && studio.filterResult.ok && /9453/.test(studio.filterResult.name)`);
-      const missing = await js(`document.querySelector('.s-list').innerText.replace(/\\n/g, ' ').slice(0, 160)`);
+      const sprint = await js(`JSON.stringify({ head: document.querySelector('.s-list .s-group.jira')?.innerText, rows: document.querySelectorAll('.s-list .jrow, .s-list .jknown').length })`);
+      await click('[data-s=filter][data-i=""]'); await wait(150);
+      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '102'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#s-find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await until(`studio.jira && studio.jira !== 'asking' && studio.jira.ok`);
+      const found = await js(`JSON.stringify(studio.jira.tickets.map((t) => t.key).filter((k) => k === 'SHOP-102'))`);
+      await js(`(() => { const i = document.querySelector('#s-find'); i.value = '9453'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#s-find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await until(`studio.jira && studio.jira !== 'asking' && studio.jira.ok && /9453/.test(studio.jira.name)`);
+      const missing = await js(`document.querySelector('.s-list').innerText.replace(/\\n/g, ' ').slice(0, 260)`);
       log('8d search for a missing number:', missing);
       if (!/SHOP-9453 does not exist/.test(missing)) throw new Error(`a missing ticket is not explained: ${missing}`);
       await shot('8d-search');
-      // the search box collapses to a pill in a narrow list and opens over the tabs when clicked
-      const fit = await js(`(async () => { const l = document.querySelector('.s-list'); l.style.width = '420px'; l.style.flex = '0 0 420px'; const i = document.querySelector('#s-find'); i.blur(); i.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const small = Math.round(i.getBoundingClientRect().width); i.focus(); i.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); const open = Math.round(i.getBoundingClientRect().width); return JSON.stringify({ small, open }); })()`);
-      await shot('8d-search-narrow-open');
-      await js(`(() => { const f = document.querySelector('#s-find'); f.value = '3357'; f.blur(); f.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); })()`); await wait(150); await shot('8d-search-narrow-closed');
-      const hidden = await js(`getComputedStyle(document.querySelector('#s-find')).color`);
-      await js(`(() => { const f = document.querySelector('#s-find'); f.value = ''; const l = document.querySelector('.s-list'); l.style.width = ''; l.style.flex = ''; })()`);
-      log('8d collapsed search text color:', hidden);
-      if (!/rgba\(0, 0, 0, 0\)|transparent/.test(hidden)) throw new Error(`the collapsed search box shows its text over the icon: ${hidden}`);
-      await js(`(() => { const f = document.querySelector('#s-find'); f.blur(); f.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); const l = document.querySelector('.s-list'); l.style.width = ''; l.style.flex = ''; })()`);
-      log('8d narrow search box (collapsed, opened):', fit);
-      if (!(JSON.parse(fit).small <= 40 && JSON.parse(fit).open >= 360)) throw new Error(`the search box does not collapse and open: ${fit}`);
-      await click('[data-s=filter][data-i=""]'); await wait(200);
-      log('8d sprint tab:', sprint, '| search "102":', found);
+      // the box stays open and readable in a narrow list
+      const fit = await js(`(async () => { const l = document.querySelector('.s-list'); l.style.width = '300px'; l.style.flex = '0 0 300px'; await new Promise((r) => setTimeout(r, 80)); const i = document.querySelector('#s-find'); const w = Math.round(i.getBoundingClientRect().width); const c = getComputedStyle(i).color; l.style.width = ''; l.style.flex = ''; return JSON.stringify({ w, c }); })()`);
+      await js(`(() => { studio.q = ''; studio.jira = null; renderStudio(); })()`);
+      log('8d narrow search box:', fit);
+      if (!(JSON.parse(fit).w >= 200) || /rgba\(0, 0, 0, 0\)/.test(JSON.parse(fit).c)) throw new Error(`the search box is not open and readable in a narrow list: ${fit}`);
+      log('8d sprint chip:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
       // 8d without a coordinator, the console follows the project's run: its live log, and text sent to its agent; the
       // top bar's button is now "console" and opens only that (no assistant, no activity tabs)
