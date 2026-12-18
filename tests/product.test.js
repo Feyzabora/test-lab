@@ -657,9 +657,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       coordination.rememberIn(null);
     }
     console.log('20a coordinator: started when none, a stopped one continued, never when the person stopped it, the switch is off, or one exists');
-    const held = '/data/coordination/held-by-projects.json';
+    const held = path.join(W, '.testlab', 'coordination', 'held-by-projects.json');
     const args = coord.startArgs({ mode: 'ready', cwd: W, folders: ['/other/repo', W], heldFile: held });
-    assert.deepEqual(args.slice(0, 5), ['--bg', '--add-dir', '/data/coordination', '/other/repo', '--name'], '--add-dir takes several folders, so it comes first and stops before --name');
+    assert.deepEqual(args.slice(0, 4), ['--bg', '--add-dir', '/other/repo', '--name'], 'only a project folder outside the workspace is added; --add-dir comes first and stops before --name');
+    assert.deepEqual(coord.startArgs({ mode: 'ready', cwd: W, folders: [W], heldFile: held }).slice(0, 2), ['--bg', '--name'], 'no --add-dir at all: the exchange folder is inside the workspace');
     assert.equal(args[args.indexOf('--name') + 1], 'QA Loop'); assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto', 'the permission mode Test Lab has always started the loop in');
     const ready = args.at(-1);
     for (const re of [/mode: ready/, /Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets/, /Delegate/, /Run or target tests/, /Discuss issues/, /workflow conventions/, /factory-change/, /Never write to Jira or GitHub yourself/, /\/other\/repo/, /\/work\/checkout \(this session's folder\)/]) assert(re.test(ready), `ready prompt: ${re}`);
@@ -725,28 +726,54 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(coord.requestBlocks('ok\n```to-coordinator\nRe-run stage 7\n```\n```to-agent\nx\n```'), ['Re-run stage 7']);
     const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
-    console.log('20g a start needs Claude Code to trust its folders: read from Claude Code\'s own record (never written), with the plain reason and next step');
+    console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
       assert.equal(c.trusted(cfg, '/x'), false, 'no record: not trusted');
       fs.writeFileSync(cfg, JSON.stringify({ projects: { '/w/repo': { hasTrustDialogAccepted: true }, '/w/other': { hasTrustDialogAccepted: false } } }));
       assert(c.trusted(cfg, '/w/repo') && c.trusted(cfg, '/w/repo/sub/dir'), 'a folder below a trusted one is trusted');
       assert(!c.trusted(cfg, '/w/other') && !c.trusted(cfg, '/w') && !c.trusted(cfg, '/data/coordination'));
       const before = fs.readFileSync(cfg, 'utf8'); c.trusted(cfg, '/data'); assert.equal(fs.readFileSync(cfg, 'utf8'), before, 'the check writes nothing');
-      const args = c.startArgs({ mode: 'ready', cwd: '/w/repo', checkout: '/w/repo', folders: [], heldFile: '/data/coordination/held-by-projects.json' });
-      assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo', '/data/coordination'], 'the data folder stays an added folder');
-      const t = c.explainStart({ folder: '/data/coordination', dataDir: '/data/coordination' });
-      assert(t.kind === 'trust' && /requests you send it and the status files/.test(t.why) && /trust prompt/.test(t.next));
+      const args = c.startArgs({ mode: 'ready', cwd: '/w/repo', checkout: '/w/repo', folders: [], heldFile: '/w/repo/.testlab/coordination/held-by-projects.json' });
+      assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo'], 'only the workspace needs trust');
+      const t = c.explainStart({ folder: '/w/repo', workspace: '/w/repo' });
+      assert(t.kind === 'trust' && /works in \/w\/repo/.test(t.why) && /let it use the folder/.test(t.next));
       const f = c.explainStart({ error: 'Error: something odd happened' });
       assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
       assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
-      // the trust prompt as Claude Code draws it (cursor moves between words), and screens that are not it
-      const drawn = c.readTrustScreen('\x1b[2J\x1b[H\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust the files\x1b[22m in this folder?\r\n/x\r\n\x1b[36m❯\x1b[39m 1. Yes, proceed\r\n   2. No, exit');
-      assert(drawn.prompt && drawn.yes, drawn.plain);
-      assert(!c.readTrustScreen('Welcome to Claude Code\r\nPlease sign in to continue.').prompt);
-      // Claude Code 2.1 places words with absolute columns (ESC[nG), as on the owner's machine
-      const real = c.readTrustScreen('\x1b[38;2;215;119;87mDo\x1b[4Gyou\x1b[8Gtrust\x1b[14Gthe\x1b[18Gfiles\x1b[24Gin\x1b[27Gthis\x1b[32Gfolder?\r\r\n\x1b[3G\x1b[36m❯\x1b[39m\x1b[5G1.\x1b[8GYes,\x1b[13Gproceed');
-      assert(real.prompt && real.yes, real.plain);
-      const noChosen = c.readTrustScreen('Do you trust the files in this folder?\r\n   1. Yes, proceed\r\n ❯ 2. No, exit'); assert(noChosen.prompt && !noChosen.yes, 'Yes is not the chosen answer'); }
+      // the exchange folder: inside the workspace, created on demand, excluded locally in a git checkout (never in a
+      // tracked .gitignore), the old data folder's files moved once
+      const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-ws-')); fs.mkdirSync(path.join(ws, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(ws, '.git', 'info', 'exclude'), '# local\n*.log');
+      const old = path.join(dir, 'data', 'coordination'); fs.mkdirSync(path.join(old, 'requests'), { recursive: true });
+      fs.writeFileSync(path.join(old, 'held-by-coordinator.json'), '{"tickets":[{"key":"SHOP-7"}]}'); fs.writeFileSync(path.join(old, 'requests', 'rq-1.json'), '{"id":"rq-1"}');
+      assert(!fs.existsSync(path.join(ws, '.testlab')), 'nothing before it is needed');
+      const cd = c.prepareCoordDir(ws, { legacy: old });
+      assert.equal(cd, path.join(ws, '.testlab', 'coordination'));
+      assert.equal(fs.readFileSync(path.join(cd, 'held-by-coordinator.json'), 'utf8'), '{"tickets":[{"key":"SHOP-7"}]}'); assert(fs.existsSync(path.join(cd, 'requests', 'rq-1.json')), 'the old files moved');
+      assert(!fs.existsSync(path.join(old, 'held-by-coordinator.json')) && fs.existsSync(path.join(old, 'MOVED.txt')), 'moved, not copied, and only once');
+      const ex = fs.readFileSync(path.join(ws, '.git', 'info', 'exclude'), 'utf8'); assert(/^# local\n\*\.log\n# Test Lab.*\n\/\.testlab\/\n$/.test(ex), ex);
+      fs.writeFileSync(path.join(old, 'late.json'), '{}'); c.prepareCoordDir(ws, { legacy: old });
+      assert.equal(fs.readFileSync(path.join(ws, '.git', 'info', 'exclude'), 'utf8'), ex, 'excluded once'); assert(!fs.existsSync(path.join(cd, 'late.json')), 'moved once only');
+      assert(!fs.existsSync(path.join(ws, '.gitignore')), 'no tracked .gitignore');
+      // plan B: the owner allowed it; Test Lab records the trust for that folder only, with a backup, nothing else changed
+      const cfg2 = path.join(dir, 'claude2.json'); const orig = { numStartups: 7, theme: 'dark', projects: { '/elsewhere': { allowedTools: ['Read'], hasTrustDialogAccepted: false } }, oauthAccount: { emailAddress: 'someone@example.com' } };
+      fs.writeFileSync(cfg2, JSON.stringify(orig)); fs.chmodSync(cfg2, 0o600);
+      const realWs = fs.realpathSync(ws);
+      const ok = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), now: new Date('2026-12-18T10:00:00Z') });
+      assert(ok.ok, ok.error); assert.equal(fs.readFileSync(ok.backup, 'utf8'), JSON.stringify(orig), 'a backup of the file as it was');
+      const after = JSON.parse(fs.readFileSync(cfg2, 'utf8'));
+      assert.deepEqual(after, { ...orig, projects: { ...orig.projects, [realWs]: { hasTrustDialogAccepted: true } } }, 'only that folder\'s trust is set');
+      assert.equal(fs.statSync(cfg2).mode & 0o777, 0o600, 'the file keeps its permissions'); assert(c.trusted(cfg2, ws));
+      assert.deepEqual(fs.readdirSync(dir).filter((n) => /\.tmp$/.test(n)), [], 'no temp file left');
+      // changed under it: once more from the fresh read, keeping what the other writer wrote
+      fs.writeFileSync(cfg2, JSON.stringify(orig)); let n = 0;
+      const again = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), beforeWrite: () => { if (n++ === 0) fs.writeFileSync(cfg2, JSON.stringify({ ...orig, numStartups: 8 })); } });
+      assert(again.ok && n === 2 && JSON.parse(fs.readFileSync(cfg2, 'utf8')).numStartups === 8 && c.trusted(cfg2, ws), 'the other writer\'s change is kept');
+      fs.writeFileSync(cfg2, JSON.stringify(orig));
+      const busy = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), beforeWrite: (i) => fs.writeFileSync(cfg2, JSON.stringify({ ...orig, numStartups: 10 + i })) });
+      assert(!busy.ok && /kept changing/.test(busy.error) && !c.trusted(cfg2, ws), 'a file that keeps changing is left alone');
+      fs.writeFileSync(cfg2, '{ not json');
+      const broken = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups') });
+      assert(!broken.ok && /not valid JSON/.test(broken.error) && fs.readFileSync(cfg2, 'utf8') === '{ not json', 'an unreadable file is not touched'); }
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
     const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));
     assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');
