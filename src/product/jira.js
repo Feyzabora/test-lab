@@ -71,11 +71,15 @@ function markdownToAdf(md) {
 function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 15000 }) {
   const base = baseFor(site, baseUrl);
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
-  async function call(method, path, body) {
+  // A kept-alive connection can be closed by Jira (or a proxy) just as the next call goes out on it: the call fails
+  // before it reaches Jira. A read is sent again once, on a new connection; a write never (it may have been done).
+  async function call(method, path, body, again = method === 'GET') {
     let res;
     try {
       res = await fetch(`${base}${path}`, { method, headers: { authorization: auth, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
-    } catch (err) { throw new Error(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached'); }
+    } catch (err) {
+      if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') return call(method, path, body, false);
+      throw new Error(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached'); }
     if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
     if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
     if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw new Error(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`); }
