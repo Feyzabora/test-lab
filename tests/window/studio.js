@@ -159,6 +159,17 @@ module.exports = (win, app, getProduct = () => null) => {
         await shot('12-loop-view');
         const bad = { notPage: !loop.open || loop.view !== 'loop' || !loop.list || !loop.page || loop.head !== 'Loop' || !loop.nav, intro: !/lanes named after the project's test environment/.test(loop.intro) || !loop.change, lanes: JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model), week: !/^THIS WEEK/i.test(loop.week) || !/tickets tested/.test(loop.week), keys: !loop.keys.includes('SHOP-101'), old: loop.oldBar || loop.inputs || /never poll|search ticket, title, run|titles from disk|folders ·/.test(loop.text) };
         if (Object.values(bad).some(Boolean)) throw new Error(`the Loop is not the approved page: ${JSON.stringify(bad)} ${JSON.stringify({ ...loop, text: undefined })} vs ${JSON.stringify(model)}`);
+        // 12b at 1100px beside the list: nothing in the Loop page is cut or runs past its pane, the lane names on one line
+        { const [w0, h0] = win.getContentSize(); win.setContentSize(1100, 900);
+          await until(`window.innerWidth === 1100`); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
+          const n = JSON.parse(await js(`JSON.stringify((() => { const p = document.querySelector('#studio .s-loop'); const pane = p.parentElement.getBoundingClientRect();
+            const wide = [...p.querySelectorAll('*')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > pane.right + 1).map((e) => e.className + ' ' + e.textContent.trim().slice(0, 30));
+            const cut = [...p.querySelectorAll('button, .ln, .lh, h2')].filter((e) => e.checkVisibility() && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim().slice(0, 30));
+            const wraps = [...p.querySelectorAll('.loop-row .ln')].filter((e) => e.getBoundingClientRect().height > parseFloat(getComputedStyle(e).lineHeight) * 1.5).map((e) => e.textContent.trim());
+            return { wide: wide.slice(0, 5), cut, wraps }; })())`));
+          log('12b Loop at 1100:', JSON.stringify(n)); await shot('12b-loop-1100');
+          win.setContentSize(w0, h0); await until(`window.innerWidth === ${w0}`); await js(`window.dispatchEvent(new Event('resize'))`);
+          if (n.wide.length || n.cut.length || n.wraps.length) throw new Error(`the Loop page at 1100 is cut or wraps: ${JSON.stringify(n)}`); }
         // a key opens the ticket page (Projects, that ticket, its own controls)
         await click('#studio .s-loop [data-open-key="SHOP-101"]');
         await until(`studio.view !== 'loop' && studio.sel === 'SHOP-101'`, 8000); await wait(300);
@@ -537,6 +548,11 @@ module.exports = (win, app, getProduct = () => null) => {
         // 8x (live: no severity on the bug rows) each bug row shows its severity as a chip
         const sev = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-defect')].map((r) => r.querySelector('.chip.sev')?.textContent.trim() ?? null))`));
         log('8x severity on the bug rows:', sev.join(', ')); if (sev.some((x) => x !== 'low')) throw new Error(`a bug row has no severity chip: ${sev}`);
+        // 8y the per-bug evidence: a video is a thumbnail, other files stay rows; a comment-mode bug list shows chips too
+        const per = JSON.parse(await js(`JSON.stringify((() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('[data-defect-summary]').value === 'P1 first'); const t = r.querySelector('.tile.video'); return { tile: !!t, drop: !!t?.parentElement.querySelector('[data-s=drop-defect-attachment]') }; })())`));
+        const cm = await js(`(() => { const box = document.createElement('div'); box.innerHTML = draftHtml({ key: 'SHOP-9', state: 'awaiting-approval' }, { text: 'Failed.', bugs: [{ title: 'B1', severity: 'medium' }], defects: [], attachments: [], sha: 'abcdef0123456789', verdict: 'fail' }); return [...box.querySelectorAll('.chip.sev')].map((c) => c.textContent).join(); })()`);
+        log('8y per-bug video:', JSON.stringify(per), '| comment-mode chips:', cm);
+        if (!per.tile || !per.drop || cm !== 'medium') throw new Error(`per-bug evidence is not a thumbnail, or the comment-mode list has no chip: ${JSON.stringify(per)} ${cm}`);
         if (await label() !== 'File 4 bugs') throw new Error(`the button does not count the bugs: ${await label()}`);
         const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json());
         const w0 = (await jw()).length; const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
@@ -684,6 +700,7 @@ module.exports = (win, app, getProduct = () => null) => {
         // 7b (live: "show details" replaced the steps with a flat log) the steps stay, each with its own lines under it
         const under = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-log .s-steps > li.step')].map((li) => ({ label: li.querySelector('.sl')?.textContent ?? '', lines: li.querySelectorAll('.ev').length })))`));
         log('7b details under each step:', JSON.stringify(under));
+        await shot('7b-activity-details');
         if (!under.length || !under.some((x) => /Started the run/.test(x.label)) || under.filter((x) => x.lines > 0).length < 2) throw new Error(`show details does not keep the steps with their lines under them: ${JSON.stringify(under)}`);
         await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-steps') && !document.querySelector('#studio .s-log .ev')`);
         log('7 plain activity:', plain, '| button:', btn, '→', btn2, '| details:', raw.slice(0, 120), '| hidden again:', back);
