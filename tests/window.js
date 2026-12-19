@@ -38,7 +38,10 @@ function electronBin() {
     spawnSync('/bin/cp', ['-Rc', app, path.dirname(copy)]); // APFS clone: instant, no extra space
     const plist = path.join(copy, 'Contents', 'Info.plist');
     const text = fs.readFileSync(plist, 'utf8');
-    if (!text.includes('<key>LSUIElement</key>')) fs.writeFileSync(plist, text.replace(/<dict>/, '<dict>\n\t<key>LSUIElement</key>\n\t<true/>'));
+    // its own bundle id too, so a test run never registers as the owner's Test Lab (notifications, Launch Services)
+    const marked = (text.includes('<key>LSUIElement</key>') ? text : text.replace(/<dict>/, '<dict>\n\t<key>LSUIElement</key>\n\t<true/>'))
+      .replace(/(<key>CFBundleIdentifier<\/key>\s*<string>)[^<]*(<\/string>)/, '$1com.civitas-cerebrum.testlab.windowcheck$2');
+    if (marked !== text) fs.writeFileSync(plist, marked);
     const out = path.join(copy, bin.slice(app.length));
     if (fs.existsSync(out)) return out;
   } catch { /* fall back to the shared bundle: the app still hides itself once its code runs */ }
@@ -80,6 +83,7 @@ function electronBin() {
     'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
     // a git checkout inside the (trusted) test folder, as on the live machine
     'coordinator-git': coEnv('git', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'ws-b', 'git-ws'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); return w; })(), TEST_LAB_SESSIONS_HOME: coHome('git'), TEST_LAB_USERDATA: coData('git', {}) }),
+    instance: { TEST_LAB_USERDATA: (() => { const d = path.join(T, 'userdata-instance'); fs.mkdirSync(d, { recursive: true }); return d; })() },
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
@@ -88,7 +92,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow', 'coordinator-git'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow', 'coordinator-git', 'instance'];
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });

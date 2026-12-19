@@ -28,7 +28,8 @@ async function checkClaudeKey(key) {
   }
 }
 
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null }) {
+// notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -38,7 +39,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
   const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };
-  if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ title: 'Achilles was updated', body: r.note }); }).catch(() => {});
+  if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const engine = demo ? createFakeEngine() : createEngine({ pluginPath: () => achilles.current().dir });
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site, email, token, baseUrl: jiraBase });
@@ -47,7 +48,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
   const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
-  const notify = ({ title, body }) => { try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title, body: String(body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
+  const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally

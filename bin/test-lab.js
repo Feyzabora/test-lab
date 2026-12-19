@@ -9,14 +9,17 @@ const { spawnSync } = require('node:child_process');
 
 // npm can skip package install scripts (newer npm does by default). Electron's downloads the Electron binary, so do
 // that here on first run, and apply this package's own small setup step (menu name on macOS, terminal helper).
+// TEST_LAB_BIN_DRY (the product checks): run the setup step on stand-in folders and stop before Electron
+const dry = process.env.TEST_LAB_BIN_DRY === '1';
 let electronDir;
-try { electronDir = path.dirname(require.resolve('electron/package.json')); } catch { console.error('Test Lab: Electron is missing. Reinstall with: npm install -g @civitas-cerebrum/test-lab'); process.exit(1); }
+try { electronDir = dry && process.env.TEST_LAB_ELECTRON_DIR ? process.env.TEST_LAB_ELECTRON_DIR : path.dirname(require.resolve('electron/package.json')); } catch { console.error('Test Lab: Electron is missing. Reinstall with: npm install -g @civitas-cerebrum/test-lab'); process.exit(1); }
 if (!fs.existsSync(path.join(electronDir, 'path.txt'))) {
   console.error('Test Lab: downloading Electron (first run only)…');
   const r = spawnSync(process.execPath, [path.join(electronDir, 'install.js')], { cwd: electronDir, stdio: 'inherit' });
   if (r.status !== 0 || !fs.existsSync(path.join(electronDir, 'path.txt'))) { console.error('Test Lab: the Electron download failed. Check the network and run the command again.'); process.exit(1); }
 }
-try { require('../scripts/dev-name.js'); } catch { /* cosmetic only */ }
+try { require('../scripts/dev-name.js').prepare(dry ? { electronDir, ptyDir: process.env.TEST_LAB_PTY_DIR, sign: false } : { electronDir }); } catch { /* cosmetic only */ }
+if (dry) process.exit(0);
 
 let electron;
 try { electron = require('electron'); } catch (err) { console.error(`Test Lab: Electron could not be loaded: ${err.message}`); process.exit(1); }

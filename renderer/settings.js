@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false }); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} }; }
@@ -62,6 +62,20 @@ function checksHtml() {
 }
 
 // The Jira queries each project picks tickets up with, and its saved filters; edited in the project's workflow step.
+// Notifications: which events Test Lab tells you about, a test notification and what macOS did with it
+function notificationsHtml() {
+  const n = sheet.notify;
+  if (!n) return '<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3><p class="dim">reading…</p></section>';
+  const t = n.test;
+  const off = t && t.state !== 'shown';
+  return `<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3>
+    <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
+    ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
+    <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">open System Settings → Notifications → Test Lab</button>` : ''}</div>
+    <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : 'Not tested yet. If notifications never appear, macOS has them off for Test Lab.'}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : ''}</p></section>`;
+}
+async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
+
 // Settings → Coordinator: the QA Loop session, the ticket watcher and whether Test Lab keeps one running
 function coordinatorHtml() {
   const h = typeof chat !== 'undefined' ? chat.health : null; if (!h) return '';
@@ -176,7 +190,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
-    body = jiraHtml() + projectHtml() + postingHtml() + coordinatorHtml() + appHtml()
+    body = jiraHtml() + projectHtml() + postingHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
       + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
@@ -259,6 +273,8 @@ document.addEventListener('click', async (e) => {
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
   else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
+  else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
+  else if (act === 'notify-system') await window.lab.notifyOpenSystem();
   else if (act === 'save') { await saveSheet(); renderSheet(); }
   else if (act === 'back') { sheet.step -= 1; sheet.note = null; renderSheet(); }
   else if (act === 'next') {
@@ -305,4 +321,25 @@ document.addEventListener('input', (ev) => {
   const k = ev.target.dataset?.q; if (!k || !sheet.qedit) return;
   const [pid, a, b] = k.split(':'); const e = sheet.qedit[pid]; if (!e) return;
   if (a === 'jql') e.jql = ev.target.value; else e.filters[Number(a.slice(1))][b] = ev.target.value;
+});
+
+document.addEventListener('change', async (e) => {
+  const k = e.target.closest?.('[data-notify-kind]');
+  if (!k) return;
+  await window.lab.notifySet(k.dataset.notifyKind, k.checked);
+  await loadNotify();
+});
+// a notification was clicked: open what it is about
+// A notification's click brings what it is about to the front: whatever else is open (Settings, the console, the
+// studio, the coordinator's question unless the click is about the coordinator) is closed first.
+window.lab.onNotificationOpen(async (t) => {
+  const keep = t?.screen === 'ticket' || t?.screen === 'studio' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
+  if (keep !== 'sheet' && sheet.mode) closeSheet();
+  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open) closeChat();
+  if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
+  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }
+  if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') openProjectTicket(t.pid, t.key);
+  else if (t?.screen === 'settings') openSettings();
+  else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
+  else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openChat(); }
 });
