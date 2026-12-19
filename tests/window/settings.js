@@ -59,6 +59,17 @@ module.exports = (win, app) => {
       log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
       if (!(global.testLabOpened ?? []).includes('x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('System Settings → Notifications was not opened');
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
+      // a notification's click brings what it is about to the front, over whatever was open (here Settings)
+      if (!(await js('!!sheet.mode'))) throw new Error('Settings is not open before the click');
+      const before = (global.testLabNotifications ?? []).length;
+      global.testLabNotify({ kind: 'update', id: 'achilles:9.9.9-check', target: { screen: 'studio' }, title: 'Achilles was updated', body: 'Version 9.9.9.' });
+      await wait(300); const upd = (global.testLabNotifications ?? []).slice(before).find((n) => /Achilles was updated/.test(n.title));
+      if (!upd) throw new Error('the update notification was not sent');
+      upd.emit('click'); await wait(500);
+      const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
+      log('17g update notification clicked with Settings open →', JSON.stringify(front));
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await win.webContents.capturePage()).toPNG());
+      if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });

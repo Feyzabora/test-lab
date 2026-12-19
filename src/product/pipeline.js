@@ -146,8 +146,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
   const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
 
-  // a run that was in flight when the app closed did not finish
-  for (const p of projects.all().projects) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } });
+  // a run that was in flight when the app closed did not finish; this start says so, once per run (it is marked now,
+  // so the next start does not tell again)
+  for (const p of projects.all().projects) {
+    const cut = [];
+    update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; cut.push(t); } });
+    for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
+  }
 
   async function poll(pid) {
     const project = projects.get(pid);

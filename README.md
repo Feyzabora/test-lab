@@ -306,7 +306,7 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 
 | Variable | Effect |
 |---|---|
-| `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). |
+| `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). Only one Test Lab runs per data folder: a second launch brings the first one's window to the front and quits. A launch that sets any other `TEST_LAB_` test variable without this one does not start (exit code 3), and neither does the window checks' copy of the app, so a test run never works on your own data. |
 | `TEST_LAB_ENGINE=fake` | A scripted engine: the same events and requests as a real run, no model and no cost (unpackaged only). |
 | `TEST_LAB_JIRA_BASE` | Send Jira requests to this base URL, for example `tests/jira-stub.js` (unpackaged only). |
 | `TEST_LAB_GITHUB_BASE` | Send pull-request comments to this GitHub API base. |
@@ -318,6 +318,7 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | `TEST_LAB_WORKSPACE` | The checkout the loop views read. |
 | `TEST_LAB_COORDINATOR_JOB` | Treat this Claude Code job as the loop's coordinator (unpackaged only). |
 | `TEST_LAB_SESSIONS_HOME` | Read Claude Code's background sessions from this folder instead of the home folder (unpackaged only). |
+| `TEST_LAB_BIN_DRY`, `TEST_LAB_ELECTRON_DIR`, `TEST_LAB_PTY_DIR` | Product checks: `bin/test-lab.js` runs its setup step (app name and id, terminal helper) on these stand-in folders and stops before starting Electron. |
 | `TEST_LAB_NOTIFY_FAIL` | Window checks: the recorded notifications report this refusal instead of being taken. |
 | `TEST_LAB_HEALTH_MS` | Check the coordinator this often instead of every 20 seconds (unpackaged only; the window checks). |
 

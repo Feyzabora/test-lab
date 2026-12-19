@@ -22,6 +22,22 @@ const loop = require('./loop');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
+// Before anything reads or writes the data folder: a test launch without its own data folder does not start, and only
+// one Test Lab runs per data folder (the lock is the data folder's own, so test copies with theirs still run). A second
+// launch on the same folder brings the running one's window to the front and quits.
+{
+  const guard = require('./guard');
+  const refusal = guard.startRefusal({ env: process.env, packaged: app.isPackaged, bundleId: guard.bundleIdOf(process.execPath) });
+  if (refusal) { console.error(`Test Lab: ${refusal}`); process.exit(3); }
+  if (!app.requestSingleInstanceLock()) { console.error('Test Lab is already running with this data folder; its window was brought to the front.'); process.exit(0); }
+  app.on('second-instance', () => {
+    global.testLabSecondLaunches = (global.testLabSecondLaunches ?? 0) + 1;
+    const w = BrowserWindow.getAllWindows()[0];
+    if (!w) return;
+    if (w.isMinimized()) w.restore();
+    if (!(!app.isPackaged && process.env.TEST_LAB_HARNESS)) { w.show(); w.focus(); }
+  });
+}
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const VENDOR = {
@@ -520,6 +536,7 @@ app.whenReady().then(() => {
     return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
+  if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
   product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
