@@ -33,16 +33,20 @@ module.exports = (win, app) => {
       await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`);
       const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql`);
       log('4 Settings shows the saved own query:', saved); check(saved === own, `the own query was not saved: ${saved}`);
+      const polledBefore = await js(`studio.status?.lastPoll ?? ''`);
       await js(`closeSheet()`); await js(`(async () => { studio.builder = null; BUILD_STEPS = LEGACY_STEPS; await loadStudio(); await S().poll(studio.pid); await loadStatus(); renderStudio(); })()`);
       // the poll's effect lands when the pipeline has written it: wait for the status to show it (no fixed sleep)
-      await until(`(async () => { await loadStatus(); return studio.status.tickets.some(t => t.state === 'skipped') && studio.status.tickets.some(t => t.state === 'queued'); })()`).catch(async (err) => { log('5 DIAG tickets:', await js(`JSON.stringify({ active: studio.status.active?.key ?? null, lastPoll: studio.status.lastPoll, lastError: studio.status.lastError, t: studio.status.tickets.map((t) => [t.key, t.state, !!t.manual, !!t.away]) })`)); throw err; }); await js(`renderStudio()`);
-      const q = JSON.parse(await js(`JSON.stringify({ queued: studio.status.tickets.filter(t => t.state === 'queued').map(t => t.key), left: studio.status.tickets.filter(t => t.state === 'skipped').map(t => t.key) })`));
+      // the poll's effect lands when the pipeline has written it: wait for this poll's record (no fixed sleep). What the
+      // own query finds is in hand (not away); what it no longer finds is away. Which state each is in depends on the
+      // checks before this one (the loop may have picked one up), so the check reads the query's effect, not a state.
+      await until(`(async () => { await loadStatus(); return (studio.status.lastPoll ?? '') > ${JSON.stringify(polledBefore)} && studio.status.tickets.some(t => t.away && t.key === 'SHOP-102') && studio.status.tickets.some(t => !t.away); })()`).catch(async (err) => { log('5 DIAG tickets:', await js(`JSON.stringify({ active: studio.status.active?.key ?? null, lastPoll: studio.status.lastPoll, lastError: studio.status.lastError, t: studio.status.tickets.map((t) => [t.key, t.state, !!t.manual, !!t.away]) })`)); throw err; }); await js(`renderStudio()`);
+      const q = JSON.parse(await js(`JSON.stringify({ queued: studio.status.tickets.filter(t => !t.away).map(t => t.key), left: studio.status.tickets.filter(t => t.away).map(t => t.key), out: studio.status.tickets.filter(t => t.state === 'skipped' && t.away).map(t => t.key) })`));
       log('5 after saving, pickup uses the own query; queue:', JSON.stringify(q.queued), '| left the query:', JSON.stringify(q.left));
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
       // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
       // the tooltip saying what that means; "left the status" is gone everywhere
       { const TIP = "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back.";
-        await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.left[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
         const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
         const loopOld = await js(`/left the status/i.test(document.body.innerText)`);
