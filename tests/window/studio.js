@@ -157,7 +157,6 @@ module.exports = (win, app, getProduct = () => null) => {
         const loop = JSON.parse(await js(`JSON.stringify({ open: studio.open, view: studio.view, list: !!document.querySelector('#studio .s-list'), page: !!document.querySelector('#studio .s-loop'), head: document.querySelector('#studio .s-loop h2')?.textContent, intro: document.querySelector('#studio .s-loop .intro')?.innerText.replace(/\\s+/g, ' ') ?? '', change: !!document.querySelector('#studio .s-loop [data-s=env-change]'), lanes: [...document.querySelectorAll('#studio .s-loop .loop-row')].map((l) => [l.dataset.lane, l.querySelector('.ln')?.textContent, l.querySelector('.lh')?.textContent ?? '', Number(l.querySelector('.lc')?.textContent)]), week: document.querySelector('#studio .s-loop .week')?.innerText ?? '', keys: [...document.querySelectorAll('#studio .s-loop [data-open-key]')].map((a) => a.dataset.openKey), inputs: document.querySelectorAll('#studio .s-loop input, #studio .s-loop select, #studio .s-loop textarea').length, oldBar: !!document.querySelector('#boardbar')?.offsetParent, text: document.body.innerText, nav: document.querySelector('#top .navtab[data-act=loop]').classList.contains('on') })`));
         const model = JSON.parse(await js(`JSON.stringify(state.model.lanes.map((l) => [l.id, l.name, l.hint ?? '']))`));
         await shot('12-loop-view');
-        log('12 old bits:', JSON.stringify({ oldBar: loop.oldBar, inputs: loop.inputs, m: loop.text.match(/.{0,40}(never poll|search ticket, title, run|titles from disk|folders ·).{0,40}/)?.[0] })); log('12 Loop page:', JSON.stringify({ ...loop, text: undefined, lanes: loop.lanes.map((l) => l.slice(0, 2).join(':') + ` ${l[3]}`) }));
         const bad = { notPage: !loop.open || loop.view !== 'loop' || !loop.list || !loop.page || loop.head !== 'Loop' || !loop.nav, intro: !/lanes named after the project's test environment/.test(loop.intro) || !loop.change, lanes: JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model), week: !/^THIS WEEK/i.test(loop.week) || !/tickets tested/.test(loop.week), keys: !loop.keys.includes('SHOP-101'), old: loop.oldBar || loop.inputs || /never poll|search ticket, title, run|titles from disk|folders ·/.test(loop.text) };
         if (Object.values(bad).some(Boolean)) throw new Error(`the Loop is not the approved page: ${JSON.stringify(bad)} ${JSON.stringify({ ...loop, text: undefined })} vs ${JSON.stringify(model)}`);
         // a key opens the ticket page (Projects, that ticket, its own controls)
@@ -535,6 +534,9 @@ module.exports = (win, app, getProduct = () => null) => {
         const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { rowButtons: [...d.querySelectorAll('.s-defect .s-dacts button')].map((b) => b.textContent.trim()).filter((x, i, a) => a.indexOf(x) === i), ticks: d.querySelectorAll('input[type=checkbox]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | '), fp: document.querySelector('#studio #pin .fp')?.textContent ?? '' }; })())`));
         log('8v the draft offers:', JSON.stringify(view), '| button:', await label());
         if (view.rowButtons.join() !== "don't file" || view.ticks !== 0 || !/restore/i.test(view.dropTip) || !/^draft [0-9a-f]{4}·[0-9a-f]{4}$/.test(view.fp) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`a bug row offers more than "don't file", or the draft lacks its fingerprint, or the note shows full paths: ${JSON.stringify(view)}`);
+        // 8x (live: no severity on the bug rows) each bug row shows its severity as a chip
+        const sev = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-defect')].map((r) => r.querySelector('.chip.sev')?.textContent.trim() ?? null))`));
+        log('8x severity on the bug rows:', sev.join(', ')); if (sev.some((x) => x !== 'low')) throw new Error(`a bug row has no severity chip: ${sev}`);
         if (await label() !== 'File 4 bugs') throw new Error(`the button does not count the bugs: ${await label()}`);
         const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json());
         const w0 = (await jw()).length; const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
@@ -658,6 +660,12 @@ module.exports = (win, app, getProduct = () => null) => {
           await until(`!!(${btn})`); const label0 = await js(`${btn}.textContent.trim()`);
           await js(`${btn}.click()`); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name)) && /don't attach/.test((${btn})?.textContent ?? '')`);
           const s1 = await sha(); const label1 = await js(`${btn}.textContent.trim()`);
+          // 6c (live: the draft listed attachments as file names) an attached picture shows as a thumbnail in the draft, opening the viewer
+          await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`); await wait(100);
+          const thumb = JSON.parse(await js(`JSON.stringify((() => { const t = [...document.querySelectorAll('#studio .s-draft .s-atts .tile')].find((x) => /viewer-shot/.test(x.title)); return { tile: !!t, img: !!t?.querySelector('img'), w: Math.round(t?.getBoundingClientRect().width ?? 0), drop: !!t?.parentElement.querySelector('[data-s=drop-attachment]') }; })())`));
+          log('6c the draft shows the attachment as:', JSON.stringify(thumb));
+          if (!thumb.tile || !thumb.img || thumb.w < 80 || !thumb.drop) throw new Error(`an attached picture is not a thumbnail in the draft: ${JSON.stringify(thumb)}`);
+          await js(`(() => { studio.pane = 'evidence'; renderStudio(); })()`); await until(`!!(${btn})`);
           await js(`${btn}.click()`); await until(`!studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name))`);
           const s2 = await sha(); const w1 = await jw();
           log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
@@ -673,6 +681,10 @@ module.exports = (win, app, getProduct = () => null) => {
         const btn = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
         await click('#studio [data-s=tools]'); const raw = await until(`(() => { const w = [...document.querySelectorAll('#studio .s-log .ev .who')].map((e) => e.textContent); return w.length ? w.join(' > ') : null; })()`);
         const btn2 = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
+        // 7b (live: "show details" replaced the steps with a flat log) the steps stay, each with its own lines under it
+        const under = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-log .s-steps > li.step')].map((li) => ({ label: li.querySelector('.sl')?.textContent ?? '', lines: li.querySelectorAll('.ev').length })))`));
+        log('7b details under each step:', JSON.stringify(under));
+        if (!under.length || !under.some((x) => /Started the run/.test(x.label)) || under.filter((x) => x.lines > 0).length < 2) throw new Error(`show details does not keep the steps with their lines under them: ${JSON.stringify(under)}`);
         await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-steps') && !document.querySelector('#studio .s-log .ev')`);
         log('7 plain activity:', plain, '| button:', btn, '→', btn2, '| details:', raw.slice(0, 120), '| hidden again:', back);
         await shot('7-plain-activity');

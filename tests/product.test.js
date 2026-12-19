@@ -209,6 +209,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(jira.writes.length, n1, 'nothing is posted before approval');
     const D = tk.draft;
     assert.equal(D.defects.length, 2); assert(D.defects.every((x) => x.type === 'Rework' && x.parent === 'SHOP-102' && x.labels[0] === 'qa-found'));
+    assert.deepEqual(D.defects.map((x) => x.severity), ['high', 'low'], 'a run\'s bugs keep their severity for the draft rows'); console.log('6s run bugs keep their severity:', D.defects.map((x) => x.severity).join(', '));
     assert.deepEqual(D.attachments.map((x) => x.name), ['step-1.png']); assert(D.notes.some((x) => x.includes('hosts (outside the project)') && !x.includes('/etc/')), 'a file outside the project is not attached, named without its folder');
     assert.equal(D.move, 'Rework'); assert.equal(D.pr.url, 'https://github.com/example-shop/web/pull/42');
     const dropped = pipe5.dropDefect(pid, 'SHOP-102', 1); assert(dropped.ok && dropped.sha !== D.sha, 'dropping a defect changes the fingerprint');
