@@ -21,10 +21,11 @@ const defaultPractices = () => ({ defects: { mode: 'comment', issueType: '', lin
 const copy = (o) => JSON.parse(JSON.stringify(o));
 const newStage = (tpl = {}) => ({ id: `s${Math.random().toString(36).slice(2, 8)}`, name: tpl.name ?? '', purpose: tpl.purpose ?? 'custom', statuses: [...(tpl.statuses ?? [])], types: [], subtasks: false, jql: '', onPass: '', onFail: '',
   posts: { comment: tpl.purpose !== 'prepare', defects: tpl.purpose !== 'prepare', move: false, pr: tpl.purpose === 'pre-merge' }, here: true, environment: '', instructions: '' });
-const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready to post', running: 'running', posting: 'posting', queued: 'queued', failed: "didn't finish", interrupted: "didn't finish", paused: 'paused', stopped: "didn't finish", posted: 'posted', rejected: 'rejected', skipped: 'out of scope' };
+const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready to post', running: 'running', posting: 'posting', queued: 'queued', failed: "didn't finish", interrupted: "didn't finish", paused: 'paused', stopped: "didn't finish", posted: 'posted', rejected: 'rejected', removed: 'removed from queue', skipped: 'out of scope' };
 // what a state means, where it is not plain: shown as the tooltip on its name
-const STATE_TIP = { skipped: "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back." };
-const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', paused: 'idle', stopped: 'fail', posted: 'pass', rejected: 'idle', skipped: 'idle' };
+const STATE_TIP = { skipped: "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back.",
+  removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back." };
+const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', paused: 'idle', stopped: 'fail', posted: 'pass', rejected: 'idle', removed: 'idle', skipped: 'idle' };
 
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
@@ -182,7 +183,7 @@ function showLoop(lane = null) {
 }
 // The Loop page (read-only): where auto-run puts each ticket, lanes named after the test environment, and one "this
 // week" line whose every number comes from the loop's own records or this project's posts.
-const LOOP_DONE = ['posted', 'rejected', 'skipped'];
+const LOOP_DONE = ['posted', 'rejected', 'removed', 'skipped'];
 function loopKeys(laneId) {
   const p = project(); const mine = (k) => p && String(k).split('-')[0] === p.jira.projectKey;
   const fin = new Set((studio.status?.tickets ?? []).filter((t) => LOOP_DONE.includes(t.state)).map((t) => t.key));
@@ -620,7 +621,7 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   else if (!canRun) out = '';
   else if (FINISHED.includes(t.state)) out = b('play', 'Run again', 'again');
   else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) ? b('play', 'Continue where it stopped', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
-  else out = b('play', 'Run', 'run', 'primary');
+  else out = b('play', 'Run', 'run', 'primary') + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
 }
 // the ticket's lane in the loop, by its name (the project's test env), linking to the lane
@@ -658,47 +659,8 @@ function overviewMark(t, active) {
   if (DIDNT.includes(t.state)) return ['didnt', '●', "didn't finish"];
   return null;
 }
-// The ticket's bugs, each once: those filed (from the draft or the post), those waiting to be filed with the post, those
-// only reported in the comment, and the runs' defect records (D-ids). They are joined by what names them, strongest
-// first: the Jira key; the run's defect id (kept on a filing or a bug since this build, else read from the comment's
-// line for the bug, "(D3, medium)", or from a record that names the filed key); the same title; and, between a filed
-// bug and the comment's, one title holding every word of the other (5 words or more, one candidate only). Never a
-// looser guess: two rows beat a wrong merge. state: filed, not filed, to file, proposed, in the comment, confirmed (a
-// run's record only) or not a bug.
-const normTitle = (x) => String(x ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-const titleWords = (x) => new Set(String(x ?? '').toLowerCase().replace(/\[[^\]]*\]/g, ' ').match(/[a-z0-9]+/g) ?? []);
-const dOf = (x) => /(?:^|[^\w])(D\d{1,3})$/.exec(` ${String(x ?? '').trim()}`)?.[1] ?? null;
-// a D-id named in text next to the bug: "(D3, medium)", "(SHOP-1-D3)", "D3:"
-const dIn = (text) => /\(\s*(?:[A-Z][A-Z0-9]+-\d+-)?(D\d{1,3})\b/.exec(String(text ?? ''))?.[1] ?? null;
-function holds(a, b) { // every word of the shorter title is in the longer one
-  const [x, y] = [titleWords(a), titleWords(b)].sort((m, n) => m.size - n.size);
-  return x.size >= 5 && [...x].every((w) => y.has(w));
-}
-function bugsOf(t, dd = ddOf(t)) {
-  const d = t.draft ?? {}; const rows = [];
-  const lineOf = (title) => String(d.text ?? '').split('\n').find((l) => normTitle(l).includes(normTitle(title)) && normTitle(title)) ?? '';
-  const add = (r, { loose = false } = {}) => {
-    let hit = rows.find((x) => r.key && x.key === r.key) ?? rows.find((x) => r.id && x.id === r.id) ?? rows.find((x) => normTitle(r.title) && normTitle(x.title) === normTitle(r.title) && !(r.id && x.id && r.id !== x.id));
-    if (!hit && loose) { const c = rows.filter((x) => x.loose && !(r.id && x.id && r.id !== x.id) && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
-    if (!hit) { rows.push({ ...r, loose }); return; }
-    for (const [k, v] of Object.entries(r)) if (v != null && v !== '' && (hit[k] == null || hit[k] === '')) hit[k] = v;
-    if (r.key && !hit.key) hit.key = r.key;
-  };
-  for (const w of t.posted?.writes ?? []) if (w.kind === 'defect') add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), severity: w.severity ?? null, by: w.by ?? null }, { loose: true });
-  for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true });
-  for (const x of d.defects ?? []) add({ title: x.summary, state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true });
-  for (const x of d.bugs ?? []) add({ title: x.title, state: 'in the comment', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
-  for (const b of dd?.bugs ?? []) {
-    const real = b.verdict === 'bug' || b.verdict === 'real-in-source';
-    const id = dOf(b.id);
-    // a record that names one of the filed keys is that filed bug
-    const text = [b.title, b.actual, b.question, b.nextAction].join(' ');
-    const named = b.filed?.key ?? rows.find((x) => x.key && new RegExp(`\\b${x.key}\\b`).test(text))?.key ?? null;
-    add({ title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : real ? 'confirmed' : 'not a bug', severity: b.severity && b.severity !== 'none' ? b.severity : null, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
-  }
-  // a run's record joined to a row keeps the row's title (the filed or reported one), the record's notes go in the body
-  return rows;
-}
+// The ticket's bugs, each once (renderer/bug-rows.js says how they are joined)
+function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd); }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;
@@ -713,7 +675,7 @@ function bugsHtml(t, bugs) {
     const id = `bug:${t.key}:${b.key ?? b.id ?? normTitle(b.title)}`;
     const ev = (b.run?.evidence ?? []).filter((e) => e.path); const media = ev.filter((e) => e.kind === 'image' || e.kind === 'video');
     if (studio.kept[id]) mediaList(`s-bug:${i}`, media);
-    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}` : b.id ? `the run's ${b.id}` : null, b.run?.build?.foundOn ? `on ${b.run.build.foundOn}` : null, b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
+    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}${b.run.renumberedFrom ? ` (first recorded as ${b.run.renumberedFrom})` : ''}` : b.id ? `the run's ${b.id}` : null, b.run?.build?.foundOn ? `on ${b.run.build.foundOn}` : null, b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
     const inner = studio.kept[id] ? `<div class="s-bug-body">${b.body ? `<div class="pre">${esc(b.body)}</div>` : '<div class="faint">No description was recorded.</div>'}
         ${media.length ? `<div class="egrid s-atts">${media.map((f, j) => `<div class="etile">${tile(`s-bug:${i}`, j, f)}</div>`).join('')}</div>` : ''}
         ${origin ? `<div class="faint">${esc(origin)}</div>` : ''}${b.run?.file ? `<div><button class="btn" data-view-path="${esc(b.run.file)}">raw record</button></div>` : ''}</div>` : '';
@@ -902,7 +864,7 @@ function matches(t) {
   const hay = `${t.key} ${t.summary ?? ''}`.toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
-const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', skipped: 'Out of scope' };
+const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
 // ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
 function jiraBlock(title, r) {
@@ -915,7 +877,10 @@ function jiraBlock(title, r) {
   const running = studio.status?.active?.key ?? null;
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
-    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${STATE_TIP[t.known] ? ` title="${esc(STATE_TIP[t.known])}"` : ''}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; return t.known === 'queued' ? `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>` : open; }
+    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${STATE_TIP[t.known] ? ` title="${esc(STATE_TIP[t.known])}"` : ''}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
+      // one you removed from the queue comes back with ▶ or the clock
+      if (t.known === 'removed') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
+      return open; }
     const x = t.target ?? {};
     const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
@@ -935,7 +900,7 @@ function findbarHtml(p) {
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
-  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', "DIDN'T FINISH"], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['skipped', 'OUT OF SCOPE']];
+  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', "DIDN'T FINISH"], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['removed', 'REMOVED FROM QUEUE'], ['skipped', 'OUT OF SCOPE']];
   let lastTitle = null; let list = '';
   for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state && matches(x))) {
     if (title !== lastTitle) { list += `<div class="s-group"${STATE_TIP[state] ? ` title="${esc(STATE_TIP[state])}"` : ''}>${title}</div>`; lastTitle = title; }
@@ -1081,7 +1046,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (a === 'dequeue') { const r = await act('dequeue', () => S().dequeue(pid, btn.dataset.key)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
-  if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key)); if (r?.ok !== false) await refreshFound(); return; }
+  if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key ?? studio.sel)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }

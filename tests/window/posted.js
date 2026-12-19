@@ -1,8 +1,9 @@
 // Driven by tests/window.js; fictional data only. A ticket posted by an earlier build (tests/window/posted-fixture.js):
-// 29 attachments, 4 bugs filed and 5 in the comment, about 40 phases, 137 evidence files; and a coordinator that is
-// waiting for an answer. The owner's review of the redesign on real data, items 1–8.
+// an anonymised replica of the real record: 29 attachments, 4 bugs filed by the assistant and 5 in the comment, the
+// run's defects D1–D8 (one renumbered, one only in the audit), about 250 phases, 140 evidence files; and a coordinator
+// that is waiting for an answer. The owner's review of the redesign on real data, items 1–8.
 const fs = require('node:fs'); const path = require('node:path');
-const { KEY } = require('./posted-fixture.js');
+const { KEY, PR, BUILD, HEAD, EXPECT } = require('./posted-fixture.js');
 module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
@@ -29,11 +30,11 @@ module.exports = (win, app) => {
         // 3 a posted ticket says what was tested, from its run, never "Will test" or "latest build"
         const row = await text('#s-panel [data-runrow]');
         log(`3 (${w}) the run line:`, row);
-        check(row === 'Tested: PR #31176 · build 1610011667 (e45ef2a3) · Android · UK staging', `the run line does not say what was tested (PR, build number, commit, platform, market and environment; no path): ${row}`);
+        check(row === `Tested: PR #${PR} · build ${BUILD} (${HEAD}) · Android · UK staging`, `the run line does not say what was tested (PR, build number, commit, platform, market and environment; no path): ${row}`);
         // 4 Outcome: always shown, not folded, the verdict line first
         const out = JSON.parse(await js(`JSON.stringify((() => { const s = document.querySelector('#s-outcome'); return s && { folded: !!s.closest('details') || !!document.querySelector('#s-panel details.s-old'), head: s.querySelector('h3')?.innerText.trim(), first: s.querySelector('.md')?.innerText.trim().split('\\n')[0] ?? '' }; })())`));
         log(`4 (${w}) Outcome:`, JSON.stringify(out));
-        check(out && !out.folded && out.head === 'Outcome' && /^✓ Passed: On PR #31176 \(build 1610011667, Pixel 7, UK staging\)/.test(out.first), `Outcome is not shown with its verdict line first: ${JSON.stringify(out)}`);
+        check(out && !out.folded && out.head === 'Outcome' && out.first.startsWith(`✓ Passed: On PR #${PR} (build ${BUILD}, Pixel 7, UK staging)`), `Outcome is not shown with its verdict line first: ${JSON.stringify(out)}`);
         const vocab = await js(`document.querySelector('#s-panel').innerText`);
         check(!/\bthe comment\b/i.test(vocab.split('\n').find((l) => /^the comment$/i.test(l.trim())) ?? ''), 'a "the comment" fold is still on the overview');
         await shot(`overview-${w}`);
@@ -43,9 +44,9 @@ module.exports = (win, app) => {
       const lines = JSON.parse(await js(`JSON.stringify((() => { const p = document.querySelector('#pin details.posted-fold'); const att = [...p.querySelectorAll('.pw.att')]; return { att: att.length, links: att.filter((a) => a.querySelector('[data-list]')).length, gone: att.filter((a) => !a.querySelector('[data-list]') && /no longer on disk/.test(a.innerText)).length, bugs: [...p.querySelectorAll('.pw.bug')].map((b) => b.querySelector('a.jira[data-href]')?.dataset.href ?? null) }; })())`));
       log('1 opened: attached lines, links, gone, bug links:', lines.att, lines.links, lines.gone, JSON.stringify(lines.bugs));
       check(lines.att === 29 && lines.links === 28 && lines.gone === 1 && lines.bugs.length === 4 && lines.bugs.every((u) => /\/browse\/SHOP-48\d\d$/.test(u ?? '')), `the posted lines do not all open: ${JSON.stringify(lines)}`);
-      await js(`[...document.querySelectorAll('#pin details.posted-fold .pw.att [data-list]')].find((a) => /\\.webm/.test(a.innerText)).click()`);
+      await js(`[...document.querySelectorAll('#pin details.posted-fold .pw.att [data-list]')].find((a) => /\\.mp4/.test(a.innerText)).click()`);
       await until(`!!state.viewer`); await wait(200);
-      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video') && /\\.webm$/.test(state.viewer.list[state.viewer.i].path)`);
+      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video') && /\\.mp4$/.test(state.viewer.list[state.viewer.i].path)`);
       log('1b an attached video plays in the viewer:', vid); check(vid, 'the attached video did not open in the viewer');
       await js(`state.viewer = null; showViewer()`);
       await js(`renderStudio()`); const kept = await js(`!!document.querySelector('#pin details.posted-fold')?.open`);
@@ -78,25 +79,26 @@ module.exports = (win, app) => {
       const all = await js(`document.querySelectorAll('#s-panel [data-ev]').length`); const said = Number(/\((\d+)\)/.exec(evd.all)[1]);
       log('6b all run files: link', said, '| listed', all); check(all === said && all >= 137, `all run files says ${said} and lists ${all}`);
       await click('#s-panel [data-s=all-files]'); await wait(150);
-      // 7 Bugs: one row per bug. D1–D8: four filed (two titled differently from the comment, one not in the comment at
-      // all), three only in the comment, D4 not a bug; each shows its D-id and the run's severity where Jira has none
+      // 7 Bugs: one row per bug, D1–D8. The record keeps no link from a filed bug to the run's defect: the files it
+      // carries and its words make it D3, D4, D6, D7; D1 and D8 only in the comment (the prose tags them); D2 is the
+      // audit's not-a-bug (the D2 record on disk was renumbered to D3), D5 not a bug; severity from the run's defect
       await tab('bugs');
-      const rowsOf = `[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].map((r) => ({ id: r.querySelector('summary .did')?.innerText.trim() ?? null, sev: r.querySelector('summary .chip.sev')?.innerText.trim(), state: r.querySelector('summary .bstate')?.innerText.trim(), clipped: [...r.querySelectorAll('summary .chip.sev, summary .did, summary .bstate')].some((e) => e.scrollWidth > e.clientWidth + 1) }))`;
+      const rowsOf = `[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].map((r) => ({ id: r.querySelector('summary .did')?.innerText.trim() ?? null, title: r.querySelector('summary .bt')?.innerText.trim(), sev: r.querySelector('summary .chip.sev')?.innerText.trim(), state: r.querySelector('summary .bstate')?.innerText.trim(), clipped: [...r.querySelectorAll('summary .chip.sev, summary .did, summary .bstate')].some((e) => e.scrollWidth > e.clientWidth + 1) }))`;
       for (const w of [1480, 1100]) {
         win.setContentSize(w, 900); await wait(300); await js(`renderStudio()`); await wait(150);
         const rows = JSON.parse(await js(`JSON.stringify(${rowsOf})`));
         log(`7 (${w}) bugs:`, rows.map((r) => `${r.id} ${r.sev} ${r.state}${r.clipped ? ' CLIPPED' : ''}`).join(' | '), '| tab', await js(`document.querySelector('#s-tab-bugs .n')?.innerText`));
-        const by = Object.fromEntries(rows.map((r) => [r.id, r.state]));
-        check(rows.length === 8 && JSON.stringify(rows.map((r) => r.id).sort()) === JSON.stringify(['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'])
-          && by.D2 === 'filed SHOP-4868' && by.D3 === 'filed SHOP-4869' && by.D5 === 'filed SHOP-4870' && by.D7 === 'filed SHOP-4871' && ['D1', 'D6', 'D8'].every((d) => by[d] === 'in the comment') && by.D4 === 'not a bug'
-          && rows.every((r) => r.sev && r.sev !== 'unrated' && !r.clipped) && (await js(`document.querySelector('#s-tab-bugs .n')?.innerText`)) === '8', `the bugs are not one row each: ${JSON.stringify(rows)}`);
+        const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+        const wrong = Object.entries(EXPECT).filter(([id, [state, sev]]) => by[id]?.state !== state || by[id]?.sev !== sev).map(([id]) => id);
+        check(rows.length === 8 && !wrong.length && /client metadata id/.test(by.D2?.title ?? '') && /Payment Pending/.test(by.D3?.title ?? '') && !/Payment Pending/.test(by.D2?.title ?? '')
+          && rows.every((r) => !r.clipped) && (await js(`document.querySelector('#s-tab-bugs .n')?.innerText`)) === '8', `the bugs are not one row each (wrong: ${wrong.join(', ')}): ${JSON.stringify(rows)}`);
       }
-      await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((r) => /D7/.test(r.querySelector('summary').innerText)).querySelector('summary').click()`); await wait(250);
-      const open = await js(`(() => { const r = [...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D7/.test(x.querySelector('summary').innerText)); return JSON.stringify({ open: r.open, body: /Steps/.test(r.querySelector('.s-bug-body')?.innerText ?? ''), thumbs: r.querySelectorAll('.tile').length, origin: /found by the run as D7/.test(r.innerText) }); })()`);
+      await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((r) => /D3/.test(r.querySelector('summary .did')?.innerText ?? '')).querySelector('summary').click()`); await wait(250);
+      const open = await js(`(() => { const r = [...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D3/.test(x.querySelector('summary .did')?.innerText ?? '')); return JSON.stringify({ open: r.open, body: /Steps/.test(r.querySelector('.s-bug-body')?.innerText ?? ''), thumbs: r.querySelectorAll('.tile').length, origin: /found by the run as D3 \\(first recorded as D2\\)/.test(r.innerText) }); })()`);
       log('7b a bug opens to its description, evidence and origin:', open); check(Object.values(JSON.parse(open)).every((v) => v === true || v > 0), `the bug row does not open to its details: ${open}`);
-      await js(`renderStudio()`); const still = await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D7/.test(x.querySelector('summary').innerText)).open`); log('7c an opened bug stays open through a redraw:', still); check(still, 'the opened bug closed on a redraw');
+      await js(`renderStudio()`); const still = await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D3/.test(x.querySelector('summary .did')?.innerText ?? '')).open`); log('7c an opened bug stays open through a redraw:', still); check(still, 'the opened bug closed on a redraw');
       const fin = await js(`(() => { const s = plainSteps(studio.events, { state: 'posted', bugs: bugsOf(ticket(), studio.det?.d).filter((b) => b.state !== 'not a bug').length }); return s.at(-1).label; })()`);
-      log('7d the timeline\'s last line counts the bugs (not the one that is not a bug):', fin); check(fin === 'Finished: 7 bugs found', `the finished line counts other bugs: ${fin}`);
+      log('7d the timeline\'s last line counts the bugs (not the one that is not a bug):', fin); check(fin === 'Finished: 6 bugs found', `the finished line counts other bugs: ${fin}`);
       await shot('bugs');
       // 8 the coordinator pill says what for, and the console says it on one line at the top
       await until(`!document.querySelector('#health')?.hidden && /question/.test(document.querySelector('#health').innerText)`, 10000);
