@@ -27,6 +27,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal(listed.length, 150, 'every page of projects'); assert(listed.some((x) => x.key === 'SHOP'), 'a project past the first 100 is listed');
   assert.equal((await client.team('BIG')).length, 450, 'every page of assignable people');
   console.log('1a project list: all 150 projects over two pages, SHOP (past the first 100) included; all 450 assignable people over three pages');
+  { // 1r a kept-alive connection the server closes just as the next call goes out on it (the server's idle timer fires
+    // late, after a busy stretch: here 3 s of work, one turn of the loop, 3 s more, the next call in the same tick). The
+    // call never reached Jira: a read is sent again once, on a new connection; a write is not (it may have been done)
+    const busy = (ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { /* synchronous work */ } };
+    await client.search('project = "SHOP"', 5); busy(3000); await wait(10); busy(3000);
+    assert((await client.search('project = "SHOP"', 5)).length, 'a read over a connection the server just closed is sent again');
+    const http = require('node:http'); let n = 0; const seen = [];
+    const drop = http.createServer((req, res) => { n += 1; seen.push(req.method); if (n === 2 || n === 4) { req.socket.destroy(); return; } res.setHeader('content-type', 'application/json'); res.end('{"accountId":"u1","displayName":"Tess Tester","key":"SHOP-1","id":"1"}'); });
+    await new Promise((r) => drop.listen(0, '127.0.0.1', r));
+    const dc = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: `http://127.0.0.1:${drop.address().port}` });
+    await dc.myself(); assert.equal((await dc.myself()).name, 'Tess Tester', 'a dropped read is sent again'); assert.deepEqual(seen, ['GET', 'GET', 'GET']);
+    await assert.rejects(() => dc.comment('SHOP-1', 'x'), /could not be reached/, 'a dropped write is not sent twice'); assert.deepEqual(seen.slice(3), ['POST']);
+    drop.close();
+    console.log('1r a connection the server closes under a call: a read is sent again once, a write never twice');
+  }
   // a project whose hand-over status is "Ready to deploy" and whose only other done status is "Done"
   const fakeJira = (names) => ({ statuses: async () => [{ type: 'Task', subtask: false, statuses: names.map(([name, category]) => ({ name, category })) }], team: async () => [], search: async () => [], userFields: async () => [], linkTypes: async () => [] });
   const rtd = await discoverJira(fakeJira([['Backlog', 'new'], ['In Progress', 'indeterminate'], ['Testing', 'indeterminate'], ['Ready to deploy', 'indeterminate'], ['Done', 'done']]), 'PAY');
