@@ -68,7 +68,9 @@ function fitStatus(el, full, short) {
   set(short); if (!over()) return done();
   top.classList.add('two-row'); set(full); if (over()) set(short); done();
 }
-window.addEventListener('resize', () => { if (typeof studio !== 'undefined' && studio.status) { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } });
+// refit when the window's width changes (a ResizeObserver also sees it in a window that is never shown)
+{ let w = 0; const refit = () => { if (innerWidth === w) return; w = innerWidth; if (typeof studio !== 'undefined') { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } };
+  window.addEventListener('resize', refit); new ResizeObserver(refit).observe(document.documentElement); }
 // the project's name once, and the select only as wide as that name
 function sizeSwitcher(sel) {
   const t = sel.selectedOptions[0]?.textContent ?? ''; const c = (sizeSwitcher.c ??= document.createElement('canvas').getContext('2d'));
@@ -76,7 +78,7 @@ function sizeSwitcher(sel) {
 }
 function renderSwitcher() {
   const el = document.getElementById('switcher'); const d = studio.data;
-  for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', b.dataset.act === 'studio' ? studio.open : !studio.open);
+  for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', (b.dataset.act === 'loop') === (studio.view === 'loop' || !studio.open));
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }

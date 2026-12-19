@@ -65,13 +65,13 @@ module.exports = (win, app) => {
       log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
       if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
       // Settings → Project: the Jira sign-in (changed here, one place) and "run setup again"
-      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=project] [data-sheet=jira-connect]')`);
-      const jr = await js(`document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' ')`);
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=jira] [data-sheet=jira-connect]')`);
+      const jr = await js(`document.querySelector('#sheet [data-group=jira]').innerText.replace(/\\s+/g, ' ')`);
       await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'wrong'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
       const bad = await js(`sheet.jira.error ?? ''`);
       await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'stub-token'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
       const good = await js(`sheet.jira.me?.name ?? sheet.jira.error`);
-      log('s6 Settings → Project Jira:', jr.slice(0, 120), '| wrong token:', bad.slice(0, 60), '| right token:', good);
+      log('s6 Settings → Jira:', jr.slice(0, 120), '| wrong token:', bad.slice(0, 60), '| right token:', good);
       if (!/shop\.atlassian\.net/.test(jr) || !/qa@example\.test/.test(jr) || !bad || good !== 'Tess Tester') throw new Error(`Settings does not hold the Jira sign-in: ${JSON.stringify({ jr, bad, good })}`);
       await click('#sheet [data-sheet=run-setup]'); await until(`!sheet.mode && !!studio.builder`);
       const again = { names: await steps(), at: await on(), kept: await js(`JSON.stringify({ repo: studio.builder.repo, trigger: studio.builder.wf.trigger })`) };

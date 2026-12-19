@@ -144,6 +144,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
+  // Settings → Project / Posting: the move after posting and whether posting asks first (the save refuses a never-touch move)
+  ipcMain.handle('studio-save-posting', safe(({ pid, posting, onPass }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const workflow = { ...p.workflow };
+    if (posting != null) workflow.posting = posting === 'auto' ? 'auto' : 'confirm';
+    if (onPass != null) workflow.onPass = String(onPass);
+    const r = projects.save({ ...p, workflow });
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });

@@ -149,26 +149,24 @@ module.exports = (win, app, getProduct = () => null) => {
       { const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
         const stop = await js(`getComputedStyle(document.querySelector('#studio [data-runrow] [aria-label="Stop"]')).color`); log('8g stop colour:', stop, '| theme red:', red);
         if (stop !== red) throw new Error(`stop is not red: ${stop}`); }
-      // 12 the header's Loop opens a read-only lane view (the old board is gone): every lane with its hint and count, a
-      // "this week" line, and ticket keys that open the ticket page in Projects, where the run controls are (8i moved:
-      // the controls are the ticket page's own, aimed at that ticket)
+      // 12 the header's Loop is a page beside the ticket list (the prototype's): the env name with "change", every lane with
+      // its hint, count and keys, one "this week" line; no old board bar, search or folder path. Keys open the ticket page
+      // in Projects, with its own run controls (8i moved there)
       {
-        await js(`document.querySelector('#top .navtab[data-act=loop]').click()`); await wait(400);
-        const loop = JSON.parse(await js(`JSON.stringify({ studio: studio.open, board: !!document.querySelector('#main .board, #view'), list: !!document.querySelector('#main .list'), lanes: [...document.querySelectorAll('#main .lane-v')].map((l) => [l.dataset.lane, l.querySelector('.lane-name')?.textContent, l.querySelector('.lane-hint')?.textContent ?? '', Number(l.querySelector('.lane-n')?.textContent)]), week: document.querySelector('#main .week')?.innerText ?? '', keys: [...document.querySelectorAll('#main .lane-v [data-open-key]')].map((a) => a.dataset.openKey), inputs: document.querySelectorAll('#main input, #main select, #main textarea').length, nav: document.querySelector('#top .navtab[data-act=loop]').classList.contains('on') })`));
-        const model = JSON.parse(await js(`JSON.stringify(state.model.lanes.filter((l) => l.id !== 'unrouted').map((l) => [l.id, l.name, l.hint ?? '']))`));
+        await js(`document.querySelector('#top .navtab[data-act=loop]').click()`); await wait(500);
+        const loop = JSON.parse(await js(`JSON.stringify({ open: studio.open, view: studio.view, list: !!document.querySelector('#studio .s-list'), page: !!document.querySelector('#studio .s-loop'), head: document.querySelector('#studio .s-loop h2')?.textContent, intro: document.querySelector('#studio .s-loop .intro')?.innerText.replace(/\\s+/g, ' ') ?? '', change: !!document.querySelector('#studio .s-loop [data-s=env-change]'), lanes: [...document.querySelectorAll('#studio .s-loop .loop-row')].map((l) => [l.dataset.lane, l.querySelector('.ln')?.textContent, l.querySelector('.lh')?.textContent ?? '', Number(l.querySelector('.lc')?.textContent)]), week: document.querySelector('#studio .s-loop .week')?.innerText ?? '', keys: [...document.querySelectorAll('#studio .s-loop [data-open-key]')].map((a) => a.dataset.openKey), inputs: document.querySelectorAll('#studio .s-loop input, #studio .s-loop select, #studio .s-loop textarea').length, oldBar: !!document.querySelector('#boardbar')?.offsetParent, text: document.body.innerText, nav: document.querySelector('#top .navtab[data-act=loop]').classList.contains('on') })`));
+        const model = JSON.parse(await js(`JSON.stringify(state.model.lanes.map((l) => [l.id, l.name, l.hint ?? '']))`));
         await shot('12-loop-view');
-        log('12 Loop view:', JSON.stringify({ ...loop, lanes: loop.lanes.map((l) => l.slice(0, 2).join(':') + ` ${l[3]}`) }));
-        if (loop.studio || loop.board || loop.list || !loop.nav || loop.inputs || JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model) || !/^This week/.test(loop.week) || !loop.keys.includes('SHOP-101')) throw new Error(`the Loop is not a read-only lane view: ${JSON.stringify(loop)} vs ${JSON.stringify(model)}`);
-        // j/k move between its keys and Enter opens the ticket page (Projects, that ticket, its own controls)
-        await js(`document.activeElement?.blur()`);
-        const first = loop.keys[0]; const idx = loop.keys.indexOf('SHOP-101');
-        for (let n = 0; n <= idx; n++) await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }))`); // the first j picks the first key
-        const focused = await js(`document.querySelector('#main [data-open-key].sel')?.dataset.openKey ?? null`);
-        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
-        await until(`studio.open && studio.sel === 'SHOP-101'`, 8000); await wait(300);
+        log('12 old bits:', JSON.stringify({ oldBar: loop.oldBar, inputs: loop.inputs, m: loop.text.match(/.{0,40}(never poll|search ticket, title, run|titles from disk|folders ·).{0,40}/)?.[0] })); log('12 Loop page:', JSON.stringify({ ...loop, text: undefined, lanes: loop.lanes.map((l) => l.slice(0, 2).join(':') + ` ${l[3]}`) }));
+        const bad = { notPage: !loop.open || loop.view !== 'loop' || !loop.list || !loop.page || loop.head !== 'Loop' || !loop.nav, intro: !/lanes named after the project's test environment/.test(loop.intro) || !loop.change, lanes: JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model), week: !/^THIS WEEK/i.test(loop.week) || !/tickets tested/.test(loop.week), keys: !loop.keys.includes('SHOP-101'), old: loop.oldBar || loop.inputs || /never poll|search ticket, title, run|titles from disk|folders ·/.test(loop.text) };
+        if (Object.values(bad).some(Boolean)) throw new Error(`the Loop is not the approved page: ${JSON.stringify(bad)} ${JSON.stringify({ ...loop, text: undefined })} vs ${JSON.stringify(model)}`);
+        // a key opens the ticket page (Projects, that ticket, its own controls)
+        await click('#studio .s-loop [data-open-key="SHOP-101"]');
+        await until(`studio.view !== 'loop' && studio.sel === 'SHOP-101'`, 8000); await wait(300);
         const ctl = await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => b.getAttribute('aria-label')))`);
-        log('12 keys:', first, '→ j ×' + (idx + 1), '→', focused, '| Enter opens:', await js(`studio.sel`), '| its controls:', ctl);
-        if (focused !== 'SHOP-101' || ctl !== JSON.stringify(['Pause', 'Stop'])) throw new Error(`the Loop's keys do not open the ticket page with its controls: ${JSON.stringify({ focused, ctl })}`);
+        const nav = await js(`document.querySelector('#top .navtab[data-act=studio]').classList.contains('on')`);
+        log('12 key opens:', await js(`studio.sel`), '| its controls:', ctl, '| Projects tab on:', nav);
+        if (ctl !== JSON.stringify(['Pause', 'Stop']) || !nav) throw new Error(`the Loop's keys do not open the ticket page with its controls: ${JSON.stringify({ ctl, nav })}`);
       }
       await vocab('a run asking permission', [/needs you/i]);
       { const labels = await js(`JSON.stringify(STATE_LABEL)`); log('1v state names:', labels); const L = JSON.parse(labels); if (L['needs-you'] !== 'needs you' || L.failed !== "didn't finish" || L.interrupted !== "didn't finish" || L['awaiting-approval'] !== 'ready to post') throw new Error(`state names are not the one vocabulary: ${labels}`); }
@@ -366,6 +364,11 @@ module.exports = (win, app, getProduct = () => null) => {
       log('9b board shows the verdict:', boardVerdict);
       if (boardVerdict !== JSON.stringify({ verdict: true, waits: true, open: true })) throw new Error(`the board ticket page does not show the verdict: ${boardVerdict}`);
       // 5 the counted button and the confirm that lists every write
+      { // a comment with bugs: the bugs are listed first and the comment says it names their keys, in the confirm and the draft
+        const c = await js(`(() => { const d = { text: 'Failed.', defects: [{ summary: 'B1 total' }, { summary: 'B2 badge' }], sha: 'abcdef0123456789', verdict: 'fail', attachments: [] }; const box = document.createElement('div'); box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, d); const items = [...box.querySelectorAll('li')].map((x) => x.textContent); box.innerHTML = draftHtml({ key: 'SHOP-9', state: 'awaiting-approval' }, d); return JSON.stringify({ items, draft: box.innerText.replace(/\\s+/g, ' ') }); })()`);
+        log('5k confirm and draft with bugs and a comment:', c);
+        const cc = JSON.parse(c);
+        if (cc.items.join(' | ') !== "File bug: B1 total | File bug: B2 badge | Comment on SHOP-9, naming the new bugs' keys" || !/keys of the new bugs are added/.test(cc.draft)) throw new Error(`the confirm or the draft does not say the comment names the new bugs: ${c}`); }
       { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
@@ -778,9 +781,9 @@ module.exports = (win, app, getProduct = () => null) => {
       // 13 the Loop's lanes are named after the project's test environment (staging here); "trunk" shows nowhere
       {
         const lanes = await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 800)); state.model = await window.lab.model(); return JSON.stringify(state.model.lanes.filter((l) => ['2', '3-trunk'].includes(l.id)).map((l) => [l.name, l.hint])); })()`);
-        await js(`(() => { closeStudio(); renderLoop(); renderSide(); renderMain(); })()`); await wait(400);
+        await js(`document.querySelector('#top .navtab[data-act=loop]').click()`); await wait(400);
         const shown = await js(`document.body.innerText`);
-        await shot('13-loop-test-env'); await js(`openStudio()`); await until(`studio.open`);
+        await shot('13-loop-test-env'); await js(`document.querySelector('#top .navtab[data-act=studio]').click()`); await until(`studio.view !== 'loop'`);
         const env = await js(`(project()?.environments ?? []).find((e) => e?.name)?.name ?? null`);
         log('13 lanes named after the test env', env, ':', lanes, '| "trunk" on screen:', /trunk/i.test(shown));
         if (lanes !== JSON.stringify([[env, `Confirm on ${env}`], [`Rework on ${env}`, `Confirm a Rework on ${env}`]]) || /trunk/i.test(shown)) throw new Error(`the Loop still says trunk, or its lanes are not named after ${env}: ${lanes}`);
@@ -811,28 +814,33 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`(() => { studio.builder ??= newBuilder(); renderStudio(); })()`); await wait(300);
         const inSetup = await js(`document.body.innerText`);
         await js(`(() => { studio.builder = null; renderStudio(); })()`);
-        await js(`(() => { closeStudio(); renderLoop(); renderSide(); renderMain(); })()`); await wait(400);
+        await js(`document.querySelector('#top .navtab[data-act=loop]').click()`); await wait(400);
         const onBoard = await js(`document.body.innerText`);
-        await js(`document.querySelector('#studio') && openStudio()`); await until(`studio.open`);
+        await js(`document.querySelector('#top .navtab[data-act=studio]').click()`); await until(`studio.view !== 'loop'`);
         const trunk = { settings: /trunk/i.test(inSettings), projects: /trunk/i.test(onProjects), setup: /trunk/i.test(inSetup), board: /trunk/i.test(onBoard) };
         log('13 Settings field:', field, '| lanes after "acceptance":', lanes, '| lane link:', link, '| "trunk" on screen:', JSON.stringify(trunk));
         const f = JSON.parse(field);
         if (!/Test environment name/.test(f.label ?? '') || f.placeholder !== 'staging' || lanes !== JSON.stringify(['acceptance', 'Rework on acceptance']) || !link || !/^lane: /.test(JSON.parse(link).text) || /trunk/i.test(JSON.parse(link).text) || Object.values(trunk).some(Boolean)) throw new Error(`the test environment name does not rename everything: ${JSON.stringify({ field, lanes, link, trunk })}`);
         // the link opens the lane
         await js(`document.querySelector('#studio [data-s=lane]').click()`); await wait(400);
-        const opened = await js(`JSON.stringify({ studio: studio.open, lane: state.lane })`);
+        const opened = await js(`JSON.stringify({ view: studio.view, lane: document.querySelector('#studio .s-loop .loop-row.on')?.dataset.lane ?? null })`);
         log('13 the lane link opens:', opened);
-        if (JSON.parse(opened).lane !== JSON.parse(link).lane) throw new Error(`the lane link does not open its lane: ${opened}`);
+        if (JSON.parse(opened).view !== 'loop' || JSON.parse(opened).lane !== JSON.parse(link).lane) throw new Error(`the lane link does not open its lane: ${opened}`);
         // a ticket no project owns (OPS-7, in the loop's lanes) opens in the ticket page too, read-only, never the old side pane
-        await js(`(() => { closeStudio(); renderMain(); })()`); await wait(300);
-        await js(`document.querySelector('#main [data-open-key="OPS-7"]').click()`); await wait(600);
+        // a ticket this project has posted is out of the lanes (done), whatever the run's record still says
+        { const posted = await js(`JSON.stringify(studio.status.tickets.filter((t) => ['posted', 'rejected', 'skipped'].includes(t.state)).map((t) => t.key))`);
+          const inLanes = await js(`JSON.stringify([...document.querySelectorAll('#studio .s-loop [data-open-key]')].map((a) => a.dataset.openKey))`);
+          const items = await js(`JSON.stringify(state.model.items.filter((i) => i.status !== 'done').map((i) => i.ticket))`);
+          log('5b posted:', posted, '| loop items not done:', items, '| keys on the Loop:', inLanes);
+          const both = JSON.parse(posted).filter((k) => JSON.parse(inLanes).includes(k)); if (both.length) throw new Error(`posted tickets still listed in the Loop's lanes: ${both}`); }
+        await js(`document.querySelector('#studio .s-loop [data-open-key="OPS-7"]').click()`); await wait(600);
         const foreign = JSON.parse(await js(`JSON.stringify({ studio: studio.open, head: document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? '', tabs: [...document.querySelectorAll('#studio [role=tab]')].map((b) => b.dataset.tab), side: !document.querySelector('#detail').hidden, run: !!document.querySelector('#studio .runctl') })`));
         await shot('13-foreign-ticket');
         log('4 a ticket no project owns:', JSON.stringify(foreign));
         if (!foreign.studio || !/OPS-7/.test(foreign.head) || !/No project runs this ticket/.test(foreign.head) || foreign.side || foreign.run || JSON.stringify(foreign.tabs) !== JSON.stringify(['overview', 'scenarios', 'evidence', 'bugs', 'docs'])) throw new Error(`a ticket no project owns does not open in the ticket page: ${JSON.stringify(foreign)}`);
         await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
         if (await js(`!!studio.foreign`)) throw new Error('Esc does not leave the ticket page of a ticket no project owns');
-        await js(`(async () => { state.lane = null; await window.lab.studio.saveTestEnv({ pid: studio.pid, name: '' }); openStudio(); })()`); await until(`studio.open && state.model.lanes.some((l) => l.name === 'staging')`, 8000);
+        await js(`(async () => { state.lane = null; await window.lab.studio.saveTestEnv({ pid: studio.pid, name: '' }); document.querySelector('#top .navtab[data-act=studio]').click(); })()`); await until(`studio.open && studio.view !== 'loop' && state.model.lanes.some((l) => l.name === 'staging')`, 8000);
       }
       // 3k every key the shortcuts list names works from Projects: j/k move, r is the run control, c the console, ","
       // Settings, Esc closes what is open; a key the list does not name does nothing there
