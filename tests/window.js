@@ -112,13 +112,16 @@ function electronBin() {
   if ((only.includes('coordinator') || only.includes('coordinator-project')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'coordinator', 'coordinator-continue', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-allow', 'coordinator-git', 'instance'];
+  // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
+  // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       // the owner's case: the project watches Jira, so the project's status is what the header would show
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });

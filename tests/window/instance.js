@@ -11,7 +11,7 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const launch = (env, ms = 30000) => new Promise((resolve) => {
     const safe = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-instance-'));
-    const child = spawn(process.execPath, [app.getAppPath(), `--user-data-dir=${safe}`], { env: { ...env, TEST_LAB_INSTANCE_CHILD: '1' } });
+    const child = spawn(process.execPath, ['--use-mock-keychain', app.getAppPath(), `--user-data-dir=${safe}`], { env: { ...env, TEST_LAB_INSTANCE_CHILD: '1' } });
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     const timer = setTimeout(() => child.kill('SIGKILL'), ms);
     child.on('exit', (code) => { clearTimeout(timer); resolve({ code, out, wrote: fs.readdirSync(safe).filter((f) => !/^(Singleton|Crashpad|DevToolsActivePort)/.test(f)) }); });

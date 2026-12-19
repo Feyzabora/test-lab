@@ -38,7 +38,8 @@
     "postinstall": "node scripts/dev-name.js",
     "test": "node tests/product.test.js",
     "test:window": "node tests/window.js",
-    "prepare:npm": "node scripts/npm-package.js"
+    "prepare:npm": "node scripts/npm-package.js",
+    "test:fresh": "node tests/fresh-install.js"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
