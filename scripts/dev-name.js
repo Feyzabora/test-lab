@@ -16,33 +16,41 @@ function brandPlist(text, id = BUNDLE_ID) {
   if (!out.includes('<key>CFBundleDisplayName</key>')) out = out.replace(/(<key>CFBundleName<\/key>\s*<string>Test Lab<\/string>)/, '$1\n\t<key>CFBundleDisplayName</key>\n\t<string>Test Lab</string>');
   return out;
 }
-module.exports = { brandPlist, BUNDLE_ID };
-if (require.main === module && process.platform === 'darwin') {
-  try {
-    // electron may sit in this package's node_modules or, when installed from npm, in a parent one
-    const dir = path.dirname(require.resolve('electron/package.json', { paths: [path.join(__dirname, '..')] }));
-    const from = path.join(dir, 'dist', 'Electron.app');
-    const to = path.join(dir, 'dist', 'Test Lab.app');
-    const pathTxt = path.join(dir, 'path.txt');
-    if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
-    if (fs.existsSync(to)) {
-      const want = 'Test Lab.app/Contents/MacOS/Electron';
-      try { if (fs.readFileSync(pathTxt, 'utf8').trim() !== want) fs.writeFileSync(pathTxt, want); } catch { fs.writeFileSync(pathTxt, want); }
-      const plist = path.join(to, 'Contents', 'Info.plist');
-      const before = fs.readFileSync(plist, 'utf8');
-      const after = brandPlist(before);
-      if (after !== before) {
-        fs.writeFileSync(plist, after);
-        // seal the changed Info.plist into the bundle's (ad hoc) signature, so macOS takes the new id as the app's own
-        try { require('node:child_process').execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', to], { stdio: 'ignore', timeout: 60000 }); } catch { /* unsigned is still runnable */ }
+// The setup step: on macOS the renamed bundle with its own id (re-signed ad hoc, re-registered); everywhere the
+// terminal helper's execute bit. Run by npm (postinstall, prestart) as a script and by bin/test-lab.js (npx, the
+// launcher) as a function. electronDir, ptyDir: where those packages are (found from this package by default);
+// sign: false skips codesign and Launch Services (tests on a stand-in bundle).
+const resolveDir = (name) => { try { return path.dirname(require.resolve(`${name}/package.json`, { paths: [path.join(__dirname, '..')] })); } catch { return null; } };
+function prepare({ electronDir = resolveDir('electron'), ptyDir = resolveDir('node-pty'), sign = true } = {}) {
+  const done = { renamed: false, id: null, helper: false };
+  if (process.platform === 'darwin' && electronDir) {
+    try {
+      const from = path.join(electronDir, 'dist', 'Electron.app');
+      const to = path.join(electronDir, 'dist', 'Test Lab.app');
+      const pathTxt = path.join(electronDir, 'path.txt');
+      if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
+      if (fs.existsSync(to)) {
+        done.renamed = true;
+        const want = 'Test Lab.app/Contents/MacOS/Electron';
+        try { if (fs.readFileSync(pathTxt, 'utf8').trim() !== want) fs.writeFileSync(pathTxt, want); } catch { fs.writeFileSync(pathTxt, want); }
+        const plist = path.join(to, 'Contents', 'Info.plist');
+        const before = fs.readFileSync(plist, 'utf8');
+        const after = brandPlist(before);
+        if (after !== before) {
+          fs.writeFileSync(plist, after);
+          // seal the changed Info.plist into the bundle's (ad hoc) signature, so macOS takes the new id as the app's own
+          if (sign) { try { require('node:child_process').execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', to], { stdio: 'ignore', timeout: 60000 }); } catch { /* unsigned is still runnable */ } }
+        }
+        done.id = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]*)/.exec(after)?.[1] ?? null;
+        // tell Launch Services the bundle moved, so the Dock does not keep a stale name
+        if (sign) { try { require('node:child_process').execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', to], { stdio: 'ignore', timeout: 10000 }); } catch { /* cosmetic */ } }
       }
-      // tell Launch Services the bundle moved, so the Dock does not keep a stale name
-      try { require('node:child_process').execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', to], { stdio: 'ignore', timeout: 10000 }); } catch { /* cosmetic */ }
-    }
-  } catch { /* electron is not installed yet */ }
+    } catch { /* electron is not installed yet */ }
+  }
+  // the terminal's helper program loses its execute bit when package scripts are skipped at install
+  if (ptyDir) for (const arch of ['arm64', 'x64']) { try { fs.chmodSync(path.join(ptyDir, 'prebuilds', `darwin-${arch}`, 'spawn-helper'), 0o755); done.helper = true; } catch { /* another platform, or not installed yet */ } }
+  return done;
 }
 
-// The terminal's helper program loses its execute bit when package scripts are skipped at install.
-if (require.main === module) for (const arch of ['arm64', 'x64']) {
-  try { fs.chmodSync(path.join(path.dirname(require.resolve('node-pty/package.json', { paths: [path.join(__dirname, '..')] })), 'prebuilds', `darwin-${arch}`, 'spawn-helper'), 0o755); } catch { /* another platform, or not installed yet */ }
-}
+module.exports = { brandPlist, BUNDLE_ID, prepare };
+if (require.main === module) prepare();

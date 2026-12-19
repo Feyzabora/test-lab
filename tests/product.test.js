@@ -134,6 +134,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   console.log('7 loop on: picked SHOP-102 by itself; stop ->', t.state, '|', t.error);
   pipe.setOn(pid, false); pipe.close();
 
+  // 7b a run that was going when Test Lab closed: the next start says so once (the Settings hint promises it)
+  { const d7 = `${dir}/state7b`; fs.mkdirSync(path.join(d7, pid), { recursive: true });
+    fs.writeFileSync(path.join(d7, pid, 'state.json'), JSON.stringify({ on: false, tickets: { 'SHOP-150': { key: 'SHOP-150', state: 'running', runs: [{ id: 'SHOP-150-r1' }] }, 'SHOP-151': { key: 'SHOP-151', state: 'needs-you', runs: [{ id: 'SHOP-151-r1' }] }, 'SHOP-152': { key: 'SHOP-152', state: 'posted', runs: [] } } }));
+    const told = []; createPipeline({ dir: d7, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => told.push(n) }).close();
+    console.log('7b closed mid-run → next start tells:', told.map((n) => `${n.kind} ${n.title} → ${n.target?.screen}:${n.target?.key}`).join(' | '));
+    assert.deepEqual(told.map((n) => [n.kind, n.target?.screen, n.target?.key]), [['unfinished', 'ticket', 'SHOP-150'], ['unfinished', 'ticket', 'SHOP-151']]);
+    assert(told.every((n) => /closed while/.test(n.body) && n.id.endsWith(':interrupted')), 'it says why, once per run');
+    const again = []; createPipeline({ dir: d7, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => again.push(n) }).close();
+    assert.equal(again.length, 0, 'told once, not at every start'); }
+
   // 8 auto posting
   const p2 = projects.save({ ...saved.project, id: pid, workflow: { ...saved.project.workflow, posting: 'auto' }, agent: { autonomy: 'autonomous' } }); assert(p2.ok);
   const pipe2 = createPipeline({ dir: `${dir}/state`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
@@ -832,5 +842,29 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       const noDisplay = brandPlist('<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n</dict>');
       assert(/<key>CFBundleDisplayName<\/key>\n\t<string>Test Lab<\/string>/.test(noDisplay), 'a display name is added when the bundle has none'); }
     N.after = null; const pending = nt.test({ waitMs: 1 }); timers.at(-1).f(); assert.equal((await pending).state, 'silent', 'no word from macOS: probably off'); }
+  { console.log('23 one Test Lab per data folder: a test launch without its own data folder is refused; the app setup runs from npm start and from the bin');
+    const { startRefusal } = require(`${APP}/src/guard.js`);
+    assert.equal(startRefusal({ env: {}, packaged: false, bundleId: 'com.civitas-cerebrum.testlab.dev' }), null, 'the owner\'s own launch');
+    assert.equal(startRefusal({ env: { TEST_LAB_HARNESS: 'x', TEST_LAB_USERDATA: '/tmp/u' }, packaged: false }), null, 'a test launch with its own data folder');
+    assert(/TEST_LAB_ENGINE/.test(startRefusal({ env: { TEST_LAB_ENGINE: 'fake' }, packaged: false })), 'part of a test setup without its data folder is refused');
+    assert(/TEST_LAB_HARNESS/.test(startRefusal({ env: { TEST_LAB_HARNESS: '/h.js', TEST_LAB_CLAUDE_BIN: '/c' }, packaged: false })));
+    assert(/window-check copy/.test(startRefusal({ env: {}, packaged: false, bundleId: 'com.civitas-cerebrum.testlab.windowcheck' })), 'the window checks\' clone never runs on the owner\'s data');
+    assert.equal(startRefusal({ env: { TEST_LAB_ENGINE: 'fake' }, packaged: true }), null, 'a packaged app ignores test variables');
+    // the setup step (renamed bundle, own id, terminal helper) is a function, run by npm start and by bin/test-lab.js alike
+    const { prepare, BUNDLE_ID } = require(`${APP}/scripts/dev-name.js`);
+    const fakeElectron = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-el-')); const c = path.join(d, 'dist', 'Electron.app', 'Contents'); fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
+      fs.writeFileSync(path.join(c, 'Info.plist'), '<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n</dict>'); fs.writeFileSync(path.join(d, 'path.txt'), 'Electron.app/Contents/MacOS/Electron'); return d; };
+    const fakePty = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pty-')); const h = path.join(d, 'prebuilds', 'darwin-arm64', 'spawn-helper'); fs.mkdirSync(path.dirname(h), { recursive: true }); fs.writeFileSync(h, ''); fs.chmodSync(h, 0o644); return d; };
+    const checkDone = (el, pty) => {
+      if (process.platform === 'darwin') {
+        const plist = fs.readFileSync(path.join(el, 'dist', 'Test Lab.app', 'Contents', 'Info.plist'), 'utf8');
+        assert(plist.includes(BUNDLE_ID) && fs.readFileSync(path.join(el, 'path.txt'), 'utf8').startsWith('Test Lab.app'), 'renamed, with its own id');
+      }
+      assert.equal(fs.statSync(path.join(pty, 'prebuilds', 'darwin-arm64', 'spawn-helper')).mode & 0o777, 0o755, 'the terminal helper can run');
+    };
+    { const el = fakeElectron(); const pty = fakePty(); prepare({ electronDir: el, ptyDir: pty, sign: false }); checkDone(el, pty); }
+    { const el = fakeElectron(); const pty = fakePty();
+      const r = require('node:child_process').spawnSync(process.execPath, [`${APP}/bin/test-lab.js`], { env: { ...process.env, TEST_LAB_BIN_DRY: '1', TEST_LAB_ELECTRON_DIR: el, TEST_LAB_PTY_DIR: pty }, encoding: 'utf8', timeout: 30000 });
+      assert.equal(r.status, 0, r.stderr); checkDone(el, pty); } }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
