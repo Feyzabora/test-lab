@@ -669,16 +669,34 @@ function bugStateHtml(b) {
   if (b.state === 'to file') return '<span class="faint">filed with the post</span>';
   return `<span class="faint">${esc(b.state)}</span>`;
 }
+// A bug's files: one filed in Jira lists exactly what was attached to it (the post's or the filing's record), found on
+// disk by name; one not filed keeps the run's evidence for it (or the files proposed with it).
+function bugFiles(t, b) {
+  const dd = ddOf(t); const d = t.draft ?? {};
+  const sent = b.state === 'filed' && b.key ? [...new Set([...(t.posted?.writes ?? []).filter((w) => w.kind === 'attachment' && w.ok && w.key === b.key).map((w) => w.name), ...(d.filed ?? []).filter((x) => x.key === b.key).flatMap((x) => (x.attachments ?? []).map((a) => a.name))])] : [];
+  const known = [...(b.run?.evidence ?? []), ...(dd?.files ?? []), ...(d.attachments ?? []), ...(d.filed ?? []).flatMap((x) => x.attachments ?? [])].filter((x) => x?.path);
+  if (sent.length) return sent.map((name) => { const f = known.find((x) => x.name === name); return { name, path: f?.path ?? null, kind: viewKind(name), size: f?.size ?? null, ref: name }; });
+  if (b.attachments?.length) return b.attachments.map((a) => ({ name: a.name, path: a.path ?? null, kind: viewKind(a.name), size: a.size ?? null, ref: a.name }));
+  return (b.run?.evidence ?? []).filter((e) => e.path).map((e) => ({ ...e, kind: viewKind(e.name) }));
+}
+// where a bug was found: the parsed build ("on PR #N · build B (sha)"), never the text or a path; the PR is the
+// ticket's when the record does not name it and the build is the one tested
+function foundOnText(t, foundOn) {
+  const x = buildOf(foundOn); if (!x) return null;
+  const pr = x.pr ?? (t.tested?.pr && x.number && String(t.tested.build ?? '').includes(x.number) ? t.tested.pr : null);
+  return `on ${[pr ? `PR ${pr}` : null, x.text].filter(Boolean).join(' · ')}`;
+}
 function bugsHtml(t, bugs) {
   if (!bugs.length) return '<div class="dim">No bugs on this ticket.</div>';
   return `<div class="s-bugs">${bugs.map((b, i) => {
     const id = `bug:${t.key}:${b.key ?? b.id ?? normTitle(b.title)}`;
-    const ev = (b.run?.evidence ?? []).filter((e) => e.path); const media = ev.filter((e) => e.kind === 'image' || e.kind === 'video');
-    if (studio.kept[id]) mediaList(`s-bug:${i}`, media);
-    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}${b.run.renumberedFrom ? ` (first recorded as ${b.run.renumberedFrom})` : ''}` : b.id ? `the run's ${b.id}` : null, b.run?.build?.foundOn ? `on ${b.run.build.foundOn}` : null, b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
+    const files = bugFiles(t, b); const media = files.filter((f) => f.path && (f.kind === 'image' || f.kind === 'video')); const rest = files.filter((f) => !media.includes(f));
+    if (studio.kept[id]) { mediaList(`s-bug:${i}`, media); mediaList(`s-bug-rest:${i}`, rest); }
+    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}${b.run.renumberedFrom ? ` (first recorded as ${b.run.renumberedFrom})` : ''}` : b.id ? `the run's ${b.id}` : null, foundOnText(t, b.run?.build?.foundOn), b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
     const inner = studio.kept[id] ? `<div class="s-bug-body">${b.body ? `<div class="pre">${esc(b.body)}</div>` : '<div class="faint">No description was recorded.</div>'}
-        ${media.length ? `<div class="egrid s-atts">${media.map((f, j) => `<div class="etile">${tile(`s-bug:${i}`, j, f)}</div>`).join('')}</div>` : ''}
-        ${origin ? `<div class="faint">${esc(origin)}</div>` : ''}${b.run?.file ? `<div><button class="btn" data-view-path="${esc(b.run.file)}">raw record</button></div>` : ''}</div>` : '';
+        ${media.length ? `<div class="egrid s-atts">${media.map((f, j) => `<div class="etile" data-bugfile="${esc(f.name)}">${tile(`s-bug:${i}`, j, f)}</div>`).join('')}</div>` : ''}
+        ${rest.length ? `<div class="flist">${rest.map((f, j) => (f.path ? `<div class="erow" data-bugfile="${esc(f.name)}">${fileRow(`s-bug-rest:${i}`, j, f)}</div>` : `<div class="frow faint" data-bugfile="${esc(f.name)}"><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}
+        ${origin ? `<div class="faint s-bug-origin">${esc(origin)}</div>` : ''}${b.run?.file ? `<div><button class="btn" data-view-path="${esc(b.run.file)}">raw record</button></div>` : ''}</div>` : '';
     return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}${b.id ? `<span class="did" title="The run's defect id">${esc(b.id)}</span>` : ''}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span></summary>${inner}</details>`;
   }).join('')}</div>${t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : ''}`;
 }

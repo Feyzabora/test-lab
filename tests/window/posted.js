@@ -3,7 +3,7 @@
 // run's defects D1–D8 (one renumbered, one only in the audit), about 250 phases, 140 evidence files; and a coordinator
 // that is waiting for an answer. The owner's review of the redesign on real data, items 1–8.
 const fs = require('node:fs'); const path = require('node:path');
-const { KEY, PR, BUILD, HEAD, EXPECT } = require('./posted-fixture.js');
+const { KEY, PR, BUILD, HEAD, EXPECT, FILED_FILES, GONE_NAME } = require('./posted-fixture.js');
 module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
@@ -96,6 +96,17 @@ module.exports = (win, app) => {
       await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((r) => /D3/.test(r.querySelector('summary .did')?.innerText ?? '')).querySelector('summary').click()`); await wait(250);
       const open = await js(`(() => { const r = [...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D3/.test(x.querySelector('summary .did')?.innerText ?? '')); return JSON.stringify({ open: r.open, body: /Steps/.test(r.querySelector('.s-bug-body')?.innerText ?? ''), thumbs: r.querySelectorAll('.tile').length, origin: /found by the run as D3 \\(first recorded as D2\\)/.test(r.innerText) }); })()`);
       log('7b a bug opens to its description, evidence and origin:', open); check(Object.values(JSON.parse(open)).every((v) => v === true || v > 0), `the bug row does not open to its details: ${open}`);
+      // 7e a filed bug's files are exactly those attached to it in Jira (D3's record names other files: its own evidence);
+      // one gone from disk says so; where it was found is the parsed build, never a path
+      const bugOf = (id) => `[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => x.querySelector('summary .did')?.innerText.trim() === '${id}')`;
+      const filesOf = (id) => js(`JSON.stringify((() => { const r = ${bugOf(id)}; return { files: [...r.querySelectorAll('[data-bugfile]')].map((f) => f.dataset.bugfile), gone: [...r.querySelectorAll('[data-bugfile]')].filter((f) => /no longer on disk/.test(f.innerText)).map((f) => f.dataset.bugfile), origin: r.querySelector('.s-bug-origin')?.innerText.trim() ?? '' }; })())`).then(JSON.parse);
+      const d3 = await filesOf('D3');
+      log('7e D3 (filed SHOP-4868) files:', d3.files.length, JSON.stringify(d3.gone), '| origin:', d3.origin);
+      check(JSON.stringify([...d3.files].sort()) === JSON.stringify([...FILED_FILES['SHOP-4868']].sort()) && JSON.stringify(d3.gone) === JSON.stringify([GONE_NAME]), `D3 does not list what was attached to SHOP-4868: ${JSON.stringify(d3)}`);
+      check(d3.origin.includes(`on PR #${PR} · build ${BUILD} (${HEAD})`) && !/[~/]Library|Caches|\/Users\//.test(d3.origin), `the origin does not name the parsed build: ${d3.origin}`);
+      await js(`${bugOf('D1')}.querySelector('summary').click()`); await wait(250);
+      const d1 = await filesOf('D1'); log('7f D1 (not filed) keeps the run\'s evidence:', JSON.stringify(d1.files));
+      check(JSON.stringify(d1.files) === JSON.stringify(['apk-manifest.txt']), `an unfiled bug does not keep the run's evidence: ${JSON.stringify(d1)}`);
       await js(`renderStudio()`); const still = await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D3/.test(x.querySelector('summary .did')?.innerText ?? '')).open`); log('7c an opened bug stays open through a redraw:', still); check(still, 'the opened bug closed on a redraw');
       const fin = await js(`(() => { const s = plainSteps(studio.events, { state: 'posted', bugs: bugsOf(ticket(), studio.det?.d).filter((b) => b.state !== 'not a bug').length }); return s.at(-1).label; })()`);
       log('7d the timeline\'s last line counts the bugs (not the one that is not a bug):', fin); check(fin === 'Finished: 6 bugs found', `the finished line counts other bugs: ${fin}`);
