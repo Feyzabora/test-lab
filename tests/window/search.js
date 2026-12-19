@@ -50,7 +50,12 @@ module.exports = (win, app) => {
       const running = await js(`studio.status.active?.key ?? null`);
       await type('110'); await key('Enter'); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-110"]')`);
       const row = (await jiraRows()).find((r) => r.key === 'SHOP-110'); log('6 unknown ticket while', running, 'runs:', row.text);
-      check(/Will test .*(staging|test env)/.test(row.text) && (!running || row.text.includes(`starts after ${running}`)) && /Test this/.test(row.text) && /Queue/.test(row.text), `an unknown ticket does not say what a run would test and when: ${row.text}`);
+      check(/Will test .*(staging|test env)/.test(row.text) && (!running || row.text.includes(`starts after ${running}`)), `an unknown ticket does not say what a run would test and when: ${row.text}`);
+      // 6i the row's actions are icon buttons like the run controls: ▶ test this, a clock with + to add to the queue;
+      // named (aria-label and tooltip), 28px or more, reachable by Tab; the text gets the width the labels took
+      const acts = JSON.parse(await js(`JSON.stringify((() => { const r = document.querySelector('#studio .jrow[data-key="SHOP-110"]'); const b = [...r.querySelectorAll('.acts button')]; return { buttons: b.map((x) => ({ s: x.dataset.s, icon: x.classList.contains('icon-btn') && !!x.querySelector('svg'), label: x.getAttribute('aria-label'), title: x.title, text: x.textContent.trim(), w: Math.round(x.getBoundingClientRect().width), h: Math.round(x.getBoundingClientRect().height), tab: x.tabIndex >= 0 && !x.disabled })), acts: Math.round(r.querySelector('.acts').getBoundingClientRect().width), text: Math.round(r.firstElementChild.getBoundingClientRect().width), row: Math.round(r.getBoundingClientRect().width) }; })())`));
+      log('6i row actions:', JSON.stringify(acts));
+      check(JSON.stringify(acts.buttons.map((b) => [b.s, b.label, b.title])) === JSON.stringify([['test-this', 'Test this', 'Test this'], ['enqueue', 'Add to queue', 'Add to queue']]) && acts.buttons.every((b) => b.icon && !b.text && b.w >= 28 && b.h >= 28 && b.tab) && acts.acts <= 72 && acts.text >= acts.row - 110, `the row's actions are not named icon buttons: ${JSON.stringify(acts)}`);
       await click('#studio .jrow[data-key="SHOP-110"] [data-s=test-this]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-110')`);
       const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
       log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
@@ -59,6 +64,14 @@ module.exports = (win, app) => {
       await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
       log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
+      // 6q queued, the same slot shows a filled clock that removes it from the queue (and the row offers to add it again)
+      await until(`!!document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]')`);
+      const deq = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, icon: !!b.querySelector('svg'), text: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) }; })())`));
+      log('6q queued → remove from queue:', JSON.stringify(deq)); check(deq.label === 'Remove from queue' && deq.title === 'Remove from queue' && deq.icon && !deq.text && deq.w >= 28 && deq.h >= 28, `a queued ticket does not offer to leave the queue: ${JSON.stringify(deq)}`);
+      await shot('search-queued');
+      await click('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); await until(`!studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
+      await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`);
+      log('  removed from the queue: the row offers Add to queue again'); 
       // 7 the empty state and the sign-in state
       await type('no such words here'); await key('Enter'); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
       const empty = await js(`document.querySelector('#studio .s-list .lnote:last-child').innerText`); log('7 empty:', empty);

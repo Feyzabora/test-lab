@@ -472,6 +472,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const tk9 = (k) => pD.status(pid).tickets.find((t) => t.key === k);
     await pD.poll(pid); await pD.enqueue(pid, 'SHOP-104');
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
+    { // remove from the queue: a ticket queued by hand and never run is gone again; one that ran keeps its record, out of the queue;
+      // the poll does not put either back; a ticket that is not queued is not touched
+      assert.equal(typeof pD.dequeue, 'function');
+      assert((await pD.enqueue(pid, 'SHOP-107')).ok); assert.equal(tk9('SHOP-107').state, 'queued');
+      assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107'), undefined, 'a hand-queued, never-run ticket is gone');
+      assert.equal(pD.dequeue(pid, 'SHOP-107').ok, false, 'nothing to remove twice');
+      await pD.poll(pid); assert.equal(tk9('SHOP-107'), undefined, 'a Jira check does not bring it back');
+    }
     assert((await pD.run(pid, 'SHOP-104')).ok); await until(() => tk9('SHOP-104').runs.at(-1)?.sessionId, 4000);
     const queuedBefore = pD.status(pid).tickets.filter((t) => t.state === 'queued').map((t) => t.key).sort().join();
     assert((await pD.pause(pid)).ok); await until(() => tk9('SHOP-104').state === 'paused', 4000);

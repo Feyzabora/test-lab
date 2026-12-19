@@ -14,6 +14,9 @@ const ICON = {
   help: '<circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4"/><circle cx="8" cy="11.6" r=".4" fill="currentColor"/>',
   search: '<circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3 14 14"/>',
   chevron: '<path d="M4.5 6.2 8 9.8l3.5-3.6"/>',
+  // a clock with a plus: add to the queue; the same clock filled: queued (removes it from the queue)
+  queue: '<circle cx="7" cy="7.4" r="5.2"/><path d="M7 4.6v2.8l1.8 1.2"/><path d="M12.6 10.4v4.2M10.5 12.5h4.2"/>',
+  queued: '<circle cx="7.6" cy="8" r="6" fill="currentColor"/><path d="M7.6 4.8v3.4l2.2 1.4" style="stroke: var(--bg, #0b0d10)"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON[name] ?? ''}</svg>`;
 // attrs: the button's action attributes, already escaped
