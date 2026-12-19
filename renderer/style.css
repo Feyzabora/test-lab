@@ -708,3 +708,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet.page ul.leaves { margin: 6px 0 0; padding-left: 18px; color: var(--dim); }
 #sheet[hidden] { display: none !important; }
 #sheet.page .s-q { border: 0; padding: 0; margin: 0; background: none; }
+/* "show details": a step's own lines under it, the step label kept */
+.s-steps .step { flex-wrap: wrap; }
+.s-steps .step-raw { flex-basis: 100%; margin: 4px 0 2px 26px; padding-left: 10px; border-left: 1px solid var(--line); font-weight: 400; }
+.s-steps .step-raw .ev { margin: 4px 0; }

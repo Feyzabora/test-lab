@@ -545,11 +545,13 @@ function requestHtml(q) {
 }
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
-function stepsHtml2(t, active) {
+// the run as plain steps; with details on, each step keeps its label and shows its own lines under it
+function stepsHtml2(t, active, details) {
   const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).length });
   if (!steps.length) return '<div class="s-steps dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
-  return `<ol class="s-steps">${steps.map((x) => `<li class="step ${x.state}"><span class="g ${g[x.state][0]}" aria-hidden="true">${g[x.state][1]}</span><span class="grow">${esc(x.label)}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>`;
+  return `<ol class="s-steps">${steps.map((x) => { const raw = details ? x.raw.map(eventHtml).join('') : '';
+    return `<li class="step ${x.state}"><span class="g ${g[x.state][0]}" aria-hidden="true">${g[x.state][1]}</span><span class="grow sl">${esc(x.label)}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span>${raw ? `<div class="step-raw">${raw}</div>` : ''}</li>`; }).join('')}</ol>`;
 }
 function eventHtml(e) {
   if (e.kind === 'tool-result' || e.kind === 'request-closed' || e.kind === 'question' || e.kind === 'permission') return '';
@@ -673,7 +675,7 @@ function ticketPane() {
   };
   const body = tab === 'overview' ? overviewHtml(t, active, canRun)
     : tab === 'assistant' ? assistantHtml(t.key)
-    : tab === 'activity' ? (studio.showTools ? `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>` : stepsHtml2(t, active))
+    : tab === 'activity' ? (studio.showTools ? `<div class="s-log">${studio.events.length ? stepsHtml2(t, active, true) : '<div class="dim">No run yet.</div>'}</div>` : stepsHtml2(t, active))
       + `
       ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`
     : tab === 'bugs' ? (bugs.length ? bugs.map((b) => `<div class="s-item"><span class="grow">${b.by === 'assistant' ? '<span class="chip info">proposed by the assistant</span> ' : ''}<b>${esc(b.title ?? '')}</b> <span class="faint">${esc(b.note)}</span>${b.url ? ` · <a class="jira" data-href="${esc(b.url)}">open in Jira</a>` : ''}</span></div>`).join('') + (t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : '') : '<div class="dim">No bugs on this ticket.</div>')
@@ -690,10 +692,21 @@ function defectHtml(t, x, i) {
   const e = studio.defectEdits[`${t.key}:${i}`];
   const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
-  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
+  const sev = x.severity ? `<span class="chip sev ${x.severity === 'critical' || x.severity === 'high' ? 'fail' : x.severity === 'medium' ? 'warn' : ''}" title="Severity">${esc(x.severity)}</span> ` : '';
+  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
+}
+// the draft's attachments: pictures and videos as the Evidence tab's thumbnails, other files as rows; each opens the viewer
+const attKind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : 'file'; };
+function draftAttachments(d) {
+  const all = d.attachments.map((x, i) => ({ ...x, i, kind: attKind(x.name) }));
+  mediaList('s-draft:att', all.map((x) => ({ path: x.path, name: x.name, size: x.size, kind: x.kind })));
+  const drop = (x) => `<button class="btn" data-s="drop-attachment" data-i="${x.i}" aria-label="Don't attach ${esc(x.name)}">don't attach</button>`;
+  const media = all.filter((x) => x.kind !== 'file'); const rest = all.filter((x) => x.kind === 'file');
+  return `${media.length ? `<div class="egrid s-atts">${media.map((x) => `<div class="etile on">${tile('s-draft:att', x.i, x)}${drop(x)}</div>`).join('')}</div>` : ''}
+    ${rest.map((x) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${x.i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span>${drop(x)}</div>`).join('')}`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
 // The one button that posts says what it sends, counted from the draft the post gate checks.
@@ -730,7 +743,7 @@ function draftHtml(t, d) {
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><span class="faint">Not filed</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
-    ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
+    ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
     <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : esc(postLabel(d))}</button><button class="btn" data-s="reject">Don't post</button></div></div>`;
