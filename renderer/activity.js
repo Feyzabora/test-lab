@@ -48,6 +48,38 @@
     else { if (turn.length && steps.length) steps.at(-1).raw.push(...turn); if (steps.length && ['running', 'needs-you', 'posting'].includes(state)) steps.at(-1).state = 'now'; }
     return steps;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { plainSteps };
-  else root.plainSteps = plainSteps;
+  // The run as stage blocks: every phase belongs to a stage of the pipeline (setup, scenarios, build, testing, bug checks,
+  // report), and a stage is one row however often the run went back to it, in the order the stages first appear; the
+  // row names its phases with their counts ("Testing: run ×12, review ×9"). Your messages and problems are blocks too;
+  // finished / didn't finish stays the last row. Each block keeps its phases (steps) and every event (raw).
+  const STAGES = [['Started the run', 'Setup', 'started the run'], ['Reading the change', 'Scenarios', 'reading the change'], ['Planning the tests', 'Scenarios', 'planning the tests'],
+    ['Getting the build ready', 'Build', 'getting the build ready'], ['Running the tests', 'Testing', 'run'], ['Reviewing the results', 'Testing', 'review'],
+    ['Checking suspected bugs', 'Bug checks', 'checking suspected bugs'], ['Writing the report', 'Report', 'writing the report'], ['Something went wrong', 'Problems', 'something went wrong']];
+  function stageBlocks(steps) {
+    const blocks = []; const by = new Map();
+    for (const x of steps ?? []) {
+      const base = String(x.label).replace(/, \d+ of \d+$/, '');
+      const known = STAGES.find(([l]) => l === base);
+      const end = /^Finished|^Didn't finish/.test(x.label);
+      const stage = end ? null : known ? known[1] : /^You: /.test(x.label) ? 'Your messages' : null;
+      let b = end ? null : stage ? by.get(stage) : blocks.filter((y) => !y.end).at(-1); // an unknown phase joins the block before it
+      if (!b) {
+        b = { stage: stage ?? (end ? x.label : 'Working'), end, steps: [], raw: [], parts: new Map(), at: null, state: 'done' };
+        blocks.push(b); if (stage) by.set(stage, b);
+      }
+      b.steps.push(x); b.raw.push(...x.raw); b.at = x.at ?? b.at;
+      const part = end ? null : known ? known[2] : stage === 'Your messages' ? 'message' : null;
+      if (part) b.parts.set(part, (b.parts.get(part) ?? 0) + (x.count ?? 1));
+      if (x.state === 'now') b.state = 'now'; else if (x.state === 'failed') b.state = 'failed';
+    }
+    for (const b of blocks) {
+      const parts = [...b.parts].map(([n, c]) => `${n}${c > 1 ? ` ×${c}` : ''}`).join(', ');
+      const said = b.stage === 'Your messages' ? b.steps.reduce((n, x) => n + (x.count ?? 1), 0) : 0;
+      b.label = b.end ? b.stage : said ? (said === 1 ? 'Your message' : `Your messages ×${said}`) : parts ? `${b.stage}: ${parts}` : b.stage;
+      delete b.parts;
+    }
+    return blocks;
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { plainSteps, stageBlocks };
+  else { root.plainSteps = plainSteps; root.stageBlocks = stageBlocks; }
 })(this);

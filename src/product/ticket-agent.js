@@ -89,6 +89,7 @@ function bugTool({ pipeline, pid, key }) {
       environment: z.string().optional().describe('App id, environment, device and OS; accounts by environment variable name'),
       build: z.string().optional().describe('Builds with version numbers: the build under test and main when compared'),
       severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
+      defect: z.string().optional().describe('The run\'s defect id this bug is, as the run recorded it (e.g. "D3"), so it is shown once with what the run found'),
       severityReason: z.string().optional().describe('Why that severity, in full (who is affected, the workaround)'),
       rootCause: z.string().optional().describe('Where in the source it comes from, when known'),
       origin: z.enum(['pre-existing', 'introduced', 'undetermined']).optional().describe(`pre-existing: also happens on main; introduced: shown to come from ${key}'s change; undetermined: not shown either way`),
