@@ -385,6 +385,37 @@ module.exports = (win, app, getProduct = () => null) => {
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
       log('9b board shows the verdict:', boardVerdict);
       if (boardVerdict !== JSON.stringify({ verdict: true, waits: true, open: true })) throw new Error(`the board ticket page does not show the verdict: ${boardVerdict}`);
+      // 9c the verdict panel's layout on the ticket page, each verdict at the narrowest and a wide window: the badge
+      // stays on one line beside VERDICT, the sentence wraps in the width left, and the panel stays short
+      await js(`(() => { studio.open = false; renderStudio(); })()`); await wait(200);
+      const layout = [];
+      for (const w of [900, 1750]) {
+        win.setSize(w, 940); await wait(300);
+        layout.push(JSON.parse(await js(`(async () => {
+          await openTicket('SHOP-101'); await refreshRunCtl('SHOP-101');
+          const base = state.runCtl; const el = document.querySelector('#d-verdict'); if (!base?.t?.draft || !el) return JSON.stringify([{ w: ${w}, missing: true }]);
+          const summary = 'On PR #31176 (build 1610011667, Pixel 7, UK staging) the legacy PayPal/Braintree code is gone and the new flow works end to end; one test is flaky and the branch is behind main, so a rebase is needed before merge.';
+          const out = [];
+          for (const v of ['pass', 'fail', 'blocked']) {
+            state.runCtl = { ...base, t: { ...base.t, draft: { ...base.t.draft, verdict: v, summary } } };
+            el.innerHTML = verdictHtml();
+            const panel = el.querySelector('.s-draft.verdict'); const badge = panel.querySelector('b + .g'); const label = panel.querySelector('b');
+            const lh = parseFloat(getComputedStyle(panel).lineHeight) || parseFloat(getComputedStyle(panel).fontSize) * 1.5;
+            const b = badge.getBoundingClientRect(); const l = label.getBoundingClientRect(); const p = panel.getBoundingClientRect();
+            out.push({ w: ${w}, v, text: badge.textContent, oneLine: b.height <= lh * 1.3 && badge.scrollWidth <= Math.ceil(b.width) + 1, besideLabel: Math.abs(b.top - l.top) < lh / 2, panel: Math.round(p.height), lh: Math.round(lh) });
+          }
+          state.runCtl = base; el.innerHTML = verdictHtml();
+          return JSON.stringify(out);
+        })()`)));
+        await shot(`9c-verdict-${w}`);
+      }
+      win.setSize(1480, 940); await wait(200);
+      await js(`(() => { state.runCtl = null; closeDetail(); studio.open = true; renderStudio(); })()`); await wait(200); // the board's ticket panel closed again
+      const rows = layout.flat();
+      log('9c verdict panel layout:', JSON.stringify(rows));
+      // the panel holds: VERDICT, badge and sentence (a few lines), the waiting line, the disclosure, the button
+      const bad = rows.filter((r) => r.missing || !r.oneLine || !r.besideLabel || r.panel > r.lh * (r.w < 1200 ? 14 : 10));
+      if (bad.length) throw new Error(`the verdict badge wraps or the panel is too tall: ${JSON.stringify(bad)}`);
       // 5 the counted button and the confirm that lists every write
       { // a comment with bugs: the bugs are listed first and the comment says it names their keys, in the confirm and the draft
         const c = await js(`(() => { const d = { text: 'Failed.', defects: [{ summary: 'B1 total' }, { summary: 'B2 badge' }], sha: 'abcdef0123456789', verdict: 'fail', attachments: [] }; const box = document.createElement('div'); box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, d); const items = [...box.querySelectorAll('li')].map((x) => x.textContent); box.innerHTML = draftHtml({ key: 'SHOP-9', state: 'awaiting-approval' }, d); return JSON.stringify({ items, draft: box.innerText.replace(/\\s+/g, ' ') }); })()`);
