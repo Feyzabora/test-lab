@@ -311,6 +311,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(runs7.at(-1).resumedFrom, first.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
     console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
+  { // 13p (window loop: a query saved while auto-run's poll was out) a poll that asked Jira with the old query does not
+    // land after the new query's poll: it asks again with the query the project has now
+    const was = projects.get(pid); const issue = (key) => ({ key, summary: key, status: 'Ready for QA', type: 'Story', assignee: null });
+    const slow = { search: async (jql) => { const bugsOnly = /issuetype in \("Bug"\)/.test(jql); if (!bugsOnly) await wait(300); return bugsOnly ? [issue('SHOP-104')] : [issue('SHOP-101'), issue('SHOP-104')]; } };
+    const pP = createPipeline({ dir: `${dir}/state13p`, projects, vault, engine: createFakeEngine(), jiraFor: () => slow, onChange: () => {} });
+    await pP.poll(pid);
+    const old = pP.poll(pid); await wait(50);
+    assert(projects.save({ ...was, workflow: { ...was.workflow, jql: 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")' } }).ok);
+    await pP.poll(pid); await old;
+    const st = Object.fromEntries(pP.status(pid).tickets.map((t) => [t.key, t.state]));
+    console.log('13p a poll out when the query changed:', JSON.stringify(st));
+    assert.equal(st['SHOP-104'], 'queued'); assert.notEqual(st['SHOP-101'], 'queued', 'the old query\'s late answer re-queued a ticket the new query leaves');
+    assert(projects.save(was).ok); pP.close(); }
   // 13k the run's comment names the bugs filed with it: the bugs go first, then the one comment with their keys (no edit
   // afterwards); a comment Jira refuses after the bugs went is kept for Retry posting, never sent with the bugs again
   {

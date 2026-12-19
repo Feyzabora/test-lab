@@ -188,9 +188,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
   }
 
-  async function poll(pid) {
+  // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
+  // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
+  const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => stageJql(project, x)));
+  async function poll(pid, again = 3) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
+    const asked = pollQueries(project);
     const jira = jiraFor(project);
     // each stage this computer runs, in order; the first stage whose query finds a ticket takes it
     const found = new Map();
@@ -199,6 +203,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         for (const i of await jira.search(stageJql(project, stage), 50)) if (!found.has(i.key)) found.set(i.key, { i, stage });
       }
     } catch (err) { update(pid, (st) => { st.lastError = err.message; }); return { ok: false, error: err.message }; }
+    const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
+    if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
       st.lastPoll = now(); st.lastError = null;
       for (const { i, stage } of found.values()) {

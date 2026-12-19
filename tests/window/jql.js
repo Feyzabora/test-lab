@@ -33,7 +33,9 @@ module.exports = (win, app) => {
       await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`);
       const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql`);
       log('4 Settings shows the saved own query:', saved); check(saved === own, `the own query was not saved: ${saved}`);
-      await js(`closeSheet()`); await js(`(async () => { studio.builder = null; BUILD_STEPS = LEGACY_STEPS; await loadStudio(); await S().poll(studio.pid); await new Promise((r) => setTimeout(r, 900)); await loadStatus(); renderStudio(); })()`);
+      await js(`closeSheet()`); await js(`(async () => { studio.builder = null; BUILD_STEPS = LEGACY_STEPS; await loadStudio(); await S().poll(studio.pid); await loadStatus(); renderStudio(); })()`);
+      // the poll's effect lands when the pipeline has written it: wait for the status to show it (no fixed sleep)
+      await until(`(async () => { await loadStatus(); return studio.status.tickets.some(t => t.state === 'skipped') && studio.status.tickets.some(t => t.state === 'queued'); })()`); await js(`renderStudio()`);
       const q = JSON.parse(await js(`JSON.stringify({ queued: studio.status.tickets.filter(t => t.state === 'queued').map(t => t.key), left: studio.status.tickets.filter(t => t.state === 'skipped').map(t => t.key) })`));
       log('5 after saving, pickup uses the own query; queue:', JSON.stringify(q.queued), '| left the query:', JSON.stringify(q.left));
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
