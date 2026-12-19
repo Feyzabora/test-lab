@@ -149,7 +149,7 @@ function renderPill() {
   if (pill) {
     const h = chat.health; const w = coordWord(h);
     // the coordinator's pill: running / needs you / stopped; no coordinator session, no pill (the status line says the rest)
-    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; pill.textContent = w[1]; pill.title = h.reason ?? ''; }
+    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; pill.textContent = w[1]; pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
     if (was !== pill.hidden && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
   }
 }
@@ -162,12 +162,14 @@ const coordStopped = () => ownOf(chat.health)?.status === 'down';
 function coordWord(hh = chat.health) {
   const h = ownOf(hh);
   if (!h || !hasJob()) return null;
-  if (h.status === 'needs-you' && !h.product) return ['need', '● coordinator needs you'];
+  if (h.status === 'needs-you' && !h.product) { const n = h.questions?.length || 1; return ['need', `● coordinator: ${n} question${n === 1 ? '' : 's'}`]; }
   if (h.problem && h.status === 'down') return ['stale', `△ coordinator ${h.coordinatorLabel ?? h.label}`];
   if (h.status === 'down') return ['down', h.starting ? '○ coordinator starting' : '○ coordinator stopped'];
   if (h.status === 'stale') return ['stale', `△ coordinator ${h.label}`];
   return ['ok', '● coordinator running'];
 }
+// what the coordinator is waiting for, in its own words (the session's "needs", or its question), on one line
+const needsLine = (h) => (h?.status === 'needs-you' && !h.product ? String(h.questions?.[0]?.question ?? h.reason ?? '').replace(/\s+/g, ' ').trim() : '');
 function renderChat() {
   const el = $('#chat');
   document.body.classList.toggle('has-chat', chat.open);
@@ -184,7 +186,7 @@ function renderChat() {
   el.innerHTML = `<div class="c-head"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}">${esc(w[1])}</span>` : ''}<span class="dim c-sub">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span><span class="grow"></span>
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });

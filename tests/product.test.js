@@ -133,6 +133,27 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal([a, b].filter((x) => x.ok).length, 1, 'two approvals post once');
   assert.deepEqual(jira.writes.map((w) => w.kind), ['comment', 'attachment', 'move']); assert(adfText(jira.writes[0].body).includes('Edited by the tester')); assert(adfText(jira.writes[0].body).trimStart().startsWith('✓ Passed: Works as described.'), 'Jira gets the verdict line first'); assert.equal(jira.writes[1].name, 'step-1.png'); assert.equal(jira.writes[1].token, 'no-check'); assert.equal(jira.writes[2].to, 'Tested');
   t = pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101'); assert.equal(t.state, 'posted'); assert.equal(t.posted.movedTo, 'Tested');
+  { // 4t what went out stays openable: each attachment write keeps its file, the status lists them (and says when one is
+    // gone from disk); and what was tested is the run's record, not the project's settings now ("latest build" never)
+    const sent = t.posted.writes.filter((w) => w.kind === 'attachment' && w.ok);
+    assert(sent.length && sent.every((w) => w.path && fs.existsSync(w.path)), `an attachment write keeps its file: ${JSON.stringify(sent)}`);
+    assert.deepEqual(t.out.map((f) => [f.name, f.gone]), sent.map((w) => [w.name, false]), JSON.stringify(t.out));
+    assert(started.prompt.includes('"build" (the build that was tested'), 'the run is asked which build it tested');
+    assert.deepEqual(t.tested, { pr: null, build: 'build 4242424 (abc1234)', platform: null, env: 'staging' }, JSON.stringify(t.tested));
+    const r = t.runs.at(-1); assert.equal(r.build, 'build 4242424 (abc1234)'); assert.equal(r.target.env, 'staging');
+    // an earlier build's record: attachments by name only, no target or build on the run; the files are found through
+    // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed
+    const { outFiles, testedOf } = require(`${APP}/src/product/pipeline.js`);
+    const ev = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-old-')); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
+    const old = { prs: [{ url: 'https://github.com/acme/shop/pull/31176' }], summary: '[Android] Pay', runs: [{ id: 'X-1-a', endedAt: 'x' }],
+      draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'b.png', path: path.join(ev, 'b.png') }] },
+      posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, name: 'b.png' }, { kind: 'attachment', ok: false, name: 'c.png', error: 'no' }, { kind: 'attachment', ok: true, name: 'nowhere.png' }] } };
+    assert.deepEqual(outFiles(old).map((f) => [f.name, f.gone, !!f.path]), [['a.png', false, true], ['b.png', true, true], ['nowhere.png', true, false]]);
+    assert.deepEqual(testedOf(projects.get(pid), old), { pr: '#31176', build: null, platform: 'Android', env: 'staging' });
+    assert.deepEqual(outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }], defects: [{ attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'z.png', path: path.join(ev, 'z.png') }] }] } }).map((f) => f.name), ['a.png', 'z.png'], 'a draft: its own and its bugs\' attachments, each once');
+    assert.equal(outFiles({ runs: [] }), null, 'nothing attached: no set');
+    console.log('4t what went out keeps its files (gone ones said); tested = the run\'s record:', JSON.stringify(t.tested));
+  }
   assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
   await pipe.poll(pid); assert.equal(pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101').status, 'Tested', 'a Jira check after the move (the ticket left the pickup query) keeps the moved status');
   console.log('5 gate: wrong fingerprint refused, stale fingerprint refused after an edit, double approval posted once; Jira got:', jira.writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '));
@@ -648,6 +669,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 0 }).at(-1).label, 'Finished: no bugs found');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 1 }).at(-1).label, 'Finished: 1 bug found');
     assert.deepEqual(plainSteps([], { state: 'queued' }), []);
+    // a phase that starts again right after itself is one row with a count (the label stays plain: "Stopped at: …" reads it)
+    assert.deepEqual(steps.map((x) => x.count), [1, 1, 1, 1, 2, 1, 1, 1, 1], 'the two test-run starts back to back are one row, counted');
+    const turns = [ev({ kind: 'you', system: true }), ...[1, 2, 3].flatMap((i) => [ev({ kind: 'tool', tool: 'Bash', text: `running scenario ${i}/3` }), ev({ kind: 'say', text: 'ran' }), ev({ kind: 'tool', tool: 'Bash', text: `running scenario ${i}/3 again` }), ev({ kind: 'task', state: 'started', agent: 'reproducer', text: 'confirm' }), ev({ kind: 'task', state: 'started', agent: 'reproducer', text: 'confirm again' })])];
+    const alt = plainSteps(turns, { state: 'running' });
+    assert.deepEqual(alt.map((x) => `${x.label}×${x.count}`), ['Started the run×1', 'Running the tests, 1 of 3×2', 'Checking suspected bugs×2', 'Running the tests, 2 of 3×2', 'Checking suspected bugs×2', 'Running the tests, 3 of 3×2', 'Checking suspected bugs×2']);
+    assert(alt.every((x, i) => !i || x.label.replace(/,.*/, '') !== alt[i - 1].label.replace(/,.*/, '')), 'no phase twice in a row');
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
   }
   // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing

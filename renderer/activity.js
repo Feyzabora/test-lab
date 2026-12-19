@@ -27,22 +27,24 @@
   const DIDNT = ['failed', 'interrupted', 'stopped'];
   function plainSteps(events, { state, bugs } = {}) {
     const steps = []; let turn = [];
+    // a phase's name without its progress ("Running the tests, 3 of 5" is "Running the tests")
+    const phase = (label) => String(label ?? '').replace(/, \d+ of \d+$/, '');
     for (const e of events ?? []) {
       if (e.kind === 'turn') { turn.push(e); continue; }
       const label = stepOf(e); const last = steps.at(-1);
-      if (label && (!last || last.label !== label)) steps.push({ label, at: e.at ?? null, raw: [...turn, e] });
+      // a phase that starts again right after itself stays one row, counted (count is a field: the label stays plain)
+      if (label && last && phase(last.label) === label) { if (label !== 'Started the run') last.count += 1; last.raw.push(...turn, e); } // (a session's start and its status line are one start)
+      else if (label) steps.push({ label, at: e.at ?? null, raw: [...turn, e], count: 1 });
       else if (last) last.raw.push(...turn, e);
-      else steps.push({ label: 'Started the run', at: e.at ?? null, raw: [...turn, e] });
+      else steps.push({ label: 'Started the run', at: e.at ?? null, raw: [...turn, e], count: 1 });
       turn = [];
       const run = steps.at(-1);
       if (run.label.startsWith('Running the tests')) { const m = /(\d+)\s*\/\s*(\d+)/.exec(e.text ?? ''); if (m) run.label = `Running the tests, ${m[1]} of ${m[2]}`; }
     }
-    // the next "running" event joins the counted step
-    for (let i = steps.length - 1; i > 0; i--) if (steps[i].label.startsWith('Running the tests') && steps[i - 1].label.startsWith('Running the tests')) { steps[i - 1].raw.push(...steps[i].raw); steps[i - 1].label = steps[i].label; steps.splice(i, 1); }
     if (!steps.length && !turn.length) return [];
     for (const x of steps) x.state = 'done';
-    if (FINISHED.includes(state)) { const n = Number(bugs) || 0; steps.push({ label: `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done' }); }
-    else if (DIDNT.includes(state)) steps.push({ label: "Didn't finish", at: turn.at(-1)?.at ?? null, raw: turn, state: 'failed' });
+    if (FINISHED.includes(state)) { const n = Number(bugs) || 0; steps.push({ label: `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done', count: 1 }); }
+    else if (DIDNT.includes(state)) steps.push({ label: "Didn't finish", at: turn.at(-1)?.at ?? null, raw: turn, state: 'failed', count: 1 });
     else { if (turn.length && steps.length) steps.at(-1).raw.push(...turn); if (steps.length && ['running', 'needs-you', 'posting'].includes(state)) steps.at(-1).state = 'now'; }
     return steps;
   }
