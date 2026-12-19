@@ -284,4 +284,6 @@ function seed(userdata, repo) {
   }
   return { key: KEY };
 }
-module.exports = { seed, seedRepo, ticketRecord, KEY, PR, HEAD, BUILD, MAIN, COMMENT, FILED, EXPECT };
+// the files that went to each filed bug, by name: what its row lists, not the run defect's evidence
+const FILED_FILES = Object.fromEntries(FILED.map(([key, , files]) => [key, files.map((k) => F[k][1])]));
+module.exports = { seed, seedRepo, ticketRecord, KEY, PR, HEAD, BUILD, MAIN, COMMENT, FILED, FILED_FILES, EXPECT, GONE_NAME: F[GONE][1] };
