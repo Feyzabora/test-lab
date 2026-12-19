@@ -261,7 +261,7 @@ document.addEventListener('click', async (e) => {
   }
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
-    closeSheet(); if (!studio.open) openStudio(); studio.builder = newBuilder(p); renderStudio(); if (typeof enterStep === 'function') await enterStep();
+    await openSetup(p);
   }
   else if (act === 'save-env') {
     const name = $('#sheet [data-sheet-env]')?.value ?? '';
