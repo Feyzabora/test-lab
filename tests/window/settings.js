@@ -51,6 +51,9 @@ module.exports = (win, app) => {
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === ${JSON.stringify(to)}`);
       const never = JSON.parse(await js(`JSON.stringify([...document.querySelector('#sheet [data-sheet-move]').options].map((o) => o.value))`)); log('5b move after posting saved:', to, '| offered:', never.join(', '));
       check(!never.includes('Done'), 'a never-touch status is offered as the move after posting');
+      const back = await js(`studio.status?.project?.workflow?.onPass ?? 'Tested'`);
+      await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
       // 6 Posting: ask every time / post automatically, with the warning, saved either way
       await js(`document.querySelector('#sheet [data-sheet-posting=auto]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'auto'`);
       const autoWarn = await text('#sheet [data-group=posting]'); log('6 posting automatic:', autoWarn);
@@ -63,6 +66,29 @@ module.exports = (win, app) => {
       check(first !== second && ['true', 'false'].includes(first), `auto-update does not round-trip: ${first} ${second}`);
       await js(`document.querySelector('#sheet [data-sheet=leaves]').click()`); await wait(150);
       const leaves = await text('#sheet [data-group=app]'); log('7b privacy:', leaves.slice(0, 160)); check(/To Claude/.test(leaves) && /To Jira/.test(leaves) && /Stays here/.test(leaves), 'Settings → Privacy does not say what leaves this computer');
+      // 7c the statuses arrive from Jira while someone types a token: the field keeps the text, the caret and the focus
+      const typing = JSON.parse(await js(`(async () => { const f = document.querySelector('#sheet [data-sheet-jira-token]'); f.focus(); f.value = 'abc-typed'; f.setSelectionRange(3, 3);
+        delete sheet.statuses; await loadStatuses(); const g = document.querySelector('#sheet [data-sheet-jira-token]');
+        return JSON.stringify({ value: g.value, focused: document.activeElement === g, caret: g.selectionStart }); })()`));
+      log('7c a redraw while typing the token:', JSON.stringify(typing));
+      check(typing.value === 'abc-typed' && typing.focused && typing.caret === 3, `a redraw loses what is being typed: ${JSON.stringify(typing)}`);
+      await js(`document.querySelector('#sheet [data-sheet-jira-token]').value = ''`);
+      // 7d at 1100px: no label wraps, nothing is cut or wider than the page, the advanced fold opened too
+      const [w0, h0] = win.getContentSize(); win.setContentSize(1100, 900);
+      await until(`window.innerWidth === 1100`); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
+      await js(`document.querySelectorAll('#sheet details').forEach((d) => { d.open = true; })`); await wait(100);
+      const narrow = JSON.parse(await js(`JSON.stringify((() => { const s = document.querySelector('#sheet'); const W = s.clientWidth;
+        const wide = [...s.querySelectorAll('*')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > W + 1).map((e) => e.tagName + '.' + e.className + ' ' + (e.textContent || '').trim().slice(0, 30));
+        const cut = [...s.querySelectorAll('button, .kvrow > :first-child, h3')].filter((e) => e.checkVisibility() && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim().slice(0, 30));
+        const wraps = [...s.querySelectorAll('.kvrow > :first-child, button')].filter((l) => l.checkVisibility() && !l.closest('.sgroup-adv') && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5 + 12).map((l) => l.textContent.trim());
+        return { wide: wide.slice(0, 5), cut, wraps, hscroll: s.scrollWidth > s.clientWidth + 1 }; })())`));
+      log('7d Settings at 1100:', JSON.stringify(narrow)); await shot('7d-settings-1100');
+      check(!narrow.wide.length && !narrow.cut.length && !narrow.wraps.length && !narrow.hscroll, `Settings at 1100 is cut or wraps: ${JSON.stringify(narrow)}`);
+      await js(`document.querySelectorAll('#sheet details').forEach((d) => { d.open = false; })`);
+      // 7e the page, then the advanced fold: no retired board or onboarding words anywhere in it (textContent, folds included)
+      const retired = await js(`(document.querySelector('#sheet').textContent.match(/run onboarding|tabs on (its|the) board|Onboarding/) ?? [''])[0]`);
+      log('7e retired words in Settings (folds included):', retired || 'none'); check(!retired, `Settings still says "${retired}"`);
+      win.setContentSize(w0, h0); await until(`window.innerWidth === ${w0}`); await js(`window.dispatchEvent(new Event('resize'))`);
       // 8 the gear (and Esc) leave Settings
       await js(`document.querySelector('#gear').click()`); await wait(200); check(!(await js(`sheet.mode`)), 'the gear does not close Settings');
     } catch (err) { log('FAILED', err.stack ?? err); }

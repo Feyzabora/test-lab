@@ -189,7 +189,14 @@ function renderSheet() {
       ${last ? '<button class="btn primary" data-sheet="close">done</button>' : `<button class="btn primary" data-sheet="next" ${sheet.busy ? 'disabled' : ''}>${sheet.step === 0 ? 'start' : 'save and continue'} →</button>`}`;
   }
   el.classList.toggle('page', sheet.mode === 'settings');
+  // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
+  const keyOf = (x) => x?.matches?.('input, textarea, select') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
+  const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
+  const act = el.contains(document.activeElement) ? document.activeElement : null; const actKey = keyOf(act);
+  const caret = act && typeof act.selectionStart === 'number' ? [act.selectionStart, act.selectionEnd] : null;
   el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div><div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
+  for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
+  if (actKey) { const x = el.querySelector(actKey); if (x) { x.focus({ preventScroll: true }); if (caret) try { x.setSelectionRange(...caret); } catch { /* not a text field */ } } }
   $('.s-body', el).scrollTop = keep;
 }
 
@@ -210,6 +217,7 @@ async function saveSheet(groupIds) {
 }
 
 document.addEventListener('input', (e) => {
+  if (e.target.matches?.('[data-sheet-env]')) sheet.envEdit = e.target.value;
   const id = e.target.dataset?.field;
   if (id) sheet.values[id] = e.target.value;
 });
