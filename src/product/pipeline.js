@@ -337,6 +337,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       return true;
     } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
   }
+  // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved)
+  const withBugKeys = (text, writes) => { const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key); return made.length ? `${text}\n\nBugs filed: ${made.map((w) => `${w.key} (${w.title})`).join(', ')}` : text; };
   const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
   // The draft is done with (sent, said no to, or every part of it filed alone): the bugs already filed from it stay in
   // the ticket's record, and an assistant's draft gives the ticket back its earlier state.
@@ -388,7 +390,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const done = new Map();
       for (const [w, i] of failed) {
         const out = [];
-        if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await jira.attach(on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
+        if (w.kind === 'comment') { if (!w.text) continue; try { const c = await jira.comment(key, w.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
+        else if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await jira.attach(on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
         else if (w.kind === 'move') {
           if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
           try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
@@ -424,12 +427,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
     const writes = []; let url = null;
-    if (d.text) {
-      try { const c = await jira.comment(key, d.text); url = c.url; writes.push({ kind: 'comment', ok: true, url: c.url }); }
-      catch (err) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
-    }
+    // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) if (!(await fileOne(jira, project, key, x, writes))) unfiled.push(x.summary);
+    if (d.text) {
+      const text = withBugKeys(d.text, writes);
+      try { const c = await jira.comment(key, text); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url }); }
+      catch (err) {
+        // nothing went yet: the draft goes back as it was; bugs already filed: the comment waits for Retry posting
+        if (!writes.some((w) => w.ok)) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); return { ok: false, error: err.message }; }
+        writes.unshift({ kind: 'comment', ok: false, retry: true, text, error: err.message });
+      }
+    }
     for (const a of d.attachments ?? []) {
       try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
     }

@@ -220,16 +220,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
     const posted = await pipe5.post(pid, 'SHOP-102', dropped.sha); assert(posted.ok, JSON.stringify(posted));
     const w = jira.writes.slice(n1);
-    assert.deepEqual(w.map((x) => x.kind), ['comment', 'issue', 'attachment', 'move', 'pr-comment']);
-    assert.equal(w[1].parent, 'SHOP-102'); assert.equal(w[1].type, 'Rework'); assert.equal(w[1].summary, 'Discount code applies twice');
+    assert.deepEqual(w.map((x) => x.kind), ['issue', 'comment', 'attachment', 'move', 'pr-comment'], 'the bug first, then the comment naming it');
+    assert.equal(w[0].parent, 'SHOP-102'); assert.equal(w[0].type, 'Rework'); assert.equal(w[0].summary, 'Discount code applies twice');
     assert.equal(w[3].to, 'Rework'); assert.equal(w[4].pr, 'example-shop/web#42');
     console.log('11 two stages: fail drafted 2 Rework sub-tasks under SHOP-102, 1 attachment (a path outside refused), the move and a PR comment; nothing before approval; dropping a defect re-fingerprints; Done at post time refused; sent:', w.map((x) => x.kind).join(', '));
     // the ticket now sits in Rework: the second stage takes it, with what the first one found
     await pipe5.poll(pid);
     tk = pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102');
-    assert.equal(tk.stage, 'confirm'); assert.equal(tk.state, 'queued'); assert.equal(tk.history.length, 1); assert.equal(tk.history[0].bugs[0].key, w[1].key);
+    assert.equal(tk.stage, 'confirm'); assert.equal(tk.state, 'queued'); assert.equal(tk.history.length, 1); assert.equal(tk.history[0].bugs[0].key, w[0].key);
     assert((await pipe5.run(pid, 'SHOP-102')).ok);
-    assert(spied.prompt.includes('Stage: Confirm fixes') && spied.prompt.includes('Earlier stages on this ticket') && spied.prompt.includes(`${w[1].key} Discount code applies twice`), 'the second stage is told what the first found');
+    assert(spied.prompt.includes('Stage: Confirm fixes') && spied.prompt.includes('Earlier stages on this ticket') && spied.prompt.includes(`${w[0].key} Discount code applies twice`), 'the second stage is told what the first found');
     tk = await until(() => { answer(pipe5)(); return pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102' && x.state === 'awaiting-approval'); }, 8000);
     assert.equal(tk.draft.defects.length, 0, 'this stage may not file defects'); assert.equal(tk.draft.move, null, 'no fail move set for this stage'); assert.equal(tk.draft.pr, null);
     console.log('12 the ticket moved to Rework and the "Confirm fixes" stage took it, briefed with', tk.history?.length ?? 1, 'earlier stage and its defect key; its draft keeps to what the stage may send');
@@ -272,6 +272,39 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(runs7.at(-1).resumedFrom, first.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
     console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
+  // 13k the run's comment names the bugs filed with it: the bugs go first, then the one comment with their keys (no edit
+  // afterwards); a comment Jira refuses after the bugs went is kept for Retry posting, never sent with the bugs again
+  {
+    const { bugTool } = require(`${APP}/src/product/ticket-agent.js`);
+    const pK = createPipeline({ dir: `${dir}/state13k`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pK.requeue(pid, 'SHOP-104'); await pK.poll(pid); assert((await pK.run(pid, 'SHOP-104')).ok);
+    const tK = () => pK.status(pid).tickets.find((x) => x.key === 'SHOP-104');
+    await until(() => { for (const q of pK.status(pid).active?.requests ?? []) pK.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tK().state === 'awaiting-approval'; }, 8000);
+    const tool = bugTool({ pipeline: pK, pid, key: 'SHOP-104' });
+    for (const summary of ['K1 total wrong', 'K2 badge stale']) assert(!(await tool.handler({ summary, steps: ['Open the cart'], actual: 'Wrong.', severity: 'medium', origin: 'introduced', evidence: [] })).isError);
+    assert(tK().draft.text && tK().draft.defects.length >= 2, 'a run draft with its comment and two proposed bugs');
+    const w0 = jira.writes.length; const r = await pK.post(pid, 'SHOP-104', tK().draft.sha); assert(r.ok, JSON.stringify(r));
+    const sent = jira.writes.slice(w0); const kinds = sent.map((y) => y.kind);
+    assert.equal(kinds.filter((k) => k === 'comment').length, 1, `one comment: ${kinds}`);
+    assert(kinds.indexOf('comment') > kinds.lastIndexOf('issue'), `the comment goes after the bugs: ${kinds}`);
+    const body = adfText(sent.find((y) => y.kind === 'comment').body);
+    for (const y of sent.filter((z) => z.kind === 'issue')) assert(body.includes(y.key), `the comment names ${y.key}: ${body.slice(-240)}`);
+    console.log('13k one post: bugs first, then the comment naming', sent.filter((z) => z.kind === 'issue').map((z) => z.key).join(', '), '| order:', kinds.join());
+    // the comment refused after the bugs were filed: posted with the comment failed and retryable; retry sends it once
+    jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pK.requeue(pid, 'SHOP-104'); await pK.poll(pid); assert((await pK.run(pid, 'SHOP-104')).ok);
+    await until(() => { for (const q of pK.status(pid).active?.requests ?? []) pK.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tK().state === 'awaiting-approval'; }, 8000);
+    assert(!(await tool.handler({ summary: 'K3 coupon lost', steps: ['Apply a coupon'], actual: 'Gone.', severity: 'low', origin: 'introduced', evidence: [] })).isError);
+    const w1 = jira.writes.length; jira.fails.comment = 1;
+    const r2 = await pK.post(pid, 'SHOP-104', tK().draft.sha); assert(r2.ok, JSON.stringify(r2));
+    assert.equal(tK().state, 'posted'); const cw = tK().posted.writes.find((y) => y.kind === 'comment'); assert(cw && !cw.ok && cw.retry, JSON.stringify(tK().posted.writes));
+    const issues1 = jira.writes.slice(w1).filter((y) => y.kind === 'issue').length; assert(issues1 >= 1);
+    const rr = await pK.retryPost(pid, 'SHOP-104'); assert(rr.ok, JSON.stringify(rr));
+    const after = jira.writes.slice(w1); assert.equal(after.filter((y) => y.kind === 'issue').length, issues1, 'the bugs are not filed again');
+    assert.equal(after.filter((y) => y.kind === 'comment').length, 1, 'the comment goes once, on retry');
+    assert(adfText(after.find((y) => y.kind === 'comment').body).includes(after.find((y) => y.kind === 'issue').key), 'with the keys');
+    console.log('13k a comment refused after the bugs: kept for retry, sent once, naming the bugs');
+    pK.close();
+  }
   // 13h a write Jira refused is recorded per write; retry sends only the failed writes, once (no second comment or bug)
   {
     const pR = createPipeline({ dir: `${dir}/state13h`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
