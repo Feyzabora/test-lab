@@ -152,6 +152,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(testedOf(projects.get(pid), old), { pr: '#31176', build: null, platform: 'Android', env: 'staging' });
     assert.deepEqual(outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }], defects: [{ attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'z.png', path: path.join(ev, 'z.png') }] }] } }).map((f) => f.name), ['a.png', 'z.png'], 'a draft: its own and its bugs\' attachments, each once');
     assert.equal(outFiles({ runs: [] }), null, 'nothing attached: no set');
+    // 4u the real record (an earlier build's): no PR on the ticket, no target or build on the run; the comment's own
+    // header names the PR, the commit and the build, and its verdict line the market. Free text and cache paths become
+    // "PR #n · build <number> (<commit>)"; a raw path is never shown, and text with nothing to read is "not recorded"
+    const { buildOf } = require(`${APP}/renderer/build-text.js`);
+    assert.deepEqual(buildOf('PR head CI build consumer-11.43.0.1610011667-appUk-debug.apk (~/Library/Caches/app-core/apks/e45ef2a3.../Uk/app/build/outputs/apk/appUk/debug/)'), { pr: null, number: '1610011667', sha: 'e45ef2a3', text: 'build 1610011667 (e45ef2a3)' });
+    assert.deepEqual(buildOf('PR: shop/app #31176, head e45ef2a3 | Build: consumer-11.43.0.1610011667-appUk-debug'), { pr: '#31176', number: '1610011667', sha: 'e45ef2a3', text: 'build 1610011667 (e45ef2a3)' });
+    assert.equal(buildOf('the latest build from ~/Library/Caches/x/'), null); assert.equal(buildOf(''), null);
+    const real = { prs: [], summary: '[Android] Clean up', runs: [{ id: 'X-1-a', endedAt: 'x' }], draft: { verdict: 'pass', text: '✓ Passed: On PR #31176 (build 1610011667, Pixel 7, UK staging) it works.\n\n## QA\n\nPR: shop/app #31176, head e45ef2a3 | Build: consumer-11.43.0.1610011667-appUk-debug' } };
+    assert.deepEqual(testedOf(projects.get(pid), real), { pr: '#31176', build: 'build 1610011667 (e45ef2a3)', platform: 'Android', env: 'UK staging' });
+    assert.deepEqual(testedOf(projects.get(pid), { ...real, draft: { text: 'Works.' } }), { pr: null, build: null, platform: 'Android', env: 'staging' });
+    // a file attached twice (to the ticket and to a bug) is one file, attached twice: the count is the attachments'
+    const twice = outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }] }, posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, key: 'X-9', name: 'a.png' }] } });
+    assert.deepEqual(twice.map((f) => [f.name, f.times]), [['a.png', 2]]);
+    // a bug names the run's defect it is: proposed (defect) and in the run's own list (id), kept on what is filed
+    assert(started.prompt.includes('"id" (the run\'s defect id'), 'the run is asked to give each bug its defect id');
     console.log('4t what went out keeps its files (gone ones said); tested = the run\'s record:', JSON.stringify(t.tested));
   }
   assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
@@ -403,10 +418,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     {
       const { bugTool } = require(`${APP}/src/product/ticket-agent.js`);
       const ev = path.join(projects.get(pid).repo, '.achilles', 'runs', 'qa-13h', 'evidence'); fs.mkdirSync(ev, { recursive: true }); fs.writeFileSync(path.join(ev, 'fee.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-      const r0 = await bugTool({ pipeline: pR, pid, key: 'SHOP-104' }).handler({ summary: 'Retry: fee lost', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing', evidence: [path.join(ev, 'fee.png')] });
+      const r0 = await bugTool({ pipeline: pR, pid, key: 'SHOP-104' }).handler({ summary: 'Retry: fee lost', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', defect: 'D3', origin: 'pre-existing', evidence: [path.join(ev, 'fee.png')] });
       assert(!r0.isError, r0.text); assert.equal(tR().state, 'awaiting-approval');
       jira.fails.attach = 1; const p2 = await pR.post(pid, 'SHOP-104', tR().draft.sha); assert(p2.ok, JSON.stringify(p2));
       const bad = tR().posted.writes.filter((w) => !w.ok);
+      { const made = tR().posted.writes.find((w) => w.kind === 'defect' && w.title === 'Retry: fee lost'); assert(made && made.defect === 'D3' && made.severity === 'low', `a filed bug keeps the run's defect id and its severity: ${JSON.stringify(made)}`); }
       const att = bad.find((w) => w.kind === 'attachment' && w.name === 'fee.png'); assert(att && att.retry === true && att.path, JSON.stringify(bad));
       assert(bad.filter((w) => w.kind === 'pr-comment').every((w) => w.retry === false), 'a write without a GitHub token is not offered for retry');
       const wC = jira.writes.length; const r3 = await pR.retryPost(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
@@ -675,6 +691,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const alt = plainSteps(turns, { state: 'running' });
     assert.deepEqual(alt.map((x) => `${x.label}×${x.count}`), ['Started the run×1', 'Running the tests, 1 of 3×2', 'Checking suspected bugs×2', 'Running the tests, 2 of 3×2', 'Checking suspected bugs×2', 'Running the tests, 3 of 3×2', 'Checking suspected bugs×2']);
     assert(alt.every((x, i) => !i || x.label.replace(/,.*/, '') !== alt[i - 1].label.replace(/,.*/, '')), 'no phase twice in a row');
+    // 16c the run as stage blocks: alternating and repeating phases of one stage are one row, by stage, in the order
+    // each stage first appears; the row names what it holds ("Testing: run ×3, review ×2")
+    {
+      const { stageBlocks } = require(`${APP}/renderer/activity.js`);
+      const mix = [ev({ kind: 'you', system: true }), ev({ kind: 'task', agent: 'inspector', state: 'started', text: 'read' }), ev({ kind: 'task', agent: 'author', state: 'started', text: 'install the apk' }),
+        ...[1, 2, 3].flatMap((i) => [ev({ kind: 'tool', tool: 'Bash', text: `running scenario ${i}/3` }), ev({ kind: 'task', agent: 'reviewer', state: 'started', text: 'review' }), ev({ kind: 'task', agent: 'author', state: 'started', text: 'install the apk again' })]),
+        ev({ kind: 'task', agent: 'reproducer', state: 'started', text: 'confirm' }), ev({ kind: 'tool', tool: 'Bash', text: 'running scenario 3/3 again' }), ev({ kind: 'task', agent: 'doc-writer', state: 'started', text: 'report' }), ev({ kind: 'turn', ok: true })];
+      const blocks = stageBlocks(plainSteps(mix, { state: 'posted', bugs: 2 }));
+      assert.deepEqual(blocks.map((b) => b.label), ['Setup: started the run', 'Scenarios: reading the change', 'Build: getting the build ready ×4', 'Testing: run ×4, review ×3', 'Bug checks: checking suspected bugs', 'Report: writing the report', 'Finished: 2 bugs found']);
+      assert(blocks.every((b) => b.steps.length && b.raw.length >= b.steps.length), 'each block keeps its phases and their lines');
+      assert.equal(blocks.reduce((n, b) => n + b.raw.length, 0), mix.length, 'every event is under one block');
+      assert.deepEqual(stageBlocks(plainSteps(mix.slice(0, 6), { state: 'running' })).filter((b) => b.state === 'now').map((b) => b.stage), ['Build'], 'the stage in progress is marked now');
+    }
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
   }
   // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing

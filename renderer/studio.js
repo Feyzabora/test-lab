@@ -120,20 +120,20 @@ function sentFiles(t, dd = ddOf(t)) {
   return t.out.map((f) => {
     const p = f.path && !f.gone ? f.path : !f.path ? (dd?.files ?? []).find((x) => x.name === f.name)?.path ?? null : null;
     const disk = p ? (dd?.files ?? []).find((x) => x.path === p) : null;
-    return { name: f.name, path: p, kind: viewKind(f.name), size: disk?.size ?? f.size ?? null, key: f.key ?? null, ref: f.name };
+    return { name: f.name, path: p, kind: viewKind(f.name), size: disk?.size ?? f.size ?? null, times: f.times ?? 1, ref: f.name };
   });
 }
 const ddOf = (t) => (studio.det?.key === t?.key ? studio.det.d : null);
 function evidencePanel(t, d) {
-  const sent = sentFiles(t, d); const total = evidenceOf(d).length;
+  const sent = sentFiles(t, d); const total = evidenceOf(d).length; const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
   const draft = t.state === 'awaiting-approval' ? t.draft : null;
   // what went out (or goes) is the evidence; every file the runs left is one click away (attach and don't attach live there on a draft)
   if (sent && !studio.allFiles) {
     const media = sent.filter((f) => f.path && (f.kind === 'image' || f.kind === 'video')); const rest = sent.filter((f) => !media.includes(f));
     mediaList('s-ev:sent', media); mediaList('s-ev:sent-rest', rest);
-    return `<div class="ev-head"><span class="dim">${draft ? `What the post to ${esc(t.key)} will carry` : `What was attached to ${esc(t.key)}`} · ${sent.length}</span><span class="grow"></span>${total ? `<button type="button" class="link-btn" data-s="all-files" aria-pressed="false">all run files (${total})</button>` : ''}</div>
-      ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile">${tile('s-ev:sent', i, f)}</div>`).join('')}</div>` : ''}
-      ${rest.length ? `<div class="flist">${rest.map((f, i) => (f.path ? fileRow('s-ev:sent-rest', i, f) : `<div class="frow faint"><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}`;
+    return `<div class="ev-head"><span class="dim">${draft ? `What the post to ${esc(t.key)} will carry` : `What was attached to ${esc(t.key)}`} · ${times} attachment${times === 1 ? '' : 's'}${times !== sent.length ? ` · ${sent.length} files (${times - sent.length} also went to a bug)` : ''}</span><span class="grow"></span>${total ? `<button type="button" class="link-btn" data-s="all-files" aria-pressed="false">all run files (${total})</button>` : ''}</div>
+      ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile" data-ev>${tile('s-ev:sent', i, f)}</div>`).join('')}</div>` : ''}
+      ${rest.length ? `<div class="flist">${rest.map((f, i) => (f.path ? `<div class="erow" data-ev>${fileRow('s-ev:sent-rest', i, f)}</div>` : `<div class="frow faint" data-ev><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}`;
   }
   const media = mediaOf(d); const rest = evidenceOf(d).filter((f) => f.kind !== 'image' && f.kind !== 'video');
   const back = sent ? `<div class="ev-head"><span class="dim">Every file the runs of ${esc(t.key)} left · ${total}</span><span class="grow"></span><button type="button" class="link-btn" data-s="all-files" aria-pressed="true">only what was ${draft ? 'chosen' : 'attached'} (${sent.length})</button></div>` : '';
@@ -142,8 +142,8 @@ function evidencePanel(t, d) {
   const att = (f) => draft ? `<button class="btn${on(f) ? ' on' : ''}" data-s="attach-file" data-path="${esc(f.path)}" title="${on(f) ? 'Leave it off the post' : `Attach it to what is posted to ${esc(t.key)}`}">${on(f) ? "don't attach" : 'attach'}</button>` : '';
   mediaList('s-ev:media', media); mediaList('s-ev:rest', rest);
   return `${back}${draft ? `<div class="dim">Attach what the post to ${esc(t.key)} should carry; it is sent with the post, nothing before.</div>` : ''}
-    ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}">${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
-    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow">${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
+    ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}" data-ev>${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
+    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
 }
 function detPanel(tab, t) {
   const det = studio.det?.key === t.key ? studio.det : null;
@@ -578,12 +578,17 @@ const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-ba
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
-  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).length });
+  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
   if (!steps.length) return '<div class="s-timeline dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
-  // a vertical timeline, oldest first: one row per phase, a phase that started again right after itself counted (×n)
-  return `<ol class="s-timeline">${steps.map((x) => { const raw = details ? x.raw.map(eventHtml).join('') : '';
-    return `<li class="step ${x.state}"><span class="g ${g[x.state][0]}" aria-hidden="true">${g[x.state][1]}</span><span class="grow sl">${esc(x.label)}</span>${x.count > 1 ? `<span class="x" title="started ${x.count} times in a row">×${x.count}</span>` : ''}<span class="faint">${x.at ? esc(ago(x.at)) : ''}</span>${raw ? `<div class="step-raw">${raw}</div>` : ''}</li>`; }).join('')}</ol>`;
+  // a vertical timeline, one row per stage of the run (however often the run went back to it), in the order the stages
+  // began; a row opens to its phases in order; "show details" puts the run's own lines under each row
+  return `<ol class="s-timeline">${stageBlocks(steps).map((b) => {
+    const id = `act:${t.key}:${b.stage}`; const raw = details ? b.raw.map(eventHtml).join('') : '';
+    const head = `<span class="g ${g[b.state][0]}" aria-hidden="true">${g[b.state][1]}</span><span class="grow sl">${esc(b.label)}</span><span class="faint">${b.at ? esc(ago(b.at)) : ''}</span>`;
+    const sub = b.steps.length > 1 ? `<ol class="s-phases">${b.steps.map((x) => `<li><span class="grow">${esc(x.label)}${x.count > 1 ? ` <span class="x">×${x.count}</span>` : ''}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>` : '';
+    return `<li class="step ${b.state}">${sub ? `<details class="s-stage" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${head}</summary>${sub}</details>` : `<div class="s-stage">${head}</div>`}${raw ? `<div class="step-raw">${raw}</div>` : ''}</li>`;
+  }).join('')}</ol>`;
 }
 function eventHtml(e) {
   if (e.kind === 'tool-result' || e.kind === 'request-closed' || e.kind === 'question' || e.kind === 'permission') return '';
@@ -633,8 +638,8 @@ const canRunNow = (t) => !studio.status?.active && !['running', 'needs-you', 'po
 // What a finished run tested, from its own record (the pipeline's t.tested); a build it did not record is said so,
 // else the build the ticket's run folder names
 function testedHtml(t) {
-  const x = t.tested; const build = x.build ?? ddOf(t)?.runs?.find((r) => r.build)?.build ?? null;
-  const parts = [x.pr ? `PR ${x.pr}` : null, build ? (/^build\b/i.test(build) ? build : `build ${build}`) : null, x.platform, x.env].filter(Boolean);
+  const x = t.tested; const build = x.build ?? buildOf(ddOf(t)?.runs?.find((r) => r.build)?.build)?.text ?? null;
+  const parts = [x.pr ? `PR ${x.pr}` : null, build, x.platform, x.env].filter(Boolean);
   return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
 }
 function runRowHtml(t, active, canRun) {
@@ -652,25 +657,44 @@ function overviewMark(t, active) {
   return null;
 }
 // The ticket's bugs, each once: those filed (from the draft or the post), those waiting to be filed with the post, those
-// only reported in the comment, and the runs' defect records (D-ids). Rows join on the Jira key, else on the exact
-// title; never on a guess (two rows beat a wrong merge). state: filed, not filed, to file, proposed, in the comment,
-// confirmed (a run's record only) or not a bug.
+// only reported in the comment, and the runs' defect records (D-ids). They are joined by what names them, strongest
+// first: the Jira key; the run's defect id (kept on a filing or a bug since this build, else read from the comment's
+// line for the bug, "(D3, medium)", or from a record that names the filed key); the same title; and, between a filed
+// bug and the comment's, one title holding every word of the other (5 words or more, one candidate only). Never a
+// looser guess: two rows beat a wrong merge. state: filed, not filed, to file, proposed, in the comment, confirmed (a
+// run's record only) or not a bug.
 const normTitle = (x) => String(x ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const titleWords = (x) => new Set(String(x ?? '').toLowerCase().replace(/\[[^\]]*\]/g, ' ').match(/[a-z0-9]+/g) ?? []);
+const dOf = (x) => /(?:^|[^\w])(D\d{1,3})$/.exec(` ${String(x ?? '').trim()}`)?.[1] ?? null;
+// a D-id named in text next to the bug: "(D3, medium)", "(SHOP-1-D3)", "D3:"
+const dIn = (text) => /\(\s*(?:[A-Z][A-Z0-9]+-\d+-)?(D\d{1,3})\b/.exec(String(text ?? ''))?.[1] ?? null;
+function holds(a, b) { // every word of the shorter title is in the longer one
+  const [x, y] = [titleWords(a), titleWords(b)].sort((m, n) => m.size - n.size);
+  return x.size >= 5 && [...x].every((w) => y.has(w));
+}
 function bugsOf(t, dd = ddOf(t)) {
   const d = t.draft ?? {}; const rows = [];
-  const add = (r) => {
-    const hit = rows.find((x) => (r.key && x.key === r.key) || (normTitle(r.title) && normTitle(x.title) === normTitle(r.title)));
-    if (!hit) { rows.push(r); return; }
+  const lineOf = (title) => String(d.text ?? '').split('\n').find((l) => normTitle(l).includes(normTitle(title)) && normTitle(title)) ?? '';
+  const add = (r, { loose = false } = {}) => {
+    let hit = rows.find((x) => r.key && x.key === r.key) ?? rows.find((x) => r.id && x.id === r.id) ?? rows.find((x) => normTitle(r.title) && normTitle(x.title) === normTitle(r.title) && !(r.id && x.id && r.id !== x.id));
+    if (!hit && loose) { const c = rows.filter((x) => x.loose && !(r.id && x.id && r.id !== x.id) && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
+    if (!hit) { rows.push({ ...r, loose }); return; }
     for (const [k, v] of Object.entries(r)) if (v != null && v !== '' && (hit[k] == null || hit[k] === '')) hit[k] = v;
+    if (r.key && !hit.key) hit.key = r.key;
   };
-  for (const w of t.posted?.writes ?? []) if (w.kind === 'defect') add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : 'not filed', error: w.ok ? null : w.error });
-  for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null });
-  for (const x of d.defects ?? []) add({ title: x.summary, state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, attachments: x.attachments ?? null });
-  for (const x of d.bugs ?? []) add({ title: x.title, state: 'in the comment', severity: x.severity ?? null, body: x.body ?? null });
+  for (const w of t.posted?.writes ?? []) if (w.kind === 'defect') add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), severity: w.severity ?? null, by: w.by ?? null }, { loose: true });
+  for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true });
+  for (const x of d.defects ?? []) add({ title: x.summary, state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true });
+  for (const x of d.bugs ?? []) add({ title: x.title, state: 'in the comment', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
   for (const b of dd?.bugs ?? []) {
     const real = b.verdict === 'bug' || b.verdict === 'real-in-source';
-    add({ title: b.title, key: b.filed?.key ?? null, url: b.filed?.url ?? null, state: b.filed ? 'filed' : real ? 'confirmed' : 'not a bug', severity: b.severity && b.severity !== 'none' ? b.severity : null, id: b.id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
+    const id = dOf(b.id);
+    // a record that names one of the filed keys is that filed bug
+    const text = [b.title, b.actual, b.question, b.nextAction].join(' ');
+    const named = b.filed?.key ?? rows.find((x) => x.key && new RegExp(`\\b${x.key}\\b`).test(text))?.key ?? null;
+    add({ title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : real ? 'confirmed' : 'not a bug', severity: b.severity && b.severity !== 'none' ? b.severity : null, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
   }
+  // a run's record joined to a row keeps the row's title (the filed or reported one), the record's notes go in the body
   return rows;
 }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
@@ -687,11 +711,11 @@ function bugsHtml(t, bugs) {
     const id = `bug:${t.key}:${b.key ?? b.id ?? normTitle(b.title)}`;
     const ev = (b.run?.evidence ?? []).filter((e) => e.path); const media = ev.filter((e) => e.kind === 'image' || e.kind === 'video');
     if (studio.kept[id]) mediaList(`s-bug:${i}`, media);
-    const origin = [b.id ? `found by the run as ${b.id}` : null, b.run?.build?.foundOn ? `on ${b.run.build.foundOn}` : null, b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
+    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}` : b.id ? `the run's ${b.id}` : null, b.run?.build?.foundOn ? `on ${b.run.build.foundOn}` : null, b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
     const inner = studio.kept[id] ? `<div class="s-bug-body">${b.body ? `<div class="pre">${esc(b.body)}</div>` : '<div class="faint">No description was recorded.</div>'}
         ${media.length ? `<div class="egrid s-atts">${media.map((f, j) => `<div class="etile">${tile(`s-bug:${i}`, j, f)}</div>`).join('')}</div>` : ''}
         ${origin ? `<div class="faint">${esc(origin)}</div>` : ''}${b.run?.file ? `<div><button class="btn" data-view-path="${esc(b.run.file)}">raw record</button></div>` : ''}</div>` : '';
-    return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span></summary>${inner}</details>`;
+    return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}${b.id ? `<span class="did" title="The run's defect id">${esc(b.id)}</span>` : ''}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span></summary>${inner}</details>`;
   }).join('')}</div>${t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : ''}`;
 }
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
@@ -714,7 +738,7 @@ function postedHtml(t) {
   const nAtt = writes.filter((w) => w.kind === 'attachment' && w.ok).length; const nBug = writes.filter((w) => w.kind === 'defect' && w.ok).length;
   const line = (w) => {
     if (w.kind === 'attachment') {
-      const f = files.find((x) => x.name === w.name && (x.key ?? null) === (w.key ?? null)) ?? files.find((x) => x.name === w.name);
+      const f = files.find((x) => x.name === w.name);
       const i = f?.path ? open.indexOf(f) : -1;
       return `<div class="pw att">✓ attached ${i >= 0 ? `<a data-list="s-posted" data-i="${i}" title="Open ${esc(w.name)}">${esc(w.name)}</a>` : `${esc(w.name)} <span class="faint">(no longer on disk)</span>`}${w.key ? ` <span class="faint">to ${esc(w.key)}</span>` : ''}</div>`;
     }
@@ -773,7 +797,7 @@ function ticketPane() {
   const mark = overviewMark(t, active);
   if (studio.det?.key !== t.key) fetchDet(t.key);
   const dd = studio.det?.key === t.key ? studio.det.d : null; const bugs = bugsOf(t, dd);
-  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.length ?? mediaOf(dd).length };
+  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length };
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');

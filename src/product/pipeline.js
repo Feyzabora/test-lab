@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql } = require('./projects');
 const { plainSteps } = require('../../renderer/activity.js');
+const { buildOf } = require('../../renderer/build-text.js');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 const now = () => new Date().toISOString();
@@ -82,7 +83,7 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1610011667 (e45ef2a3)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; "id" (the run's defect id for it, e.g. "D3", when the run recorded one); "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1610011667 (e45ef2a3)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
@@ -109,8 +110,13 @@ function testedOf(project, t) {
   const run = [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null; if (!run) return null;
   const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage)) ?? allStages(project ?? {})[0] ?? {};
   const now = runTarget(project, t, stage); const kept = run.target ?? {};
-  const build = typeof run.build === 'string' && run.build.trim() ? run.build.trim() : kept.build && !/^latest build/.test(kept.build) ? kept.build : null;
-  return { pr: kept.pr ?? now.pr, build, platform: kept.platform ?? now.platform, env: kept.env ?? now.env };
+  // the run's own word first, then the comment it wrote (its header names the PR, the commit and the build)
+  const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
+  const text = String(t?.draft?.text ?? ''); const inText = buildOf(text);
+  const env = kept.env ?? now.env;
+  // the market the comment's verdict line names with the environment ("UK staging")
+  const market = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(text.split('\n').find((l) => l.trim()) ?? '')?.[1] : null;
+  return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env };
 }
 // The files that went out with the post, or go with it on a draft: the posted attachment writes, each found by its own
 // path or else by name in the draft's sets (a record from an earlier build keeps names only); on a draft, its own and its
@@ -120,10 +126,11 @@ function outFiles(t) {
   const known = [...(d.attachments ?? []), ...(d.defects ?? []).flatMap((x) => x.attachments ?? []), ...(d.filed ?? []).flatMap((x) => x.attachments ?? [])].filter((a) => a?.name);
   const there = (p) => { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } };
   let list;
-  if (t?.posted) list = (t.posted.writes ?? []).filter((w) => w.kind === 'attachment' && w.ok).map((w) => ({ name: w.name, path: w.path ?? known.find((a) => a.name === w.name)?.path ?? null, key: w.key ?? null }));
+  if (t?.posted) list = (t.posted.writes ?? []).filter((w) => w.kind === 'attachment' && w.ok).map((w) => ({ name: w.name, path: w.path ?? known.find((a) => a.name === w.name)?.path ?? null }));
   else list = known.map((a) => ({ name: a.name, path: a.path ?? null, size: a.size ?? null }));
-  const seen = new Set(); list = list.filter((f) => { const k = f.path ?? `name:${f.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
-  return list.length ? list.map((f) => ({ ...f, gone: !there(f.path) })) : null;
+  // one file attached twice (to the ticket and to a bug) is one entry, times: 2
+  const seen = new Map(); for (const f of list) { const k = f.path ?? `name:${f.name}`; const was = seen.get(k); if (was) was.times += 1; else seen.set(k, { ...f, times: 1 }); }
+  return seen.size ? [...seen.values()].map((f) => ({ ...f, gone: !there(f.path) })) : null;
 }
 
 // The verdict line every ticket comment opens with, alone on its first line (the same rule as Achilles' reporting §9c):
@@ -287,10 +294,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const mask = masker(secretsOf(project));
       v = maskDeep(mask, v);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
-      const bugs = (Array.isArray(v.bugs) ? v.bugs : []).slice(0, 20).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000) })).filter((b) => b.title);
+      const bugs = (Array.isArray(v.bugs) ? v.bugs : []).slice(0, 20).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       const text = stage.posts.comment ? clip(`${leadWithVerdict(v.comment.trim(), v.verdict, v.summary)}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && v.verdict === 'fail' && pr.defects.issueType
-        ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null })) : [];
+        ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null, ...(b.id ? { defect: b.id } : {}) })) : [];
       const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile)) : { out: [], refused: [] };
       let move = stage.posts.move ? (v.verdict === 'pass' ? stage.onPass : v.verdict === 'fail' ? stage.onFail : null) : null;
       if (move && pr.moves.never.includes(move)) move = null;
@@ -386,7 +393,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
   // refused the issue.
   async function fileOne(jira, project, key, x, writes) {
-    const by = x.by ? { by: x.by } : {};
+    // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
+    const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
       if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
@@ -596,6 +604,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const environment = s('environment', input.environment, LIMITS.environment); const build = s('build', input.build, LIMITS.build); const rootCause = s('rootCause', input.rootCause, LIMITS.rootCause);
     const severityReason = s('severityReason', input.severityReason, LIMITS.severityReason); const originNote = s('originNote', input.originNote, LIMITS.originNote);
     const severity = typeof input.severity === 'string' ? input.severity.trim().toLowerCase() : '';
+    const defectId = typeof input.defect === 'string' && /^[\w-]{1,40}$/.test(input.defect.trim()) ? input.defect.trim() : null; // the run's defect it is (D3)
     if (severity && !SEVERITIES.includes(severity)) over.push(`severity is "${clip(input.severity, 40)}"; it is one of low, medium, high or critical, and its reason goes in severityReason`);
     const evidence = (Array.isArray(input.evidence) ? input.evidence : []).filter((x) => typeof x === 'string');
     if (evidence.length > LIMITS.evidence) over.push(`evidence has ${evidence.length} files; the limit is ${LIMITS.evidence}`);
@@ -608,7 +617,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (body.length > BODY_MAX) return { ok: false, error: `The bug's body would have ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was cut: shorten the longest fields and propose it again.` };
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
     const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => ({ name: clip(path.basename(x), 200), why: 'the project does not attach evidence' })) };
-    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, attachments, at: now() };
+    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, ...(defectId ? { defect: defectId } : {}), attachments, at: now() };
     let out = null;
     update(pid, (st) => {
       const t = st.tickets[key];

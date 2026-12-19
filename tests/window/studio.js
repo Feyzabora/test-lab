@@ -754,11 +754,11 @@ module.exports = (win, app, getProduct = () => null) => {
         const under = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-log .s-timeline > li.step')].map((li) => ({ label: li.querySelector('.sl')?.textContent ?? '', lines: li.querySelectorAll('.ev').length })))`));
         log('7b details under each step:', JSON.stringify(under));
         await shot('7b-activity-details');
-        if (!under.length || !under.some((x) => /Started the run/.test(x.label)) || under.filter((x) => x.lines > 0).length < 2) throw new Error(`show details does not keep the steps with their lines under them: ${JSON.stringify(under)}`);
+        if (!under.length || !under.some((x) => /started the run/i.test(x.label)) || under.filter((x) => x.lines > 0).length < 2) throw new Error(`show details does not keep the steps with their lines under them: ${JSON.stringify(under)}`);
         await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-timeline') && !document.querySelector('#studio .s-log .ev')`);
         log('7 plain activity:', plain, '| button:', btn, '→', btn2, '| details:', raw.slice(0, 120), '| hidden again:', back);
         await shot('7-plain-activity');
-        if (/orchestrator|inspector|delegat|mcp__|Bash|tool/i.test(plain) || !/Started the run/.test(plain) || btn !== 'show details' || btn2 !== 'hide details' || !/inspector|orchestrator/.test(raw) || !back) throw new Error(`the activity is not plain, or show details does not show the raw lines: ${JSON.stringify({ plain, btn, btn2, raw, back })}`);
+        if (/orchestrator|inspector|delegat|mcp__|Bash|tool/i.test(plain) || !/started the run/i.test(plain) || btn !== 'show details' || btn2 !== 'hide details' || !/inspector|orchestrator/.test(raw) || !back) throw new Error(`the activity is not plain, or show details does not show the raw lines: ${JSON.stringify({ plain, btn, btn2, raw, back })}`);
       }
       log('11 activity:', await js(`[...document.querySelectorAll('.s-log .ev .who')].map(e => e.textContent).join(' > ')`));
       // secrets never reach the window or sit readable on disk
