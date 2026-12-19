@@ -608,7 +608,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .jrow .k, .jknown .k { font-weight: 600; }
 .jrow .tt, .jknown .tt { color: var(--dim); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jrow .sub { color: var(--faint); font-size: 11px; margin-top: 2px; }
-.jrow .acts { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.jrow .acts, .jkrow .acts { display: flex; flex-direction: row; gap: 4px; align-items: center; }
+.jkrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--line); padding-right: 16px; } .jkrow > .jknown { border-top: 0; }
 .jknown .side { color: var(--faint); font-size: 11px; white-space: nowrap; }
 .s-list mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; border-radius: 2px; }
 .pin-h .fp { margin-left: auto; color: var(--faint); font-size: 11px; }

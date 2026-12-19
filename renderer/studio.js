@@ -902,7 +902,7 @@ function matches(t) {
 }
 const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', skipped: 'Left the status' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
-// Test this (queue it and start it as soon as nothing else runs) and Queue
+// ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
 function jiraBlock(title, r) {
   const p = project(); const pk = p?.jira.projectKey ?? '';
   const head = (n) => `<div class="s-group jira">${esc(title.toUpperCase())}${n != null ? ` <span class="n">${n}</span>` : ''}</div>`;
@@ -912,12 +912,13 @@ function jiraBlock(title, r) {
   const list = studio.filter != null && studio.q?.trim() ? r.tickets.filter(matches) : r.tickets;
   const running = studio.status?.active?.key ?? null;
   const rows = list.map((t) => {
-    if (t.known) return `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side">in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`;
+    // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
+    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side">in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; return t.known === 'queued' ? `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>` : open; }
     const x = t.target ?? {};
     const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
       <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · starts after ${esc(running)}` : ''}</div></div>
-      <div class="acts"><button class="btn primary" data-s="test-this" data-key="${esc(t.key)}" title="Queue it and start it as soon as nothing else runs">Test this</button><button class="btn" data-s="enqueue" data-key="${esc(t.key)}">Queue</button></div></div>`;
+      <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;
   }).join('');
   const note = r.note ? `<div class="lnote">${esc(r.note)}</div>` : '';
   if (!list.length) return `${head(0)}${note || `<div class="lnote">${esc(r.empty ?? `No ${pk} ticket matches "${String(studio.q ?? '').trim()}". Try a key (${pk}-101), a number (101) or other words.`)}</div>`}`;
@@ -1010,11 +1011,11 @@ function shiftEdits(key, gone) {
   for (const [k, v] of Object.entries(studio.defectEdits)) { const [kk, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (kk !== key) kept[k] = v; else if (!gone.includes(i)) kept[`${kk}:${i - gone.filter((g) => g < i).length}`] = v; }
   studio.defectEdits = kept;
 }
-// after Test this or Queue, Jira's results learn that the project has the ticket now
+// after Test this, Add to queue or Remove from queue, Jira's results learn whether the project has the ticket now
 async function refreshFound() {
   await loadStatus();
   const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t.state]));
-  for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) if (known.has(t.key)) t.known = known.get(t.key);
+  for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
   renderStudio();
 }
 async function act(name, fn) { studio.busy = name; studio.note = null; renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) studio.note = r.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return r; }
@@ -1077,6 +1078,7 @@ document.addEventListener('click', async (e) => {
     if (r?.ok) { studio.filter = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
+  if (a === 'dequeue') { const r = await act('dequeue', () => S().dequeue(pid, btn.dataset.key)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key)); if (r?.ok !== false) await refreshFound(); return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
