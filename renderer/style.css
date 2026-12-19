@@ -417,6 +417,9 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }
 #d-ask:empty, #d-verdict:empty { display: none; } #d-verdict .s-draft { margin: 8px 0 4px; } #d-verdict .v-comment { margin-top: 6px; } #d-verdict .v-comment .md { max-height: 320px; overflow: auto; padding: 6px 0; } #d-ask .s-req { margin: 8px 0 4px; } #d-ask .ask-text { flex: 1; min-width: 140px; }
+/* the verdict badge is a word, not a one-glyph icon: .g's fixed 1.2em width and the panel's overflow-wrap: anywhere
+   would stack it one letter per line */
+.s-draft .g.v-badge { width: auto; white-space: nowrap; overflow-wrap: normal; }
 .s-draft textarea { width: 100%; margin: 8px 0; resize: vertical; line-height: 1.45; }
 .s-acthead { display: flex; align-items: center; color: var(--dim); letter-spacing: .1em; font-size: 11px; }
 .s-log { flex: 1; min-height: 80px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
