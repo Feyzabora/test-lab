@@ -1107,7 +1107,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const hf = path.join(home, 'coordination', 'held.json'); coord.writeHolds(hf, [{ key: 'SHOP-1', project: 'Shop', state: 'running' }]); assert.equal(JSON.parse(fs.readFileSync(hf, 'utf8')).tickets[0].key, 'SHOP-1');
     let n = 0; const heldKeys = new Set();
     const pipeH = createPipeline({ dir: `${dir}/stateH`, projects, vault, engine: { start: (o) => { n += 1; return createFakeEngine().start(o); } }, jiraFor: () => client, onChange: () => {}, heldElsewhere: (k) => coord.coordinatorHold({ coordinator: { name: 'QA Loop' }, tickets: heldKeys.has(k) ? [{ item: 'current', ticket: k }] : [] }, k) });
-    assert((await pipeH.poll(pid)).ok);
+    { const r = await pipeH.poll(pid); assert(r.ok, `the Jira check failed: ${r.error}`); }
     const queued = pipeH.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key); assert(queued.length, 'something queued');
     for (const k of queued) heldKeys.add(k);
     const r = await pipeH.run(pid, queued[0]);
