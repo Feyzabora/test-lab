@@ -82,7 +82,7 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner: what was checked, on which environment, and what was found), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
@@ -92,7 +92,6 @@ const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop
 
 Secrets: test-account passwords and secret integration properties are in environment variables or the repository's env files. Use them by reference ($NAME, process.env.NAME). Never print, echo, log, screenshot or write their values anywhere, and never put them in the verdict or a comment.`;
 
-// The checks a comment must pass before it goes out: the team's length, no tool or AI signature, no local paths.
 // What a run of this ticket will test, before it starts: the pull request, the build, the platform and the environment.
 // Unknown parts get a plain fallback ("latest build of PR #…", "test env"), never a guess dressed as a fact.
 const PLATFORMS = { android: 'Android', ios: 'iOS', web: 'Web', desktop: 'Desktop', api: 'API' };
@@ -103,8 +102,34 @@ function runTarget(project, t, stage = {}) {
   return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env };
 }
 
-function commentWarnings(text, practices) {
+// The verdict line every ticket comment opens with, alone on its first line (the same rule as Achilles' reporting §9c):
+// "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …". Bold around the
+// verdict and a missing glyph are tolerated; a title or heading first is not a verdict line.
+const VERDICT_WORDS = { passed: ['pass', '✓'], 'passed with notes': ['pass', '✓'], failed: ['fail', '✗'], blocked: ['blocked', '⊘'], 'needs context': ['blocked', '⊘'] };
+const VERDICT_LINE = /^(?:([✓✗⊘])\s*)?(?:\*\*)?(passed with notes|passed|failed|blocked|needs context)(?::\*\*|\*\*:|:)\s*\S/i;
+const LEAD = { pass: '✓ Passed', fail: '✗ Failed', blocked: '⊘ Blocked' };
+// The comment's verdict line read back: { word, verdict, glyph } or null when the first non-empty line is not one.
+function verdictLineOf(text) {
+  const first = String(text ?? '').split('\n').find((l) => l.trim())?.trim() ?? '';
+  const m = VERDICT_LINE.exec(first); if (!m) return null;
+  const word = m[2].toLowerCase(); const [verdict, glyph] = VERDICT_WORDS[word];
+  return { word, verdict, glyph, given: m[1] ?? null };
+}
+// A comment that does not open with its verdict line gets one, made from the run's verdict and summary; one that does is kept as written.
+function leadWithVerdict(text, verdict, summary) {
+  if (verdictLineOf(text) || !LEAD[verdict]) return text;
+  const why = String(summary ?? '').replace(/\s+/g, ' ').trim() || 'details below.';
+  return `${LEAD[verdict]}: ${why}\n\n${String(text).replace(/^\s+/, '')}`;
+}
+
+// The checks a comment must pass before it goes out: the verdict line first and matching the verdict, the team's
+// length, no tool or AI signature, no local paths.
+function commentWarnings(text, practices, verdict = null) {
   const w = []; const c = practices.comments;
+  const line = verdictLineOf(text);
+  if (!line) w.push('The comment does not open with its verdict line ("✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …").');
+  else if (line.given && line.given !== line.glyph) w.push(`The verdict line puts ${line.given} before "${line.word}", which takes ${line.glyph}.`);
+  else if (verdict && line.verdict !== verdict) w.push(`The comment opens with "${line.word}" but the verdict is ${verdict}.`);
   const words = String(text ?? '').split(/\s+/).filter(Boolean).length;
   if (c.maxWords && words > c.maxWords) w.push(`The comment has ${words} words; the team's limit is ${c.maxWords}.`);
   if (/(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/.test(text)) w.push('The comment has a local file path, which nobody else can open.');
@@ -233,7 +258,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       v = maskDeep(mask, v);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).slice(0, 20).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000) })).filter((b) => b.title);
-      const text = stage.posts.comment ? clip(`${v.comment.trim()}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
+      const text = stage.posts.comment ? clip(`${leadWithVerdict(v.comment.trim(), v.verdict, v.summary)}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && v.verdict === 'fail' && pr.defects.issueType
         ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null })) : [];
       const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile)) : { out: [], refused: [] };
@@ -241,7 +266,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (move && pr.moves.never.includes(move)) move = null;
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
-      const warnings = text ? commentWarnings(text, pr) : [];
+      const warnings = text ? commentWarnings(text, pr, v.verdict) : [];
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       t.draft.sha = draftSha(t.draft);
@@ -506,7 +531,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
       if (fn(t.draft) === false) return;
-      t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices) : [];
+      t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       t.draft.sha = draftSha(t.draft); out = t.draft.sha;
     });
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
@@ -642,4 +667,4 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
 }
 
-module.exports = { createPipeline, runTarget, runPrompt, sha, draftSha, commentWarnings };
+module.exports = { createPipeline, runTarget, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
