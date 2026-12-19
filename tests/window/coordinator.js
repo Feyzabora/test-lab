@@ -332,6 +332,12 @@ module.exports = (win, app) => {
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
         await until(() => js("!document.querySelector('#status [data-act=coord-ok]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
+        // the coordinator's ask notified once (over many checks), and clicking it opens the console
+        const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
+        log('p5 notified "needs your OK":', asked.length, 'time(s)');
+        check(asked.length === 1, `the coordinator's ask notified ${asked.length} times`);
+        await js('closeChat()'); await js('openStudio()'); await wait(300); asked[0].emit('click');
+        await until(() => js(`chat.open && (() => { const c = document.querySelector('#chat'); const r = c?.getBoundingClientRect(); return !!r && r.width > 0 && c.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 20)); })()`), 6000, 'the console opened from the notification, on top');
         // p5 with the project's auto-run on, a stopped coordinator still reads stopped (its own state, not the project's)
         await until(async () => (await health()).own?.status === 'ready', 8000, 'the coordinator ready');
         await js('(async () => { await openChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');

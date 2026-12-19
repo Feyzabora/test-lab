@@ -712,3 +712,9 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-steps .step { flex-wrap: wrap; }
 .s-steps .step-raw { flex-basis: 100%; margin: 4px 0 2px 26px; padding-left: 10px; border-left: 1px solid var(--line); font-weight: 400; }
 .s-steps .step-raw .ev { margin: 4px 0; }
+/* Settings → Notifications */
+#notify-settings .n-kind { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; cursor: pointer; }
+#notify-settings .n-kind input { flex: none; margin: 0; }
+#notify-settings .n-status { margin: 8px 0 0; white-space: normal; }
+#notify-settings .n-status.ok { color: var(--green, #6c6); }
+#notify-settings .n-status.bad { color: var(--red, #e66); }

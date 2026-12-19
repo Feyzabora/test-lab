@@ -18,7 +18,7 @@ module.exports = (win, app) => {
           wraps: [...s.querySelectorAll('.kvrow > :first-child')].filter((l) => l.offsetParent && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5).map((l) => l.textContent) }); })()`));
       log('1 Settings page:', JSON.stringify({ ...page, text: undefined })); await shot('1-settings');
       check(page.left === 0 && page.width >= 1000 && page.under >= -1 && page.title === 'Settings', `Settings is not a page under the header: ${JSON.stringify({ ...page, text: undefined })}`);
-      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Posting', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
+      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Posting', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
       check(!/run onboarding|tabs on (its|the) board|This machine/.test(page.text) && page.setupEntries === 1, `old Settings text, or more than one setup entry: ${page.setupEntries} ${page.text.match(/run onboarding|tabs on (its|the) board|This machine/)?.[0]}`);
       check(!page.wraps.length, `labels wrap: ${page.wraps}`);
       // 2 Jira: the site and account, the pickup query in place (no "edit" first), saved filters and "+ filter"
@@ -91,6 +91,49 @@ module.exports = (win, app) => {
       win.setContentSize(w0, h0); await until(`window.innerWidth === ${w0}`); await js(`window.dispatchEvent(new Event('resize'))`);
       // 8 the gear (and Esc) leave Settings
       await js(`document.querySelector('#gear').click()`); await wait(200); check(!(await js(`sheet.mode`)), 'the gear does not close Settings');
+      // Settings → Notifications: each kind switchable (on by default, kept), a test notification with what macOS did,
+      // and the way to System Settings when it was refused
+      await js('closeStudio()'); await js('openSettings()'); await until(`!!document.querySelector('#notify-settings [data-notify-kind]')`);
+      const kinds = await js(`JSON.stringify([...document.querySelectorAll('[data-notify-kind]')].map((x) => [x.dataset.notifyKind, x.checked]))`);
+      log('17 notification kinds:', kinds);
+      if (!JSON.parse(kinds).every(([, on]) => on) || JSON.parse(kinds).length < 5) throw new Error('not every kind is on by default');
+      await js(`document.querySelector('[data-notify-kind=post-failed]').click()`); await wait(400);
+      const kept = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'notifications.json'), 'utf8')).kinds;
+      log('17b switched off "post failed" → kept:', JSON.stringify(kept), '| still unchecked after redraw:', await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`));
+      if (kept['post-failed'] !== false || !(await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`))) throw new Error('the switch was not kept');
+      const n0 = (global.testLabNotifications ?? []).length;
+      await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/Sent/.test(document.querySelector('#notify-settings .n-status').innerText)`);
+      log('17c test notification →', await js(`document.querySelector('#notify-settings .n-status').innerText`), '| sent:', (global.testLabNotifications ?? []).length - n0);
+      process.env.TEST_LAB_NOTIFY_FAIL = 'Notifications are not allowed for this application';
+      await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/refused/.test(document.querySelector('#notify-settings .n-status').innerText)`);
+      delete process.env.TEST_LAB_NOTIFY_FAIL;
+      const refusedText = await js(`document.querySelector('#notify-settings').innerText.replace(/\\s+/g, ' ')`);
+      log('17d refused →', refusedText.slice(refusedText.indexOf('macOS refused')).slice(0, 220));
+      if (!/macOS refused/.test(refusedText) || !/System Settings → Notifications/.test(refusedText)) throw new Error('a refused notification is not explained');
+      // laid out as read: each switch on its label's line, the status in full lines
+      const lay = JSON.parse(await js(`JSON.stringify((() => { try {
+        const rows = [...document.querySelectorAll('#notify-settings .n-kind')].map((l) => { const c = l.querySelector('input').getBoundingClientRect(); const t = l.querySelector('span').getBoundingClientRect(); return { same: c.top < t.bottom && t.top < c.bottom, gap: t.left - c.right }; });
+        const st = document.querySelector('#notify-settings .n-status').getBoundingClientRect();
+        return { rows, statusWidth: st.width, statusLines: Math.round(st.height / (parseFloat(getComputedStyle(document.querySelector('#notify-settings .n-status')).lineHeight) || 18)) };
+      } catch (e) { return { error: String(e) }; } })())`));
+      if (lay.error) throw new Error(lay.error);
+      log('17f layout: switches on their label line:', lay.rows.every((r) => r.same && r.gap >= 0 && r.gap < 40), '| status', Math.round(lay.statusWidth), 'px,', lay.statusLines, 'lines');
+      if (!lay.rows.every((r) => r.same && r.gap >= 0 && r.gap < 40) || lay.statusWidth < 400 || lay.statusLines > 3) throw new Error(`the notifications section is laid out badly: ${JSON.stringify(lay)}`);
+      await js(`document.querySelector('[data-sheet=notify-system]').click()`); await wait(300);
+      log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
+      if (!(global.testLabOpened ?? []).includes('x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('System Settings → Notifications was not opened');
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
+      // a notification's click brings what it is about to the front, over whatever was open (here Settings)
+      if (!(await js('!!sheet.mode'))) throw new Error('Settings is not open before the click');
+      const before = (global.testLabNotifications ?? []).length;
+      global.testLabNotify({ kind: 'update', id: 'achilles:9.9.9-check', target: { screen: 'studio' }, title: 'Achilles was updated', body: 'Version 9.9.9.' });
+      await wait(300); const upd = (global.testLabNotifications ?? []).slice(before).find((n) => /Achilles was updated/.test(n.title));
+      if (!upd) throw new Error('the update notification was not sent');
+      upd.emit('click'); await wait(500);
+      const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
+      log('17g update notification clicked with Settings open →', JSON.stringify(front));
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await win.webContents.capturePage()).toPNG());
+      if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });
