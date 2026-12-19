@@ -17,16 +17,17 @@ module.exports = (win, app) => {
   const health = () => js('window.lab.loopStatus()');
   // the header's parts (the status line and its coordinator ask, the pill, tabs, picker, buttons) never overlap or
   // spill out of the window, at the owner's width (~1480px) and a narrow one (~1100px)
-  const noOverlap = async (tag) => {
+  const noOverlap = async (tag, needAsk = false) => {
     const [w0, h0] = win.getContentSize(); const out = {};
     for (const w of [1480, 1100]) {
-      win.setContentSize(w, 900); await wait(500);
+      // a window that is never shown gets no resize event (no rendering steps): sent here, as a shown window would get it
+      win.setContentSize(w, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== w; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
       const r = JSON.parse(await js(`(() => { const els = [...document.querySelectorAll('#top > *, #top .navtab, #status [data-act=coord-ok], #health')].filter((e) => e.offsetParent && e.getBoundingClientRect().width > 0 && !e.classList.contains('grow')); const box = (e) => e.getBoundingClientRect(); const bad = []; for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) { if (els[i].contains(els[j]) || els[j].contains(els[i])) continue; const a = box(els[i]), b = box(els[j]); if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) bad.push((els[i].id || els[i].className) + ' × ' + (els[j].id || els[j].className)); } const off = els.filter((e) => box(e).right > innerWidth + 0.5).map((e) => e.id || e.className); const ask = document.querySelector('#status [data-act=coord-ok]'); const st = document.querySelector('#status')?.getBoundingClientRect(); const cut = ask && st ? ask.getBoundingClientRect().right > st.right + 0.5 : false; return JSON.stringify({ bad, off, cut, pill: !document.querySelector('#health')?.hidden, ask: !!ask }); })()`));
       out[w] = r;
     }
     win.setContentSize(w0, h0); await wait(300);
     log(`${tag} header at 1480 / 1100:`, JSON.stringify(out));
-    for (const w of [1480, 1100]) check(!out[w].bad.length && !out[w].off.length && !out[w].cut, `the header overlaps at ${w}px: ${JSON.stringify(out[w])}`);
+    for (const w of [1480, 1100]) check(!out[w].bad.length && !out[w].off.length && !out[w].cut && (!needAsk || (out[w].ask && out[w].pill)), `the header overlaps at ${w}px: ${JSON.stringify(out[w])}`);
   };
   const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -343,9 +344,9 @@ module.exports = (win, app) => {
         check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
         await noOverlap('p5');
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
-        await js(`(() => { window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
-        await noOverlap('p6 ask + pill');
-        await js(`(async () => { chat.health = window.__h; await refreshHealth(); })()`);
+        await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
+        await noOverlap('p6 ask + pill', true);
+        await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // plan B when Claude Code's settings cannot be read safely: nothing is written, the reason shows with try again;

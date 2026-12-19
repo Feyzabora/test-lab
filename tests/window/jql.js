@@ -19,10 +19,9 @@ module.exports = (win, app) => {
       const inSetup = JSON.parse(await js(`JSON.stringify({ editor: !!document.querySelector('#studio textarea.s-jql, #studio [data-s=jql-custom], #studio [data-s=add-filter]'), link: !!document.querySelector('#studio [data-s=open-queries]') })`));
       log('0 the setup shows the query and points to Settings:', JSON.stringify(inSetup));
       check(!inSetup.editor && inSetup.link, `the setup still edits the query: ${JSON.stringify(inSetup)}`);
-      await click('#studio [data-s=open-queries]'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-sheet=q-edit]')`);
+      await click('#studio [data-s=open-queries]'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet textarea.qjql')`);
       const pid = await js(`studio.pid`);
-      log('1 built query:', await js(`document.querySelector('#sheet .s-q pre.req')?.textContent`));
-      await click('#sheet [data-sheet=q-edit]'); await wait(150);
+      log('1 built query:', await js(`document.querySelector('#sheet textarea.qjql')?.placeholder`));
       await click('#sheet [data-sheet=q-test][data-k=jql]'); await until(`!!sheet.qedit[studio.pid]?.tests?.jql && !sheet.qedit[studio.pid].tests.jql.busy`);
       const t1 = await js(`JSON.stringify(sheet.qedit[studio.pid].tests.jql)`); log('  test of the built query:', t1.slice(0, 160)); check(JSON.parse(t1).ok, 'the built query does not test');
       const own = 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")';
@@ -31,7 +30,7 @@ module.exports = (win, app) => {
       await click('#sheet [data-sheet=q-add]'); await wait(150); await fill(`[data-q="${pid}:f0:name"]`, 'Epics'); await fill(`[data-q="${pid}:f0:jql"]`, 'project = "SHOP" AND issuetype in ("Epic")');
       await click('#sheet [data-sheet=q-test][data-k="0"]'); await until(`sheet.qedit[studio.pid].tests[0] && !sheet.qedit[studio.pid].tests[0].busy`);
       log('3 saved filter test:', await js(`JSON.stringify(sheet.qedit[studio.pid].tests[0])`)); await shot('11-query');
-      await click('#sheet [data-sheet=q-save]'); await until(`!sheet.qedit?.[studio.pid]`);
+      await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`);
       const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql`);
       log('4 Settings shows the saved own query:', saved); check(saved === own, `the own query was not saved: ${saved}`);
       await js(`closeSheet()`); await js(`(async () => { studio.builder = null; BUILD_STEPS = LEGACY_STEPS; await loadStudio(); await S().poll(studio.pid); await new Promise((r) => setTimeout(r, 900)); await loadStatus(); renderStudio(); })()`);

@@ -849,11 +849,11 @@ document.addEventListener('click', (e) => {
     else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
     else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
-    else if (act === 'loop') closeStudio();
+    else if (act === 'loop') showLoop();
     else if (act === 'help') toggleHelp();
     else if (act === 'needs') openNeeds();
     else if (act === 'coord-ok') openCoordinatorAsk();
-    else if (act === 'studio') openStudio();
+    else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
