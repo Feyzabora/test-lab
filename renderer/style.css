@@ -630,9 +630,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .etile { display: flex; flex-direction: column; gap: 4px; }
 .etile.on .tile { border-color: var(--accent); }
 .erow { display: flex; gap: 8px; align-items: center; } .erow > .frow { flex: 1; min-width: 0; }
-.s-steps { list-style: none; margin: 4px 0; padding: 0; }
-.s-steps .step { display: flex; gap: 10px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
-.s-steps .step.now { color: var(--text); font-weight: 500; }
+/* the activity: a vertical timeline, one phase per row (its own class: .s-steps is the setup's row of step pills) */
+.s-timeline { display: block; list-style: none; margin: 4px 0; padding: 0 0 0 4px; position: relative; }
+.s-timeline .step { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; padding: 6px 2px 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.s-timeline .step.now { color: var(--text); font-weight: 500; }
+.s-timeline .step .x { color: var(--dim); font-variant-numeric: tabular-nums; }
 .ccard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-top: 8px; background: var(--panel); }
 .ccard.relay { border-color: color-mix(in srgb, var(--blue, #6aa0ff) 50%, transparent); }
 .ccard .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
@@ -712,9 +714,23 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet[hidden] { display: none !important; }
 #sheet.page .s-q { border: 0; padding: 0; margin: 0; background: none; }
 /* "show details": a step's own lines under it, the step label kept */
-.s-steps .step { flex-wrap: wrap; }
-.s-steps .step-raw { flex-basis: 100%; margin: 4px 0 2px 26px; padding-left: 10px; border-left: 1px solid var(--line); font-weight: 400; }
-.s-steps .step-raw .ev { margin: 4px 0; }
+.s-timeline .step-raw { flex-basis: 100%; margin: 4px 0 2px 26px; padding-left: 10px; border-left: 1px solid var(--line); font-weight: 400; }
+.s-timeline .step-raw .ev { margin: 4px 0; }
+/* the posted record folded to one line; Outcome; Evidence's head; the one bug list */
+#pin .posted-fold > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; list-style-position: inside; }
+#pin .posted-fold .pw { padding: 2px 0; } #pin .posted-fold .pw a[data-list] { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.s-outcome { margin-top: 14px; } .s-outcome h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.s-outcome .md > :first-child { margin-top: 0; font-weight: 600; }
+.ev-head { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-bottom: 4px; }
+.s-bugs { display: flex; flex-direction: column; }
+.s-bug { border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.s-bug > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; padding: 2px 0; }
+.s-bug > summary .bt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-bug > summary .bstate { flex: none; }
+.s-bug .s-bug-body { padding: 4px 0 10px 24px; display: flex; flex-direction: column; gap: 6px; }
+.s-bug .s-bug-body .pre { white-space: pre-wrap; }
+/* the coordinator's question, one line at the top of the console */
+#chat .c-needs { padding: 6px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--amber, #e0a040) 12%, transparent); }
 /* Settings → Notifications */
 #notify-settings .n-kind { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; cursor: pointer; }
 #notify-settings .n-kind input { flex: none; margin: 0; }

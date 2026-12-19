@@ -82,7 +82,7 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body"}, empty when none; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1700000001 (a1b2c3d4)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
@@ -94,12 +94,36 @@ Secrets: test-account passwords and secret integration properties are in environ
 
 // What a run of this ticket will test, before it starts: the pull request, the build, the platform and the environment.
 // Unknown parts get a plain fallback ("latest build of PR #…", "test env"), never a guess dressed as a fact.
+const FINISHED_STATES = ['awaiting-approval', 'posted', 'rejected']; // a run finished and drafted (what it tested is its own record)
 const PLATFORMS = { android: 'Android', ios: 'iOS', web: 'Web', desktop: 'Desktop', api: 'API' };
 function runTarget(project, t, stage = {}) {
   const pr = (t?.prs ?? []).map((x) => /\/pull\/(\d+)/.exec(String(x?.url ?? ''))?.[1]).find(Boolean);
   const tag = /^\s*\[([A-Za-z]+)\]/.exec(String(t?.summary ?? ''))?.[1]?.toLowerCase();
   const env = String(stage?.environment ?? '').trim() || project?.environments?.find((e) => e?.name)?.name || 'test env'; // the environment the run uses, not the lanes' display name
   return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env };
+}
+// What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
+// record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the
+// build is null ("not recorded"), never "latest build".
+function testedOf(project, t) {
+  const run = [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null; if (!run) return null;
+  const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage)) ?? allStages(project ?? {})[0] ?? {};
+  const now = runTarget(project, t, stage); const kept = run.target ?? {};
+  const build = typeof run.build === 'string' && run.build.trim() ? run.build.trim() : kept.build && !/^latest build/.test(kept.build) ? kept.build : null;
+  return { pr: kept.pr ?? now.pr, build, platform: kept.platform ?? now.platform, env: kept.env ?? now.env };
+}
+// The files that went out with the post, or go with it on a draft: the posted attachment writes, each found by its own
+// path or else by name in the draft's sets (a record from an earlier build keeps names only); on a draft, its own and its
+// bugs' attachments, each once. gone: the file is no longer on disk. null when nothing was attached.
+function outFiles(t) {
+  const d = t?.draft ?? {};
+  const known = [...(d.attachments ?? []), ...(d.defects ?? []).flatMap((x) => x.attachments ?? []), ...(d.filed ?? []).flatMap((x) => x.attachments ?? [])].filter((a) => a?.name);
+  const there = (p) => { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } };
+  let list;
+  if (t?.posted) list = (t.posted.writes ?? []).filter((w) => w.kind === 'attachment' && w.ok).map((w) => ({ name: w.name, path: w.path ?? known.find((a) => a.name === w.name)?.path ?? null, key: w.key ?? null }));
+  else list = known.map((a) => ({ name: a.name, path: a.path ?? null, size: a.size ?? null }));
+  const seen = new Set(); list = list.filter((f) => { const k = f.path ?? `name:${f.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
+  return list.length ? list.map((f) => ({ ...f, gone: !there(f.path) })) : null;
 }
 
 // The verdict line every ticket comment opens with, alone on its first line (the same rule as Achilles' reporting §9c):
@@ -258,7 +282,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const project = projects.get(pid);
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
-      const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; }
+      const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); }
       if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.'; return; }
       const mask = masker(secretsOf(project));
       v = maskDeep(mask, v);
@@ -325,7 +349,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
     const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0 };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, ...(before ? { resumedFrom: before.id } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
     const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
     const mask = masker(secretsOf(project));
@@ -369,7 +393,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
-        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
+        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
       }
       return true;
     } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
@@ -480,7 +504,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
     }
     for (const a of d.attachments ?? []) {
-      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
+      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
     }
     let moved = null;
     if (d.move) {
@@ -620,7 +644,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
@@ -673,4 +697,4 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
 }
 
-module.exports = { createPipeline, runTarget, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
+module.exports = { createPipeline, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };

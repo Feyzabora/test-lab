@@ -670,22 +670,24 @@ module.exports = (win, app, getProduct = () => null) => {
         }
         const where = JSON.parse(await js(`JSON.stringify({ studio: studio.open, board: !!state.ticket, detail: !document.querySelector('#detail').hidden, open: !!document.querySelector('#studio [data-s=open-evidence]'), names: Object.fromEntries([...document.querySelectorAll('#studio [role=tab]')].map((b) => [b.dataset.pane, b.getAttribute('aria-label')])) })`));
         log('6 panels in place:', JSON.stringify(panels), '| still on Projects:', where.studio, '| board ticket opened:', where.board || where.detail, '| tab names:', where.names.scenarios, '/', where.names.evidence);
-        if (!where.studio || where.board || where.detail || where.open || !/TEST SCENARIOS · \d+/.test(panels.scenarios) || where.names.scenarios !== (Number(panels.scenarios.match(/TEST SCENARIOS · (\d+)/)?.[1]) ? `Scenarios, ${panels.scenarios.match(/TEST SCENARIOS · (\d+)/)[1]}` : 'Scenarios') || where.names.evidence !== `Evidence, ${panels.evidence.match(/SCREENSHOTS AND VIDEOS · (\d+)/)?.[1]}` || Object.values(panels).some((x) => !x)) throw new Error(`the ticket's tabs do not show their content in place: ${JSON.stringify({ panels, where })}`);
+        if (!where.studio || where.board || where.detail || where.open || !/TEST SCENARIOS · \d+/.test(panels.scenarios) || where.names.scenarios !== (Number(panels.scenarios.match(/TEST SCENARIOS · (\d+)/)?.[1]) ? `Scenarios, ${panels.scenarios.match(/TEST SCENARIOS · (\d+)/)[1]}` : 'Scenarios') || where.names.evidence !== `Evidence, ${panels.evidence.match(/(?:SCREENSHOTS AND VIDEOS|What was attached to \S+|What the post to \S+ will carry) · (\d+)/)?.[1]}` || Object.values(panels).some((x) => !x)) throw new Error(`the ticket's tabs do not show their content in place: ${JSON.stringify({ panels, where })}`);
         // a run's confirmed bug in the Bugs tab: its details open in place, and stay open through a redraw
         {
           const dc = path.join(T, 'prod1', 'repo', '.achilles', 'defect-confirmations', 'SHOP-101'); fs.mkdirSync(dc, { recursive: true });
           fs.writeFileSync(path.join(dc, 'SHOP-101-D9.json'), JSON.stringify({ ticket: 'SHOP-101', 'defect-id': 'SHOP-101-D9', verdict: 'bug', severity: { level: 'medium' }, summary: 'Fee lost after coupon', steps: ['Open checkout', 'Apply COUPON10'], actual: 'The delivery fee disappears.', recordedBy: { run: 'qa-fixture1' }, recordedAt: '2026-12-16T11:00:00Z' }));
           await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 600)); studio.det = null; studio.pane = 'bugs'; renderStudio(); })()`);
-          await until(`!!document.querySelector('#studio #s-panel details.bug summary')`, 8000);
-          await js(`document.querySelector('#studio #s-panel details.bug summary').click()`); await wait(300);
-          const open1 = await js(`document.querySelector('#studio #s-panel details.bug .inner')?.innerText.replace(/\\s+/g, ' ') ?? ''`);
+          await until(`!![...document.querySelectorAll('#studio #s-panel details.s-bug')].find((d) => /Fee lost after coupon/.test(d.querySelector('summary').innerText))`, 8000);
+          await js(`[...document.querySelectorAll('#studio #s-panel details.s-bug')].find((d) => /Fee lost after coupon/.test(d.querySelector('summary').innerText)).querySelector('summary').click()`); await wait(300);
+          const open1 = await js(`[...document.querySelectorAll('#studio #s-panel details.s-bug')].find((d) => /Fee lost after coupon/.test(d.querySelector('summary').innerText))?.querySelector('.s-bug-body')?.innerText.replace(/\\s+/g, ' ') ?? ''`);
           await js(`renderStudio()`); await wait(150);
-          const open2 = await js(`(() => { const d = document.querySelector('#studio #s-panel details.bug'); return d?.open ? d.querySelector('.inner').innerText.replace(/\\s+/g, ' ') : null; })()`);
+          const open2 = await js(`(() => { const d = [...document.querySelectorAll('#studio #s-panel details.s-bug')].find((d) => /Fee lost after coupon/.test(d.querySelector('summary').innerText)); return d?.open ? d.querySelector('.s-bug-body').innerText.replace(/\\s+/g, ' ') : null; })()`);
           log('6 a run\'s bug opens in place:', open1.slice(0, 90), '| after a redraw:', !!open2);
-          if (!/STEPS/.test(open1) || !/Apply COUPON10/.test(open1) || !open2 || !/Apply COUPON10/.test(open2)) throw new Error(`a run's bug does not open in place or closes on a redraw: ${JSON.stringify({ open1, open2 })}`);
+          if (!/Steps/.test(open1) || !/Apply COUPON10/.test(open1) || !open2 || !/Apply COUPON10/.test(open2)) throw new Error(`a run's bug does not open in place or closes on a redraw: ${JSON.stringify({ open1, open2 })}`);
         }
         // the preview opens in place, over the panel (not the full-window viewer); the 8x rules hold there
+        // (the Evidence tab shows what was attached; every file the runs left is behind "all run files")
         await click('#studio #s-tab-evidence'); await until(`!!document.querySelector('#studio #s-panel [data-list]')`);
+        await js(`document.querySelector('#studio #s-panel [data-s=all-files][aria-pressed=false]')?.click()`); await until(`!!document.querySelector('#studio #s-panel [data-list]')`);
         await js(`(() => { document.querySelector('#studio #s-panel [data-kind=image]')?.click(); })()`); await wait(300);
         const tile = await until(`(() => { const t = [...document.querySelectorAll('#studio #s-panel [data-list]')].find((x) => /viewer-shot\.png/.test(x.textContent + (x.title ?? '') + (x.querySelector('img')?.src ?? ''))); if (!t) return null; t.click(); return true; })()`, 6000);
         const shown = await until(`(() => { const p = document.querySelector('.preview:not([hidden])'); const i = p?.querySelector('img'); return i && i.complete && i.naturalWidth > 0 ? JSON.stringify({ viewer: !document.querySelector('#viewer').hidden, inPanel: (() => { const a = p.getBoundingClientRect(), b = document.querySelector('#studio #s-panel').getBoundingClientRect(); return a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1; })() }) : null; })()`, 6000).then(JSON.parse);
@@ -744,16 +746,16 @@ module.exports = (win, app, getProduct = () => null) => {
       // 7 plain activity: the run as plain steps, no expert names or commands; "show details" shows the raw lines
       {
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.showTools = false; studio.eventsRun = undefined; await loadStatus(); studio.pane = 'activity'; renderStudio(); })()`);
-        const plain = await until(`(() => { const l = document.querySelector('#studio .s-steps'); return l && /Finished|Didn't finish/.test(l.innerText) ? l.innerText.replace(/\\s+/g, ' ') : null; })()`);
+        const plain = await until(`(() => { const l = document.querySelector('#studio .s-timeline'); return l && /Finished|Didn't finish/.test(l.innerText) ? l.innerText.replace(/\\s+/g, ' ') : null; })()`);
         const btn = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
         await click('#studio [data-s=tools]'); const raw = await until(`(() => { const w = [...document.querySelectorAll('#studio .s-log .ev .who')].map((e) => e.textContent); return w.length ? w.join(' > ') : null; })()`);
         const btn2 = await js(`document.querySelector('#studio [data-s=tools]')?.textContent.trim()`);
         // 7b (live: "show details" replaced the steps with a flat log) the steps stay, each with its own lines under it
-        const under = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-log .s-steps > li.step')].map((li) => ({ label: li.querySelector('.sl')?.textContent ?? '', lines: li.querySelectorAll('.ev').length })))`));
+        const under = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-log .s-timeline > li.step')].map((li) => ({ label: li.querySelector('.sl')?.textContent ?? '', lines: li.querySelectorAll('.ev').length })))`));
         log('7b details under each step:', JSON.stringify(under));
         await shot('7b-activity-details');
         if (!under.length || !under.some((x) => /Started the run/.test(x.label)) || under.filter((x) => x.lines > 0).length < 2) throw new Error(`show details does not keep the steps with their lines under them: ${JSON.stringify(under)}`);
-        await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-steps') && !document.querySelector('#studio .s-log .ev')`);
+        await click('#studio [data-s=tools]'); const back = await js(`!!document.querySelector('#studio .s-timeline') && !document.querySelector('#studio .s-log .ev')`);
         log('7 plain activity:', plain, '| button:', btn, '→', btn2, '| details:', raw.slice(0, 120), '| hidden again:', back);
         await shot('7-plain-activity');
         if (/orchestrator|inspector|delegat|mcp__|Bash|tool/i.test(plain) || !/Started the run/.test(plain) || btn !== 'show details' || btn2 !== 'hide details' || !/inspector|orchestrator/.test(raw) || !back) throw new Error(`the activity is not plain, or show details does not show the raw lines: ${JSON.stringify({ plain, btn, btn2, raw, back })}`);
