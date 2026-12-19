@@ -83,7 +83,7 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; "id" (the run's defect id for it, e.g. "D3", when the run recorded one); "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1700000001 (a1b2c3d4)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; "id" (the run's defect id for it, e.g. "D3", when the run recorded one); "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
@@ -114,8 +114,12 @@ function testedOf(project, t) {
   const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
   const text = String(t?.draft?.text ?? ''); const inText = buildOf(text);
   const env = kept.env ?? now.env;
-  // the market the comment's verdict line names with the environment ("UK staging")
-  const market = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(text.split('\n').find((l) => l.trim()) ?? '')?.[1] : null;
+  // the market the comment names with the environment ("UK staging"): in its first line (a verdict line), else in its
+  // header (the lines before the first section, "Backend: UK staging"), else in the run's summary; never further down
+  const lines = text.split('\n'); const end = lines.findIndex((l) => /^#{3,}\s/.test(l));
+  const head = [lines.find((l) => l.trim()) ?? '', lines.slice(0, end < 0 ? 8 : end).join('\n'), String(t?.draft?.summary ?? '')];
+  const marketRe = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
+  const market = marketRe ? head.map((x) => marketRe.exec(x)?.[1]).find(Boolean) ?? null : null;
   return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env };
 }
 // The files that went out with the post, or go with it on a draft: the posted attachment writes, each found by its own
@@ -179,7 +183,7 @@ const refusedText = (list) => list.map((x) => `${x.name} (${x.why})`).join(', ')
 const BODY_MAX = 30000;
 const LIMITS = { summary: 255, description: 8000, steps: 50, step: 2000, expected: 4000, actual: 6000, environment: 2000, build: 2000, rootCause: 8000, severityReason: 3000, originNote: 3000, evidence: 10 };
 const SEVERITIES = ['low', 'medium', 'high', 'critical'];
-const SETTLED = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped'];
+const SETTLED = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped', 'removed'];
 const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
 // Whether the bug came with the ticket's change: stated plainly, with the evidence for it when there is some.
 const ORIGIN_LINE = {
@@ -650,7 +654,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
-      const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, skipped: 7 };
+      const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
@@ -703,7 +707,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     // remove from the queue (the waiting slot only, never a run): a ticket queued by hand that never ran is forgotten; one
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
-    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'skipped'; t.manual = false; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
+    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
     close() { clearInterval(timer); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
   };

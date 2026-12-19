@@ -394,7 +394,7 @@ module.exports = (win, app, getProduct = () => null) => {
         layout.push(JSON.parse(await js(`(async () => {
           await openTicket('SHOP-101'); await refreshRunCtl('SHOP-101');
           const base = state.runCtl; const el = document.querySelector('#d-verdict'); if (!base?.t?.draft || !el) return JSON.stringify([{ w: ${w}, missing: true }]);
-          const summary = 'On PR #4242 (build 1700000001, Pixel 7, UK staging) the legacy PayPal/Braintree code is gone and the new flow works end to end; one test is flaky and the branch is behind main, so a rebase is needed before merge.';
+          const summary = 'On PR #40217 (build 1720033441, Pixel 7, UK staging) the legacy WalletPay/OldPay code is gone and the new flow works end to end; one test is flaky and the branch is behind main, so a rebase is needed before merge.';
           const out = [];
           for (const v of ['pass', 'fail', 'blocked']) {
             state.runCtl = { ...base, t: { ...base.t, draft: { ...base.t.draft, verdict: v, summary } } };

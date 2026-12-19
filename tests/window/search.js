@@ -72,6 +72,31 @@ module.exports = (win, app) => {
       await click('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); await until(`!studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`);
       log('  removed from the queue: the row offers Add to queue again'); 
+      // 6r a ticket that ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
+      // queue" (not "Out of scope"), the tooltip saying you removed it and how it comes back; a Jira check keeps it
+      // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
+      { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back.";
+        await js(`(async () => { await loadStatus(); })()`);
+        const K = await js(`studio.status.tickets.find((t) => t.runs?.length && ['posted', 'rejected', 'failed', 'stopped', 'interrupted'].includes(t.state) && !t.away && t.key !== studio.status.active?.key)?.key ?? null`);
+        check(K, 'no ticket that ran to take out of the queue');
+        const num = K.split('-')[1];
+        await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
+        await type(num); await key('Enter'); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
+        await click(`#studio .s-list [data-key="${K}"] [data-s=dequeue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state === 'removed'`);
+        await js(`(async () => { await S().poll(studio.pid); await loadStatus(); })()`);
+        await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
+        const rm = JSON.parse(await js(`JSON.stringify((() => { const r = document.querySelector('#studio .s-list .jkrow[data-key="${K}"]'); const side = r.querySelector('.side'); return { state: studio.status.tickets.find((t) => t.key === '${K}').state, side: side?.innerText.trim(), sideTip: side?.title, acts: [...r.querySelectorAll('.acts button')].map((b) => [b.dataset.s, b.getAttribute('aria-label'), Math.round(b.getBoundingClientRect().height)]) }; })())`));
+        await type(''); await key('Escape'); await wait(150);
+        const grp = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /REMOVED FROM QUEUE/.test(x.innerText)); const after = g && [...document.querySelectorAll('#studio .s-list .s-group, #studio .s-list .s-ticket')]; const i = after ? after.indexOf(g) : -1; return { group: g?.innerText.trim() ?? null, tip: g?.title ?? null, under: i >= 0 ? after[i + 1]?.dataset.key ?? null : null, out: [...document.querySelectorAll('#studio .s-list .s-group')].some((x) => /OUT OF SCOPE/.test(x.innerText) && x.nextElementSibling?.dataset.key === '${K}') }; })())`));
+        log('6r removed by you:', K, JSON.stringify(rm), JSON.stringify(grp));
+        check(rm.state === 'removed' && rm.side === 'in Removed from queue ›' && rm.sideTip === RTIP && JSON.stringify(rm.acts.map((x) => x.slice(0, 2))) === JSON.stringify([['test-this', 'Test this'], ['enqueue', 'Add to queue']]) && rm.acts.every((x) => x[2] >= 28)
+          && grp.group === 'REMOVED FROM QUEUE' && grp.tip === RTIP && grp.under === K && !grp.out, `a ticket removed by hand is not "Removed from queue": ${JSON.stringify({ rm, grp })}`);
+        await type(num); await key('Enter'); await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
+        await click(`#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state !== 'removed'`);
+        log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
+        await shot('search-removed');
+        await type(''); await key('Escape'); await wait(100);
+      }
       // 7 the empty state and the sign-in state
       await type('no such words here'); await key('Enter'); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
       const empty = await js(`document.querySelector('#studio .s-list .lnote:last-child').innerText`); log('7 empty:', empty);

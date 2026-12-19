@@ -253,6 +253,8 @@ function readDefects(roots) {
         const file = path.join(base, key, f);
         const j = readJson(file);
         if (!j || typeof j !== 'object') continue;
+        // a record kept under a provisional id says what it became: it is that defect, recorded there
+        if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;
         const id = String(j['defect-id'] ?? f.replace(/\.json$/, ''));
         const d = {
           id,
@@ -264,11 +266,28 @@ function readDefects(roots) {
           recordedAt: j.recordedAt ?? stat(file)?.mtime?.toISOString() ?? null,
           build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
           run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
+          renumberedFrom: typeof j.renumbering?.from === 'string' ? j.renumbering.from : null,
           file,
           root,
         };
         const prev = defects.get(id);
         if (!prev || (d.recordedAt ?? '') > (prev.recordedAt ?? '')) defects.set(id, d);
+      }
+    }
+  }
+  // the defect audit's verdict table (docs/evidence/<KEY>/defect-audit.md): its one line for each defect, and the
+  // defects it holds that have no record of their own (a not-a-bug ruled in the audit only)
+  for (const root of roots) {
+    const base = path.join(root, 'docs', 'evidence');
+    for (const key of list(base)) {
+      if (!isKey(key)) continue;
+      const file = path.join(base, key, 'defect-audit.md'); const md = readText(file); if (!md) continue;
+      for (const m of md.matchAll(/^\|\s*`?((?:[A-Z][A-Z0-9]+-\d+-)?D\d+)`?\s*\|[^|\n]*\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*$/gm)) {
+        const id = /^D\d+$/.test(m[1]) ? `${key}-${m[1]}` : m[1];
+        const known = defects.get(id);
+        if (known) { known.auditLine ??= m[4].slice(0, 600); continue; }
+        defects.set(id, { id, dirKey: key, ticketKey: key, verdict: m[2].trim().toLowerCase(), severity: severityLevel(m[3]), title: m[4].slice(0, 400), auditLine: m[4].slice(0, 600),
+          recordedAt: stat(file)?.mtime?.toISOString() ?? null, build: null, run: null, renumberedFrom: null, audit: true, file, root });
       }
     }
   }
@@ -800,6 +819,7 @@ function ticketDetail(model, key) {
     const refs = [...asList(j.video), ...(Array.isArray(j.evidence) ? j.evidence.filter((e) => typeof e === 'string') : [])];
     return {
       id: d.id, verdict: d.verdict, severity: d.severity, severityReason: j.severity?.reason ?? null, title: d.title,
+      renumberedFrom: d.renumberedFrom ? d.renumberedFrom.replace(/^.*-(D\d+)$/, '$1') : null, auditLine: d.auditLine ?? null, audit: !!d.audit,
       surface: j.surface ?? null, recordedAt: d.recordedAt, file: d.file,
       steps: asList(j.steps), expected: j.expected ? String(j.expected) : null, actual: j.actual ? String(j.actual) : null,
       question: j.question ? String(j.question) : null,

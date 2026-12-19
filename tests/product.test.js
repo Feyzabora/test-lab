@@ -145,23 +145,33 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed
     const { outFiles, testedOf } = require(`${APP}/src/product/pipeline.js`);
     const ev = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-old-')); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
-    const old = { prs: [{ url: 'https://github.com/acme/shop/pull/4242' }], summary: '[Android] Pay', runs: [{ id: 'X-1-a', endedAt: 'x' }],
+    const old = { prs: [{ url: 'https://github.com/acme/shop/pull/40217' }], summary: '[Android] Pay', runs: [{ id: 'X-1-a', endedAt: 'x' }],
       draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'b.png', path: path.join(ev, 'b.png') }] },
       posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, name: 'b.png' }, { kind: 'attachment', ok: false, name: 'c.png', error: 'no' }, { kind: 'attachment', ok: true, name: 'nowhere.png' }] } };
     assert.deepEqual(outFiles(old).map((f) => [f.name, f.gone, !!f.path]), [['a.png', false, true], ['b.png', true, true], ['nowhere.png', true, false]]);
-    assert.deepEqual(testedOf(projects.get(pid), old), { pr: '#4242', build: null, platform: 'Android', env: 'staging' });
+    assert.deepEqual(testedOf(projects.get(pid), old), { pr: '#40217', build: null, platform: 'Android', env: 'staging' });
     assert.deepEqual(outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }], defects: [{ attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'z.png', path: path.join(ev, 'z.png') }] }] } }).map((f) => f.name), ['a.png', 'z.png'], 'a draft: its own and its bugs\' attachments, each once');
     assert.equal(outFiles({ runs: [] }), null, 'nothing attached: no set');
     // 4u the real record (an earlier build's): no PR on the ticket, no target or build on the run; the comment's own
     // header names the PR, the commit and the build, and its verdict line the market. Free text and cache paths become
     // "PR #n · build <number> (<commit>)"; a raw path is never shown, and text with nothing to read is "not recorded"
     const { buildOf } = require(`${APP}/renderer/build-text.js`);
-    assert.deepEqual(buildOf('PR head CI build app-2.1.0.1700000001-appUk-debug.apk (~/Library/Caches/app-core/apks/a1b2c3d4.../Uk/app/build/outputs/apk/appUk/debug/)'), { pr: null, number: '1700000001', sha: 'a1b2c3d4', text: 'build 1700000001 (a1b2c3d4)' });
-    assert.deepEqual(buildOf('PR: shop/app #4242, head a1b2c3d4 | Build: app-2.1.0.1700000001-appUk-debug'), { pr: '#4242', number: '1700000001', sha: 'a1b2c3d4', text: 'build 1700000001 (a1b2c3d4)' });
+    assert.deepEqual(buildOf('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Library/Caches/shop-app/apks/b7c41d2e.../Uk/app/build/outputs/apk/appUk/debug/)'), { pr: null, number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
+    assert.deepEqual(buildOf('PR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug'), { pr: '#40217', number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
     assert.equal(buildOf('the latest build from ~/Library/Caches/x/'), null); assert.equal(buildOf(''), null);
-    const real = { prs: [], summary: '[Android] Clean up', runs: [{ id: 'X-1-a', endedAt: 'x' }], draft: { verdict: 'pass', text: '✓ Passed: On PR #4242 (build 1700000001, Pixel 7, UK staging) it works.\n\n## QA\n\nPR: shop/app #4242, head a1b2c3d4 | Build: app-2.1.0.1700000001-appUk-debug' } };
-    assert.deepEqual(testedOf(projects.get(pid), real), { pr: '#4242', build: 'build 1700000001 (a1b2c3d4)', platform: 'Android', env: 'UK staging' });
+    const real = { prs: [], summary: '[Android] Clean up', runs: [{ id: 'X-1-a', endedAt: 'x' }], draft: { verdict: 'pass', text: '✓ Passed: On PR #40217 (build 1720033441, Pixel 7, UK staging) it works.\n\n## QA\n\nPR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug' } };
+    assert.deepEqual(testedOf(projects.get(pid), real), { pr: '#40217', build: 'build 1720033441 (b7c41d2e)', platform: 'Android', env: 'UK staging' });
     assert.deepEqual(testedOf(projects.get(pid), { ...real, draft: { text: 'Works.' } }), { pr: null, build: null, platform: 'Android', env: 'staging' });
+    { // 4v the real record's header (an anonymised replica, tests/window/posted-fixture.js): the PR head is "head `<sha>`"
+      // in backticks next to the PR; "main, commit <sha>" further down is the baseline, never the build tested; the market
+      // is in the header ("Backend: UK staging"), the comment opening with "## QA: KEY", not a verdict line
+      const fx = require(`${APP}/tests/window/posted-fixture.js`); const rec = fx.ticketRecord(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-rec-')));
+      assert.equal(buildOf(rec.draft.text)?.sha, fx.HEAD, `the PR head, not the main baseline: ${JSON.stringify(buildOf(rec.draft.text))}`);
+      assert.equal(buildOf(`The same tests ran on a main build without this PR (main, commit ${fx.MAIN}) on the same phone.`), null, 'a commit labelled main is never the build tested');
+      assert.equal(buildOf('baseline commit 9d0e3a71f, PR head `b7c41d2e`').sha, 'b7c41d2e');
+      assert.deepEqual(testedOf(projects.get(pid), rec), { pr: `#${fx.PR}`, build: `build ${fx.BUILD} (${fx.HEAD})`, platform: 'Android', env: 'UK staging' });
+      console.log('4v the real header: the PR head and "UK staging", never the main baseline:', JSON.stringify(testedOf(projects.get(pid), rec)));
+    }
     // a file attached twice (to the ticket and to a bug) is one file, attached twice: the count is the attachments'
     const twice = outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }] }, posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, key: 'X-9', name: 'a.png' }] } });
     assert.deepEqual(twice.map((f) => [f.name, f.times]), [['a.png', 2]]);
@@ -461,9 +471,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const { runTarget } = require(`${APP}/src/product/pipeline.js`);
     const proj = { environments: [{ name: 'UK staging', url: 'https://staging.example.test' }, { name: 'NL staging', url: 'https://nl.example.test' }] };
-    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy PayPal', prs: [{ url: 'https://github.com/shop/app/pull/4242' }] }, {}), { pr: '#4242', build: 'latest build of PR #4242', platform: 'Android', env: 'UK staging' });
+    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy WalletPay', prs: [{ url: 'https://github.com/shop/app/pull/40217' }] }, {}), { pr: '#40217', build: 'latest build of PR #40217', platform: 'Android', env: 'UK staging' });
     assert.deepEqual(runTarget({ environments: [] }, { summary: 'Checkout with a saved card' }, {}), { pr: null, build: 'latest build', platform: null, env: 'test env' });
-    assert.equal(runTarget(proj, { summary: '[iOS] x', build: '11.43.0.1700000001' }, { environment: 'NL staging' }).build, '11.43.0.1700000001', 'a known build is named');
+    assert.equal(runTarget(proj, { summary: '[iOS] x', build: '5.2.0.1720033441' }, { environment: 'NL staging' }).build, '5.2.0.1720033441', 'a known build is named');
     assert.equal(runTarget(proj, { summary: '[web] x' }, { environment: 'NL staging' }).env, 'NL staging', 'the stage\'s environment wins');
     assert.equal(runTarget(proj, { summary: '[web] x' }, {}).platform, 'Web');
     let prompts = []; const fake9 = createFakeEngine();
@@ -479,6 +489,15 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107'), undefined, 'a hand-queued, never-run ticket is gone');
       assert.equal(pD.dequeue(pid, 'SHOP-107').ok, false, 'nothing to remove twice');
       await pD.poll(pid); assert.equal(tk9('SHOP-107'), undefined, 'a Jira check does not bring it back');
+      // one that ran is kept, as removed from the queue by you (not "out of scope": it still matches the query); a Jira
+      // check keeps it there, in the query or out of it; ▶ or the clock brings it back
+      assert((await pD.enqueue(pid, 'SHOP-105')).ok); const st9 = path.join(dir, 'state9');
+      { const f = fs.readdirSync(st9, { recursive: true }).map((x) => path.join(st9, x)).find((x) => x.endsWith('state.json') && JSON.parse(fs.readFileSync(x, 'utf8')).tickets?.['SHOP-105']);
+        const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.tickets['SHOP-105'].runs = [{ id: 'SHOP-105-m0old', startedAt: '2026-12-01T00:00:00Z', endedAt: '2026-12-01T00:10:00Z', verdict: 'fail' }]; fs.writeFileSync(f, JSON.stringify(j)); }
+      assert(pD.dequeue(pid, 'SHOP-105').ok); assert.equal(tk9('SHOP-105').state, 'removed', 'a ticket that ran is removed from the queue, kept');
+      await pD.poll(pid); assert.equal(tk9('SHOP-105').state, 'removed', 'a Jira check leaves it removed while it still matches the query');
+      assert((await pD.enqueue(pid, 'SHOP-105')).ok); assert.equal(tk9('SHOP-105').state, 'queued', 'the clock brings it back');
+      assert(pD.dequeue(pid, 'SHOP-105').ok); assert.equal(tk9('SHOP-105').state, 'removed');
     }
     assert((await pD.run(pid, 'SHOP-104')).ok); await until(() => tk9('SHOP-104').runs.at(-1)?.sessionId, 4000);
     const queuedBefore = pD.status(pid).tickets.filter((t) => t.state === 'queued').map((t) => t.key).sort().join();
@@ -715,7 +734,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
   }
   // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing
-  // reaches Jira until the owner approves. The team here reports defects in the comment (as SHOP does), the ticket
+  // reaches Jira until the owner approves. The team here reports defects in the comment (as some teams do), the ticket
   // was already posted, and posting is automatic: a proposal still waits.
   {
     const { createTicketAgents, SYSTEM: ASSIST } = require(`${APP}/src/product/ticket-agent.js`); const { draftSha } = require(`${APP}/src/product/pipeline.js`);
@@ -743,7 +762,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(!started.tools && !(started.allowedTools ?? []).includes('mcp__testlab__propose_bug'), 'a pipeline run does not get the tool');
     assert(/propose_bug/.test(ASSIST) && /approv/.test(ASSIST), 'the assistant is told to use the tool and that the owner approves');
     const seen0 = jira.seen.length; const w0 = jira.writes.length;
-    const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1610004286)', severity: 'medium', severityReason: 'every saved method is affected for screen-reader users', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
+    const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1720004286)', severity: 'medium', severityReason: 'every saved method is affected for screen-reader users', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
     // refused: no summary, a local path in the text, a ticket that is running
     for (const [bad, why] of [[{ ...bug, summary: '  ' }, /summary/i], [{ ...bug, actual: 'see /Users/someone/run/shot.png' }, /local file path/i], [{ summary: 'Only a title' }, /steps|actual|description/i]]) {
       const r = await tool.handler(bad); assert(r.isError && why.test(r.text), `refused: ${r.text}`);
@@ -757,14 +776,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const x = D.defects[0];
     assert.deepEqual([x.type, x.parent, x.link, x.labels.join(), x.by, x.origin], ['Bug', null, 'Relates', 'found-by-qa', 'assistant', 'pre-existing'], 'filed as the team files issues, linked to the ticket');
     assert.equal(x.severity, 'medium', 'the level is kept for the chat card');
-    assert(/Steps to reproduce/.test(x.body) && /Expected: TalkBack reads "Remove Visa/.test(x.body) && /Actual: TalkBack reads "button"/.test(x.body) && /1610004286/.test(x.body) && /also happens on main/i.test(x.body) && /SHOP-104/.test(x.body), x.body);
+    assert(/Steps to reproduce/.test(x.body) && /Expected: TalkBack reads "Remove Visa/.test(x.body) && /Actual: TalkBack reads "button"/.test(x.body) && /1720004286/.test(x.body) && /also happens on main/i.test(x.body) && /SHOP-104/.test(x.body), x.body);
     assert(!/assistant|claude/i.test(x.body), 'the body posted to Jira names no tool');
     assert.deepEqual(x.attachments.map((a) => a.name), ['main-repro.png'], 'evidence from inside the project only');
     assert.equal(D.sha, draftSha(D));
     // the tool is bound to its ticket: a "key" in the input changes nothing
     assert(!pB.status(P).tickets.some((y) => y.key === 'SHOP-101' && y.draft?.by === 'assistant'));
     // a bug seen only on the PR build, too rarely to compare: its origin is stated as undetermined, with the counts
-    const rx = await tool.handler({ summary: '[Android] Crash when the PayPal tab is closed with X', steps: ['Tap "Pay with PayPal"', 'Tap X as soon as it shows'], expected: 'Back on Checkout, cancel call sent.', actual: 'IllegalStateException: ViewTreeLifecycleOwner not found.', environment: 'com.example.app.debug on UK_STAGING, signed in with ACCOUNT_EMAIL_UK', build: 'PR vc1700000001; main vc1700000002', severity: 'high', severityReason: 'if it occurs, the app dies mid-payment', rootCause: 'InitiateOnlinePaymentChromeTabActivity never calls setContentView.', origin: 'undetermined', originNote: '2 of 20 on the PR build, 0 of 8 on main.' });
+    const rx = await tool.handler({ summary: '[Android] Crash when the WalletPay tab is closed with X', steps: ['Tap "Pay with WalletPay"', 'Tap X as soon as it shows'], expected: 'Back on Checkout, cancel call sent.', actual: 'IllegalStateException: ViewTreeLifecycleOwner not found.', environment: 'com.example.app.debug on UK_STAGING, signed in with ACCOUNT_EMAIL_UK', build: 'PR vc1720033441; main vc1700000002', severity: 'high', severityReason: 'if it occurs, the app dies mid-payment', rootCause: 'InitiateOnlinePaymentChromeTabActivity never calls setContentView.', origin: 'undetermined', originNote: '2 of 20 on the PR build, 0 of 8 on main.' });
     assert(!rx.isError, rx.text); const crash = t20().draft.defects.at(-1);
     assert(/Origin: undetermined\. Not shown either way whether SHOP-104 introduced it\. 2 of 20 on the PR build, 0 of 8 on main\./.test(crash.body) && /Root cause: InitiateOnline/.test(crash.body) && /ACCOUNT_EMAIL_UK/.test(crash.body) && /Severity: high\. if it occurs, the app dies mid-payment/.test(crash.body) && !/pre-existing/.test(crash.body), crash.body);
     assert(pB.dropDefect(P, 'SHOP-104', 1).ok);
@@ -814,7 +833,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // the same bug twice is one draft; automatic posting does not post it
     assert(!(await tool.handler(bug)).isError); await wait(600);
     tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'automatic posting does not post a proposal');
-    const r2 = await tool.handler({ ...bug, summary: '[Android] "Payment Pending" after leaving PayPal without approving', origin: 'pre-existing', evidence: [] });
+    const r2 = await tool.handler({ ...bug, summary: '[Android] "Payment Pending" after leaving WalletPay without approving', origin: 'pre-existing', evidence: [] });
     assert(!r2.isError); assert.equal(t20().draft.defects.length, 2);
     // the owner edits one, drops nothing, approves: one issue per bug, linked to the ticket, evidence on the new issue
     const before = t20().draft.sha;
@@ -924,9 +943,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
     const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-spec-')); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(d, 'demo-7.spec.ts'), "| DEMO-7 | ticket |\ntest('TCPX-000201 · cancel returns to checkout', async () => {});\ntest('TCPX-000202 · back returns to checkout', async () => {});\n");
-    fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('TCPX-000999 · not this ticket', async () => {});\n");
-    assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['TCPX-000201', 'TCPX-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
+    fs.writeFileSync(path.join(d, 'demo-7.spec.ts'), "| DEMO-7 | ticket |\ntest('SHOPT-000201 · cancel returns to checkout', async () => {});\ntest('SHOPT-000202 · back returns to checkout', async () => {});\n");
+    fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('SHOPT-000999 · not this ticket', async () => {});\n");
+    assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['SHOPT-000201', 'SHOPT-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
     console.log('18 scenarios: device specs under tests/platform (flat or in the ticket\'s folder) count, not only tests/e2e');
   }  // 13t the test environment's name, never "trunk": lanes, hints and the loop's reasons read the project's test env
   // ("test env" when none is set); stage records that say env "trunk" or the configured name both count; lane ids stay
@@ -963,15 +982,15 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 
   {
     const { buildId, buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
-    assert.equal(buildId('/Downloads/consumer-DEV-appUk-debug.apk, versionCode 1610004286'), '1610004286');
-    assert.equal(buildId('PR head CI build app-2.1.0.1700000001-appUk-debug.apk (~/Caches/a1b2c3d4.../)'), '1700000001');
-    assert.equal(buildId('vc1700000001 / a1b2c3d4'), '1700000001');
+    assert.equal(buildId('/Downloads/shop-DEV-appUk-debug.apk, versionCode 1720004286'), '1720004286');
+    assert.equal(buildId('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Caches/b7c41d2e.../)'), '1720033441');
+    assert.equal(buildId('vc1720033441 / b7c41d2e'), '1720033441');
     const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
     const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
       fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
-    run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/consumer-DEV.apk, versionCode 1610004286');
-    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build app-2.1.0.1700000001-appUk-debug.apk');
+    run('qa-old', '2026-12-16T10:00:00Z', 'Downloads/shop-DEV.apk, versionCode 1720004286');
+    run('qa-new', '2026-12-16T12:00:00Z', 'PR head build shop-5.2.0.1720033441-appUk-debug.apk');
     const dc = path.join(A, 'defect-confirmations', 'DEMO-5'); fs.mkdirSync(dc, { recursive: true });
     const rec = (n, r) => fs.writeFileSync(path.join(dc, `DEMO-5-${n}.json`), JSON.stringify({ ticket: 'DEMO-5', 'defect-id': `DEMO-5-${n}`, verdict: 'bug', severity: { level: 'medium' }, summary: n, recordedBy: { run: r }, recordedAt: '2026-12-16T11:00:00Z' }));
     rec('D1', 'qa-new'); rec('D2', 'qa-old');
@@ -981,6 +1000,29 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(by['DEMO-5-D1'].same, true, 'confirmed on the build under test');
     assert.equal(by['DEMO-5-D2'].same, false, 'confirmed on an older, different build'); assert.equal(by['DEMO-5-D2'].run, 'qa-old'); assert.equal(by['DEMO-5-D2'].currentRun, 'qa-new');
     console.log('19 bugs: each bug carries the build it was confirmed on; one confirmed on another build than the latest run\'s is flagged');
+  }
+  {
+    // 19b the real record's bugs (an anonymised replica, tests/window/posted-fixture.js): the record keeps no link from a
+    // bug filed by the assistant to the run's defect, and the comment's bugs carry no id (the prose tags them, "(D1,
+    // low)"). D2.json is the Payment Pending record under a provisional id, renumbered to D3; the real D2 (not a bug,
+    // info) is only a row of the defect audit. One row per bug: filed D3, D4, D6, D7 (by the files each carries, the
+    // defect's evidence, and its words), D1 and D8 in the comment, D2 and D5 not bugs; the severity is the run's
+    const fx = require(`${APP}/tests/window/posted-fixture.js`); const { buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
+    const { bugRows } = require(`${APP}/renderer/bug-rows.js`);
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-real-')); fx.seedRepo(W);
+    const det = ticketDetail(buildModel({ workspace: W, extraRoots: [], configPath: null }, {}), fx.KEY); assert(det, 'ticket detail');
+    const rec = Object.fromEntries(det.bugs.map((b) => [b.id.replace(/^.*-(D\d+)$/, '$1'), b]));
+    assert.deepEqual(Object.keys(rec).sort(), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'], 'every defect once, the renumbered record under its new id');
+    assert(rec.D2.verdict === 'not-a-bug' && rec.D2.severity === 'info' && /client metadata id/.test(rec.D2.title), `D2 is the audit's not-a-bug: ${JSON.stringify(rec.D2)}`);
+    assert(/Payment Pending/.test(rec.D3.title) && rec.D3.renumberedFrom === 'D2', `D3 says it was first recorded as D2: ${rec.D3.renumberedFrom}`);
+    assert.equal(rec.D7.severity, 'high');
+    const t = fx.ticketRecord(W); const rows = bugRows(t, det);
+    const got = Object.fromEntries(rows.map((r) => [r.id, [r.state === 'filed' ? `filed ${r.key}` : r.state, r.severity]]));
+    assert.equal(rows.length, 8, rows.map((r) => `${r.id} ${r.key ?? ''} ${r.state}`).join(' | ')); assert.deepEqual(got, fx.EXPECT);
+    // never a guess: a filed bug that carries none of a defect's files and shares too few of its words stays its own row
+    const odd = { ...t, posted: { ...t.posted, writes: [...t.posted.writes, { kind: 'defect', ok: true, key: 'SHOP-4999', url: 'https://jira.example.test/browse/SHOP-4999', title: '[Android] Order history sorts by restaurant name', by: 'assistant' }] } };
+    const oddRows = bugRows(odd, det); assert.equal(oddRows.length, 9); assert.equal(oddRows.find((r) => r.key === 'SHOP-4999').id ?? null, null);
+    console.log('19b the real record\'s bugs: one row each, joined by the files and words they share; the renumbered D2 is D3; severity from the run:', rows.map((r) => `${r.id}=${r.key ?? r.state}`).join(' '));
   }
   {
     // 20 the persistent coordinator: when Test Lab starts or continues it, the ready-mode prompt, health, holds
