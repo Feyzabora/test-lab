@@ -80,9 +80,21 @@ module.exports = (win, app) => {
       await until(`!!studio.builder.disc`); await wait(200);
       const link = await js(`!!document.querySelector('#studio [data-s=open-queries]') && !document.querySelector('#studio textarea.s-jql')`);
       log('s7b the setup points to Settings → Jira queries:', link); if (!link) throw new Error('the 3-step setup of an existing project does not point to Settings → Jira queries');
+      // s7d (live: at 1100 the step pills sat flush under the header) a clear gap above the pills, at 1100 and 1480
+      { const gaps = {}; const [w0, h0] = win.getContentSize();
+        for (const w of [1100, 1480]) { win.setContentSize(w, 900); await until(`window.innerWidth === ${w}`); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
+          gaps[w] = await js(`Math.round(document.querySelector('#studio .s-build .s-steps span').getBoundingClientRect().top - document.querySelector('#top').getBoundingClientRect().bottom)`); }
+        await shot('s7d-setup-again-1100'); win.setContentSize(w0, h0); await until(`window.innerWidth === ${w0}`); await js(`window.dispatchEvent(new Event('resize'))`);
+        log('s7d gap above the step pills:', JSON.stringify(gaps)); if (Object.values(gaps).some((g) => g < 16)) throw new Error(`the step pills sit under the header without a gap: ${JSON.stringify(gaps)}`); }
       await click('[data-s=next]'); await until(`/Review/.test(document.querySelector('.s-steps .on')?.textContent ?? '')`); await click('[data-s=create]'); await until(`!studio.builder`);
       const same = await js(`(() => { const p = studio.data.projects.find((x) => x.id === studio.pid); return JSON.stringify({ n: studio.data.projects.length, repo: p.repo, trigger: p.workflow.trigger }); })()`);
       log('s7c saved again, still one project with its values:', same); if (!/"n":1/.test(same) || !/prod1\/repo/.test(same)) throw new Error(`saving the setup again changed the project: ${same}`);
+      // s8 (live: the app menu's "Onboarding…" opened the old 4-step sheet) the menu entry opens the 3-step setup
+      win.webContents.send('open-onboarding'); await until(`!!studio.builder || sheet.mode === 'onboarding'`); await wait(200);
+      const menu = { sheet: await js(`sheet.mode ?? null`), names: await steps() };
+      log('s8 app menu setup entry opens:', JSON.stringify(menu));
+      if (menu.sheet || menu.names !== 'Connect Jira | Pick status & project folder | Review') throw new Error(`the app menu opens the old onboarding: ${JSON.stringify(menu)}`);
+      await js(`(() => { studio.builder = null; renderStudio(); })()`);
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });

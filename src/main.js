@@ -493,7 +493,7 @@ function menu() {
     ] }] : []),
     { label: 'File', submenu: [
       ...(mac ? [] : [{ label: 'Settings…', accelerator: 'Ctrl+,', click: send('open-settings') }]),
-      { label: 'Onboarding…', click: send('open-onboarding') },
+      { label: 'Project setup…', click: send('open-onboarding') },
       { label: 'Refresh', accelerator: 'CmdOrCtrl+R', click: () => { refresh(true); fetchTitles(); } },
       { type: 'separator' }, mac ? { role: 'close' } : { role: 'quit' },
     ] },

@@ -677,7 +677,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .coord-ask .ca-text code { overflow-wrap: anywhere; }
 .coord-ask > .frow2 { flex: none; }
 /* the search box shows the same ring as every other Tab stop */
-.qbox:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* the Loop page (beside the ticket list, or alone before there is a project) */
 .s-loop { max-width: 1000px; padding: 8px 24px 24px; }
 .s-loop h2 { margin: 6px 0 8px; font-size: 15px; }
@@ -718,3 +717,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #notify-settings .n-status { margin: 8px 0 0; white-space: normal; }
 #notify-settings .n-status.ok { color: var(--green, #6c6); }
 #notify-settings .n-status.bad { color: var(--red, #e66); }
+/* the setup's step pills: a clear gap under the header (the activity list's .s-steps rule sets no padding) */
+#studio .s-build > .s-steps { padding: 20px 0 8px; margin: 0; }
+#studio .s-ticket .g.ready { color: var(--accent); } /* ready to post: the accent dot (the prototype); ⚠ is only "needs you" */
+/* the search box: the prototype's ring on the input itself (2px accent, 2px out), whatever moved the focus there */
+#studio .qbox input:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }

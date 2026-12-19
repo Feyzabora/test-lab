@@ -159,6 +159,9 @@ module.exports = (win, app, getProduct = () => null) => {
         await shot('12-loop-view');
         const bad = { notPage: !loop.open || loop.view !== 'loop' || !loop.list || !loop.page || loop.head !== 'Loop' || !loop.nav, intro: !/lanes named after the project's test environment/.test(loop.intro) || !loop.change, lanes: JSON.stringify(loop.lanes.map((l) => l.slice(0, 3))) !== JSON.stringify(model), week: !/^THIS WEEK/i.test(loop.week) || !/tickets tested/.test(loop.week), keys: !loop.keys.includes('SHOP-101'), old: loop.oldBar || loop.inputs || /never poll|search ticket, title, run|titles from disk|folders ·/.test(loop.text) };
         if (Object.values(bad).some(Boolean)) throw new Error(`the Loop is not the approved page: ${JSON.stringify(bad)} ${JSON.stringify({ ...loop, text: undefined })} vs ${JSON.stringify(model)}`);
+        // 5 (live: the old board was still built off-screen) the retired board is not in the page at all
+        const old = JSON.parse(await js(`JSON.stringify(['#main', '#boardbar', '#side', '#search', '.lanes-v'].filter((x) => document.querySelector(x)))`));
+        log('5 retired board in the page:', old.join(', ') || 'none'); if (old.length) throw new Error(`the retired board is still in the page: ${old}`);
         // 12b at 1100px beside the list: nothing in the Loop page is cut or runs past its pane, the lane names on one line
         { const [w0, h0] = win.getContentSize(); win.setContentSize(1100, 900);
           await until(`window.innerWidth === 1100`); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
@@ -681,6 +684,14 @@ module.exports = (win, app, getProduct = () => null) => {
           const thumb = JSON.parse(await js(`JSON.stringify((() => { const t = [...document.querySelectorAll('#studio .s-draft .s-atts .tile')].find((x) => /viewer-shot/.test(x.title)); return { tile: !!t, img: !!t?.querySelector('img'), w: Math.round(t?.getBoundingClientRect().width ?? 0), drop: !!t?.parentElement.querySelector('[data-s=drop-attachment]') }; })())`));
           log('6c the draft shows the attachment as:', JSON.stringify(thumb));
           if (!thumb.tile || !thumb.img || thumb.w < 80 || !thumb.drop) throw new Error(`an attached picture is not a thumbnail in the draft: ${JSON.stringify(thumb)}`);
+          // 6d (live: an 8-byte step-1.png showed the broken-image icon) a picture that cannot be read is a file tile: icon and name
+          { const bad = path.join(T, 'unreadable-shot.png'); fs.writeFileSync(bad, Buffer.from('89504e470d0a1a0a', 'hex'));
+            await js(`(() => { const box = document.createElement('div'); box.id = 'broken-probe'; box.className = 'egrid'; box.innerHTML = tile('probe', 0, { kind: 'image', path: ${JSON.stringify(bad)}, name: 'unreadable-shot.png' }); document.querySelector('#studio').append(box); })()`);
+            await wait(800);
+            const br = JSON.parse(await js(`JSON.stringify((() => { const t = document.querySelector('#broken-probe .tile'); const img = t.querySelector('img'); const r = t.getBoundingClientRect(); return { broken: t.classList.contains('broken'), imgShown: !!img && img.checkVisibility() && !(img.complete && img.naturalWidth === 0) ? true : !!img && img.checkVisibility(), name: t.innerText.includes('unreadable-shot.png'), icon: !!t.querySelector('.ph svg, .ph'), h: Math.round(r.height) }; })())`));
+            await js(`document.querySelector('#broken-probe').remove()`);
+            log('6d an unreadable picture shows as:', JSON.stringify(br));
+            if (!br.broken || br.imgShown || !br.name || !br.icon || br.h < 60) throw new Error(`an unreadable picture shows the broken-image icon: ${JSON.stringify(br)}`); }
           await js(`(() => { studio.pane = 'evidence'; renderStudio(); })()`); await until(`!!(${btn})`);
           await js(`${btn}.click()`); await until(`!studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name))`);
           const s2 = await sha(); const w1 = await jw();
@@ -777,6 +788,23 @@ module.exports = (win, app, getProduct = () => null) => {
               return JSON.stringify({ id: e.id || e.getAttribute('aria-label') || e.dataset.act || e.dataset.s || e.textContent.trim().slice(0, 16) || e.tagName, inTop: !!e.closest('#top'), x: Math.round(r.left), seen: r.width > 0 && !!at && (e === at || e.contains(at) || at.contains(e)), ring: (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2) || (wcs && wcs.outlineStyle !== 'none' && parseFloat(wcs.outlineWidth) >= 2) || /0px 0px 0px [2-9]px/.test(cs.boxShadow) }); })()`));
             if (!st) break; if (stops.length && st.id === stops[0].id && st.x === stops[0].x) break; stops.push(st);
           }
+          // 2 (live: the search box showed only its 1px border) "/" focuses it with the 2px accent ring, not clipped
+          await js(`document.activeElement?.blur()`);
+          for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: '/' }); await wait(150);
+          const ring = JSON.parse(await js(`JSON.stringify((() => { const i = document.querySelector('#s-find'); const q = i; const cs = getComputedStyle(i); const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+            const tmp = document.createElement('i'); tmp.style.color = acc; document.body.append(tmp); const accRgb = getComputedStyle(tmp).color; tmp.remove();
+            const w = parseFloat(cs.outlineWidth); const off = parseFloat(cs.outlineOffset) || 0; const r = q.getBoundingClientRect(); const out = Math.max(0, w + off);
+            const ring = { l: r.left - out, r: r.right + out, t: r.top - out, b: r.bottom + out };
+            const clips = []; for (let a = q.parentElement; a && a !== document.body; a = a.parentElement) { const s = getComputedStyle(a); if (s.overflow !== 'visible' || s.overflowX !== 'visible') { const ar = a.getBoundingClientRect(); if (ring.l < ar.left || ring.r > ar.right || ring.t < ar.top || ring.b > ar.bottom) clips.push(a.className || a.id || a.tagName); } }
+            return { focused: document.activeElement === i, style: cs.outlineStyle, width: w, color: cs.outlineColor === accRgb, clips }; })())`));
+          log('2 "/" → search ring:', JSON.stringify(ring));
+          if (!ring.focused || ring.style !== 'solid' || ring.width < 2 || !ring.color || ring.clips.length) throw new Error(`the search box has no full 2px accent ring: ${JSON.stringify(ring)}`);
+          { const at = JSON.parse(await js(`(() => { document.activeElement?.blur(); const r = document.querySelector('#s-find').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }); })()`));
+            win.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 }); win.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 }); await wait(150);
+            const m = JSON.parse(await js(`(() => { const i = document.querySelector('#s-find'); const cs = getComputedStyle(i); return JSON.stringify({ focused: document.activeElement === i, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) }); })()`));
+            log('2 a click → search ring:', JSON.stringify(m));
+            if (!m.focused || m.style !== 'solid' || m.width < 2) throw new Error(`a click into the search box shows no 2px ring: ${JSON.stringify(m)}`); }
+          await js(`document.activeElement?.blur()`);
           await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
           log('4d Tab order:', stops.map((x) => `${x.id}${x.seen ? '' : '(hidden!)'}${x.ring ? '' : '(no ring)'}`).join(' → '));
           const top = stops.filter((x) => x.inTop); const firstOut = stops.findIndex((x) => !x.inTop);
@@ -785,6 +813,15 @@ module.exports = (win, app, getProduct = () => null) => {
           if (unseen.length || noRing.length || !ordered || top.length < 5) throw new Error(`the Tab order is not what the screen shows: ${JSON.stringify({ unseen, noRing, ordered, top: top.map((x) => x.id) })}`); }
         { const voc = JSON.parse(await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent.trim()), row: document.querySelector('#studio .s-list [data-key="${a}"]')?.closest('.s-list > *')?.innerText ?? '', head: document.querySelector('#studio .s-thead .dim')?.innerText ?? '' })`));
           const groupOf = await js(`(() => { let g = null; for (const el of document.querySelectorAll('#studio .s-list > *')) { if (el.classList.contains('s-group')) g = el.textContent.trim(); if (el.querySelector?.('[data-key="${a}"]') || el.dataset?.key === '${a}') return g; } return g; })()`);
+          // 3 (live: "ready to post" showed ⚠) the list marks only "needs you" with ⚠; ready to post is a ●
+          const marks = JSON.parse(await js(`(() => { const was = studio.status; const ts = was.tickets.map((t) => ({ ...t }));
+            ts[0].state = 'needs-you'; if (ts[1]) ts[1].state = 'awaiting-approval';
+            studio.status = { ...was, tickets: ts }; renderStudio();
+            const out = [...document.querySelectorAll('#studio .s-list .s-ticket')].map((b) => [ts.find((x) => x.key === b.dataset.key)?.state, b.querySelector('.g')?.textContent]);
+            studio.status = was; renderStudio(); return JSON.stringify(out); })()`));
+          const wrong = marks.filter(([st, g]) => (st === 'needs-you') !== (g === '⚠'));
+          log('3 list marks:', marks.map((m) => m.join(' ')).join(', '));
+          if (wrong.length || !marks.some(([st]) => st === 'needs-you') || !marks.some(([st]) => st === 'awaiting-approval')) throw new Error(`the list marks a ticket that does not need you with ⚠, or the reverse: ${JSON.stringify(wrong)}`);
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
           if (!/^DIDN'T FINISH/i.test(groupOf ?? '') || voc.group.some((g) => /^STOPPED/i.test(g)) || /\bstopped\b/i.test(voc.head.split('·')[0])) throw new Error(`a stopped ticket is not under "Didn't finish" everywhere: ${JSON.stringify({ groupOf, ...voc })}`); }
         { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }

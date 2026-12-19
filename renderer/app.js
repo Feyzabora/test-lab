@@ -61,6 +61,7 @@ function visible({ ignoreStatus = false, ignoreLane = false } = {}) {
 
 // ---------- top and side ----------
 function renderLoop() {
+  if (!$('#loop')) return; // the old board bar is retired
   const { loop, error } = state.model;
   if (error) { $('#loop').innerHTML = `<span class="warn">${esc(error)}</span>`; return; }
   const parts = [];
@@ -98,7 +99,7 @@ function renderSide() {
   html += '<div class="side-h">TOTALS</div>';
   html += `<div class="side-note">${t.filter((x) => x.hasState).length} tickets touched<br>${t.reduce((a, x) => a + x.defects.bug, 0)} bugs confirmed<br>${t.reduce((a, x) => a + x.filed.total, 0)} issues filed, ${t.reduce((a, x) => a + x.filed.fixed, 0)} re-tested as fixed<br>${t.filter((x) => x.signedOff).length} signed off</div>`;
   html += '<div class="side-note">Upcoming lanes marked ? are predicted from local files; the loop decides with live Jira and GitHub.</div>';
-  $('#side').innerHTML = html;
+  if ($('#side')) $('#side').innerHTML = html;
 }
 
 // ---------- list and board ----------
@@ -201,7 +202,7 @@ function renderLanes() {
     ${lanes.map((l) => { const mine = items.filter((i) => i.lane === l.id); return `<section class="lane-v ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><div class="lane-h"><span class="chip lane" data-lane="${esc(l.id)}">${esc(laneTag(l.id))}</span><b class="lane-name">${esc(l.name)}</b><span class="lane-hint dim">${esc(l.hint ?? '')}</span><span class="grow"></span><span class="lane-n faint">${mine.length}</span></div>${mine.map(row).join('')}</section>`; }).join('')}</div>`;
 }
 function renderMain() {
-  const main = $('#main');
+  const main = $('#main'); if (!main) return; // the old lanes board is retired (the Loop page replaced it)
   if (state.model.error) {
     main.innerHTML = `<div class="empty"><p>${esc(state.model.error)}</p><p>Point Test Lab at the checkout your QA loop works in:</p><pre>${esc(state.model.settings.configPath)}\n{ "workspace": "/path/to/test-automation", "roots": [] }</pre></div>`;
     return;
@@ -225,6 +226,13 @@ function tile(listKey, i, f) {
   if (f.kind === 'image') return `<div class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></div>`;
   return `<div class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></div>`;
 }
+// a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
+// never the browser's broken-image icon; it still opens in the viewer
+document.addEventListener('error', (e) => {
+  const img = e.target; if (img?.tagName !== 'IMG') return; const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
+  t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
+  const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph);
+}, true);
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {
   if (!f.path) return `<div class="frow faint"><span class="g">∅</span><span class="nm" style="cursor:default" title="${esc(f.ref)}">${esc(f.name)} (not on disk)</span><span></span><span></span></div>`;
@@ -819,7 +827,7 @@ function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.spl
 function stamp() {
   const j = state.model.jira ?? {};
   const titles = j.state === 'ok' ? `titles from Jira (${j.cached})` : j.state === 'unreachable' ? `Jira not reachable · ${j.cached ? `${j.cached} titles remembered` : 'titles from disk'}` : j.cached ? `${j.cached} titles remembered` : 'titles from disk';
-  $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
+  if ($('#stamp')) $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
 }
 
 // the evidence viewer: a click on the empty space around the picture, video or text closes it, as esc does (the media
@@ -893,9 +901,9 @@ function moveSel(n) {
   document.querySelector(`#main [data-item="${CSS.escape(state.sel)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
-$('#search').addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
+$('#search')?.addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
 document.addEventListener('keydown', (e) => {
-  const typing = document.activeElement === $('#search');
+  const typing = !!$('#search') && document.activeElement === $('#search');
   if (sheet.mode) { if (e.key === 'Escape') closeSheet(); return; }
   if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
   if (e.key === 'Escape') {
@@ -905,7 +913,7 @@ document.addEventListener('keydown', (e) => {
   if (typing) { if (e.key === 'Enter') { $('#search').blur(); moveSel(0); } return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (state.viewer) { if (e.key === 'ArrowLeft') stepViewer(-1); if (e.key === 'ArrowRight') stepViewer(1); return; }
-  if (e.key === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (e.key === '/') { if ($('#search')) { e.preventDefault(); $('#search').focus(); $('#search').select(); } }
   else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
@@ -930,7 +938,8 @@ async function load() {
 window.lab.onChanged(() => { load(); if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
-window.lab.onOpenOnboarding(() => openOnboarding());
+// the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
+window.lab.onOpenOnboarding(() => { if (studio.data?.legacySetup) openOnboarding(); else openSetup(); });
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
 load();
 // a typed answer on the board's question panel is kept across redraws
