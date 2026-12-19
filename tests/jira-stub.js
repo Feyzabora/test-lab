@@ -10,7 +10,7 @@ module.exports = function startJira() {
   add(108, 'Discount rounding is off', 'In Progress', 'Rework', 'u2'); add(109, 'Saved card not shown', 'Done', 'Rework', 'u4'); add(110, 'Cart icon misaligned', 'To Do', 'Bug', 'u2');
   const writes = []; const seen = [];
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
-  const fails = { attach: 0, transition: 0 };
+  const fails = { attach: 0, transition: 0, comment: 0 };
   const srv = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
       const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
@@ -69,6 +69,7 @@ module.exports = function startJira() {
         const i = issues[m[1]];
         if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i });
         if (m[2] === '/comment' && req.method === 'GET') return send(200, { comments: [...writes.filter((w) => w.kind === 'comment' && w.key === m[1]).map((w) => ({ author: { displayName: 'Test Lab' }, created: '2026-12-01T10:00:00.000Z', body: w.body })), { author: { displayName: 'Dev Person' }, created: '2026-11-30T09:00:00.000Z', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fixed in build 412, please retest the coupon path.' }] }] } }].reverse() });
+        if (m[2] === '/comment' && req.method === 'POST' && fails.comment > 0) { fails.comment -= 1; return send(503, { errorMessages: ['Jira is busy. Try again.'] }); }
         if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body }); return send(201, { id: String(9000 + writes.length) }); }
         if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested' } }, { id: '41', name: 'Send back', to: { name: 'Rework' } }, { id: '51', name: 'Close', to: { name: 'Done' } }, { id: '61', name: 'To test', to: { name: 'Ready for QA' } }] });
         if (m[2] === '/transitions' && req.method === 'POST' && fails.transition > 0) { fails.transition -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
