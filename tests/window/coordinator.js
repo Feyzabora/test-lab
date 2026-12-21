@@ -394,8 +394,9 @@ module.exports = (win, app) => {
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         const was = JSON.parse(before); const now = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-        log('g2 Allow → recorded at the checkout root:', now.projects[ws]?.hasTrustDialogAccepted === true, '| starts:', bgs().length);
-        check(JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [ws]: { hasTrustDialogAccepted: true } } }) && bgs().length === 1, 'not recorded at the checkout root, or not one start');
+        const wsKey = process.platform === 'win32' ? ws.replace(/\\/g, '/') : ws; // Claude Code's key: C:/... on Windows
+        log('g2 Allow → recorded at the checkout root:', now.projects[wsKey]?.hasTrustDialogAccepted === true, '| starts:', bgs().length);
+        check(JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [wsKey]: { hasTrustDialogAccepted: true } } }) && bgs().length === 1, 'not recorded at the checkout root, or not one start');
       } else throw new Error(`unknown case ${which}`);
     } catch (err) { log('FAILED', err.message); }
     app.quit();
