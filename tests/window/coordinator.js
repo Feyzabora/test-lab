@@ -7,7 +7,7 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } throw new Error(`timed out: ${what}`); };
+  const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const bgs = () => calls().filter((c) => c.argv.includes('--bg'));
   const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
@@ -322,7 +322,7 @@ module.exports = (win, app) => {
         log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
         check(h.product && h.problem?.kind === 'trust', "the project's status replaced the coordinator's problem");
-        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), 'the header line does not ask');
+        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
         await js('openStudio()'); await wait(1200);
         const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p2 on Projects:', onProjects.slice(0, 160));
