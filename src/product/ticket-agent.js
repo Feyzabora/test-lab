@@ -127,7 +127,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
     const mine = own.get(key) ?? null;
     const from = mine ? null : latestSession(o.t);
     const s = { key, pid: p.id, handle: null, sessionId: null, busy: true, closed: false, reply: '', done: null, onEvent: null, forkedFrom: from, asked: '', requests: [] };
-    const relay = (ev) => {
+    const forward = (ev) => {
       if (ev.kind === 'status' && ev.sessionId) { s.sessionId = String(ev.sessionId); own.set(key, s.sessionId); }
       if (ev.kind === 'say' && !ev.agent) s.reply += `${s.reply ? '\n\n' : ''}${ev.text}`;
       try { s.onEvent?.(ev); } catch { /* the window may be gone */ }
@@ -145,7 +145,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       // proposing a bug only adds a draft behind the owner's approval, so it needs no permission prompt
       tools: [bugTool({ pipeline, pid: p.id, key }), coordinatorTool({ key, relay: toRelay, asked: () => s.asked })], toolServer: TOOL_SERVER,
       deny: DENY, readRoots: [p.repo, ...reads],
-      onEvent: relay,
+      onEvent: forward,
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
     });
     s.handle.done.then((r) => { s.closed = true; settle(r?.ok === false ? { ok: false, error: r.error, text: s.reply } : { ok: true, stopped: true, text: s.reply }); });

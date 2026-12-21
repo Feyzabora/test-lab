@@ -163,13 +163,16 @@ function lastCoordinator(workspace, home) {
   // no note yet (first launch): a session named like the loop, most recently active first
   return near.filter((x) => /\bqa\b.*\b(loop|pipeline)\b/i.test(x.name ?? '')).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null;
 }
-// The note keeps whatever else is in the file; only the session it names changes.
-function remember(c) {
+// The note keeps whatever else is in the file; only the session it names changes. `owned` is set only when Test Lab
+// started that session itself: a session found by its name or folder (the person's own loop) is shown, never owned.
+function remember(c, { owned = false } = {}) {
   if (!memoryFile || !c?.job || remembered === c.job) return;
   remembered = c.job;
-  try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, at: new Date().toISOString() })); } catch { /* next time */ }
+  try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, owned: !!owned, at: new Date().toISOString() })); } catch { /* next time */ }
 }
 
+// Test Lab acts on its own (continues, restarts with its prompt) only a session it started: never the person's own loop
+function ownedJob(job) { const m = memoryFile ? json(memoryFile) : null; return !!m && m.job === job && m.owned === true; }
 function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   const active = (model.items ?? []).filter((i) => i.status === 'active');
   const runIds = active.map((i) => i.runId).filter(Boolean);
@@ -186,7 +189,7 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
     run: i.runId ? describeRun(model.roots, i.runId, c) : null,
   }));
   return {
-    coordinator: c ? { name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
+    coordinator: c ? { owned: !!forcedJob || ownedJob(c.job), name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
     tickets, workflowSteps: VERIFY_CHANGE,
   };
 }

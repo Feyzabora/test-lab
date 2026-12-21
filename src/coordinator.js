@@ -103,6 +103,9 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');
+  // a session Test Lab did not start (the person's own loop, found by its name or folder) is never continued or
+  // replaced by Test Lab on its own: the person starts it, or stops it and lets Test Lab start one of its own
+  if (coordinator && coordinator.owned === false) return none('not started by Test Lab: start it yourself');
   if (failedAt && now - failedAt < 10 * 60e3) return none('failed recently');
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
@@ -208,10 +211,12 @@ const realOf = (folder) => { try { return fs.realpathSync(folder); } catch { ret
 function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return d; if (path.dirname(d) === d) return null; } }
 // where Claude Code keeps this folder's trust
 const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(real) ?? real; };
+// Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
+const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
 function trusted(configFile, folder) {
   let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
   const projects = j?.projects ?? {};
-  const yes = (d) => projects[d]?.hasTrustDialogAccepted === true;
+  const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
   const home = realOf(os.homedir());
   const real = realOf(folder);
   if (real === home) return false;
@@ -264,7 +269,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     let j = {};
     if (raw != null) { try { j = JSON.parse(raw); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
     if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
-    if (j.projects && typeof j.projects === 'object' && j.projects[real]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
+    if (j.projects && typeof j.projects === 'object' && j.projects[trustKey(real)]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
     if (raw != null) { // the backup is of what is about to be changed (a second attempt backs up the fresh read)
       fs.mkdirSync(backupDir, { recursive: true });
       backup = path.join(backupDir, `${now.toISOString().replace(/[:.]/g, '-')}.json`);
@@ -272,7 +277,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     }
     if (j.projects != null && (typeof j.projects !== 'object' || Array.isArray(j.projects))) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
     j.projects = j.projects ?? {};
-    j.projects[real] = { ...(j.projects[real] ?? {}), hasTrustDialogAccepted: true };
+    j.projects[trustKey(real)] = { ...(j.projects[trustKey(real)] ?? {}), hasTrustDialogAccepted: true };
     beforeWrite(attempt);
     let now2 = null; try { now2 = fs.readFileSync(configFile, 'utf8'); } catch { /* gone */ }
     if (now2 !== raw) continue; // changed under it: start again from what is there now

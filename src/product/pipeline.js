@@ -292,6 +292,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { out, refused };
   }
 
+  // Evidence is checked again the moment it goes out, not only when it was proposed: a file swapped for a link to
+  // somewhere else after approval is refused, and what is sent is the checked file itself.
+  function attachChecked(jira, project, on, file) {
+    const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, project.id, 'out'));
+    if (!out.length) return Promise.reject(new Error(`not sent: ${refused[0]?.why ?? 'not evidence'}`));
+    return jira.attach(on, out[0].path);
+  }
+
   function finishRun(pid, key, runId, outFile, cost, failure, paused = false) {
     let v = null;
     try { v = JSON.parse(fs.readFileSync(outFile, 'utf8')); } catch { v = null; }
@@ -411,7 +419,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
-        try { await jira.attach(made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
+        try { await attachChecked(jira, project, made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
       }
       return true;
     } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
@@ -470,7 +478,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       for (const [w, i] of failed) {
         const out = [];
         if (w.kind === 'comment') { if (!w.text) continue; try { const c = await jira.comment(key, w.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
-        else if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await jira.attach(on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
+        else if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await attachChecked(jira, project, on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
         else if (w.kind === 'move') {
           if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
           try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
@@ -522,7 +530,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
     }
     for (const a of d.attachments ?? []) {
-      try { await jira.attach(key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
+      try { await attachChecked(jira, project, key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
     }
     let moved = null;
     if (d.move) {

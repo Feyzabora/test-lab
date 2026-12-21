@@ -248,7 +248,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   try {
     migrateCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
-    if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME });
+    if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
@@ -298,6 +298,7 @@ async function setWatcher(on) {
   const c = co.coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
+  if (c && c.owned === false && list.some((x) => x.id === c.job)) return { ok: false, error: `${c.name ?? 'The coordinator'} is a session you started outside Test Lab. Switching the watcher would restart it with Test Lab's prompt, so Test Lab leaves it alone; tell it in the console instead.` };
   if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
   let own = null; try { own = JSON.parse(fs.readFileSync(path.join(coordDir(), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
   const cur = co.tickets.find((t) => t.item === 'current');
@@ -372,6 +373,7 @@ async function sendRelay(id, edited) {
   q.state = 'sending';
   let r;
   if (up) { r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: body }); q.via = 'message'; }
+  else if (c && c.owned === false) r = { ok: false, error: `${c.name ?? 'The coordinator'} is a session you started outside Test Lab and it is not running: Test Lab does not continue it with a new prompt. Start it yourself, then send again.` };
   else { r = await startCoordinator(c?.sessionId ? c : null, body); q.via = c?.sessionId ? 'continued the coordinator with it' : 'started the coordinator with it'; setTimeout(() => { refresh(true); watchHealth(); }, 1500); }
   if (r.ok) { q.state = 'sent'; q.sentAt = new Date().toISOString(); } else { q.state = 'pending'; q.error = r.error; try { fs.rmSync(file); } catch { /* gone */ } }
   return r.ok ? { ok: true, request: relayPublic(q) } : { ok: false, error: r.error, request: relayPublic(q) };
@@ -739,9 +741,16 @@ app.whenReady().then(() => {
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     const [file, args] = stub ? [stub, [claude, 'attach', co.job]]
       : process.platform === 'darwin' ? ['osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(`${q(claude)} attach ${co.job}`)}`, '-e', 'tell application "Terminal" to activate']]
+        : process.platform === 'win32' ? ['cmd.exe', ['/c', 'start', '""', claude, 'attach', co.job]]
         : ['x-terminal-emulator', ['-e', claude, 'attach', co.job]];
-    try { require('node:child_process').spawn(file, args, { detached: true, stdio: 'ignore' }).unref(); } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 200) }; }
-    return { ok: true };
+    // a program that is not there is reported through 'error', after spawn returns: wait for it, or the main process
+    // dies on an unhandled error event (no x-terminal-emulator on this Linux, say)
+    return new Promise((resolve) => {
+      let child;
+      try { child = require('node:child_process').spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: false }); } catch (err) { resolve({ ok: false, error: String(err.message ?? err).slice(0, 200) }); return; }
+      child.once('error', (err) => resolve({ ok: false, error: `Could not open a terminal: ${String(err.message ?? err).slice(0, 200)}` }));
+      child.once('spawn', () => { child.unref(); resolve({ ok: true }); });
+    });
   });
   ipcMain.handle('pick-folder', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Choose your test-automation checkout' });

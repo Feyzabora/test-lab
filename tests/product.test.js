@@ -771,6 +771,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const eng = { start(o) { starts.push(o); let end; const done = new Promise((r) => { end = r; }); setTimeout(() => o.onTurnEnd({ ok: true, text: 'ok', cost: 0, background: 0 }), 5); return { done, send: () => true, answer: () => true, pending: () => [], stop: () => end({ ok: true }) }; } };
     const agents = createTicketAgents({ engine: eng, pipeline: pB, projects, authFor: () => ({}), dataDir: `${dir}/data`, home: `${dir}/home` });
     await agents.ask('SHOP-104', 'you found bugs that are also on main. Could you open those bugs', { projects: [] }, () => {});
+    { const st2 = []; const eng2 = { ...eng, start(o) { st2.push(o); return eng.start(o); } }; const got = [];
+      const a2 = createTicketAgents({ engine: eng2, pipeline: pB, projects, authFor: () => ({}), dataDir: `${dir}/data`, home: `${dir}/home`, relay: (k, text, userText) => { got.push(k); return { id: 'rq-9' }; } });
+      await a2.ask('SHOP-104', 'ask the coordinator to re-run it', { projects: [] }, () => {});
+      const rc = await st2[0].tools.find((x) => x.name === 'request_coordinator').handler({ request: 'Re-run stage 7' });
+      assert(!rc.isError && got[0] === 'SHOP-104', `the assistant's request reaches Test Lab's relay store: ${rc.text}`); }
     const tool = (starts[0].tools ?? []).find((x) => x.name === 'propose_bug');
     assert(tool && typeof tool.handler === 'function', 'the assistant session gets a propose_bug tool');
     assert(starts[0].allowedTools.includes('mcp__testlab__propose_bug'), 'the tool runs without a permission prompt: it only queues a draft');
@@ -871,6 +876,17 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // proposing again and saying no: the ticket returns to where it was
     assert(!(await tool.handler({ ...bug, summary: 'Something else' })).isError); assert.equal(t20().state, 'awaiting-approval');
     assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass'); assert.equal(jira.writes.length, w0 + w.length);
+    // evidence is checked again when it is sent: a file swapped for a link out of the project after it was proposed is
+    // not uploaded (symlinks need rights on Windows: checked where they can be made)
+    { const swap = path.join(ev, 'swap.png'); fs.writeFileSync(swap, Buffer.from('89504e470d0a1a0a', 'hex'));
+      assert(!(await tool.handler({ ...bug, summary: 'Swapped evidence', evidence: [swap] })).isError); assert.equal(t20().draft.defects[0].attachments.length, 1);
+      let linked = false; try { fs.rmSync(swap); fs.symlinkSync(outside, swap); linked = true; } catch { /* no symlink rights */ }
+      if (linked) {
+        const nS = jira.writes.length; const ps = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(ps.ok, JSON.stringify(ps));
+        assert.deepEqual(jira.writes.slice(nS).map((y) => y.kind), ['issue', 'link'], 'the swapped file is not uploaded');
+        assert(t20().posted.writes.some((y) => y.kind === 'attachment' && !y.ok && /not sent: outside the project/.test(y.error)), 'the refusal is recorded');
+        console.log('6w evidence swapped for a link out of the project after approval: not uploaded');
+      } else assert(pB.reject(P, 'SHOP-104').ok); }
     // asked again for a bug already filed: it says so and proposes nothing
     const again = await tool.handler({ ...bug, summary: 'Remove icons have no accessible name' }); assert(!again.isError && new RegExp(`already filed as ${w[0].key}`).test(again.text), again.text); assert.equal(t20().state, 'posted');
     // Jira refuses one of two: the filed one leaves the queue, the refused one stays for another try, nothing is lost
@@ -1091,6 +1107,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).job, 'aaaa0001', 'and stays remembered');
       coordination.rememberIn(null);
     }
+    assert.equal(d({ coordinator: { ...stopped, owned: false } }), 'none', "a session Test Lab did not start (the person's own loop) is never continued by Test Lab");
+    assert.equal(d({ coordinator: { ...stopped, owned: true } }), 'continue', 'one it started is');
+    { const coordination = require(`${APP}/src/coordination.js`);
+      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, ...o })); };
+      job('dddd0004', { name: 'QA Loop', state: 'stopped' });
+      const mf = path.join(JH, 'coordinator.json'); coordination.rememberIn(mf);
+      const found = coordination.coordination({ workspace: WS, items: [], roots: [WS] }, { home: JH }).coordinator;
+      assert(found.job === 'dddd0004' && found.owned === false, 'a loop found by its name is shown, not owned');
+      assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, false);
+      fs.writeFileSync(mf, JSON.stringify({ job: 'dddd0004', owned: true })); coordination.rememberIn(mf);
+      assert.equal(coordination.coordination({ workspace: WS, items: [], roots: [WS] }, { home: JH }).coordinator.owned, true, 'one Test Lab started is owned');
+      coordination.rememberIn(null); }
     console.log('20a coordinator: started when none, a stopped one continued, never when the person stopped it, the switch is off, or one exists');
     const held = path.join(W, '.testlab', 'coordination', 'held-by-projects.json');
     const args = coord.startArgs({ mode: 'ready', cwd: W, folders: ['/other/repo', W], heldFile: held });

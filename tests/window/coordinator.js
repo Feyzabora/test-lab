@@ -183,6 +183,13 @@ module.exports = (win, app) => {
         const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
         log('k2 status:', h.label, '| sessions:', jobs().join(', '));
         check(jobs().length === 1, 'a second session exists');
+      } else if (which === 'adopted') {
+        // the person's own loop, stopped, remembered from before (no owned mark): Test Lab shows it and never continues
+        // it or starts one beside it on its own, however many checks pass
+        await wait(5000);
+        const h = await health();
+        log('a1 the person\'s own stopped loop remembered: starts in 5 s of checks:', bgs().length, '| status:', h.status, '|', h.why ?? h.label);
+        check(bgs().length === 0, `Test Lab continued or replaced a session it did not start: ${bgs().map((c) => c.argv.slice(0, -1).join(' ')).join(' | ')}`);
       } else if (which === 'stopped') {
         await wait(3500);
         const h = await health();
