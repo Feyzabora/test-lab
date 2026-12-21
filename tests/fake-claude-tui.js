@@ -23,8 +23,10 @@ const config = process.env.TEST_LAB_CLAUDE_CONFIG;
 const readConfig = () => { try { return JSON.parse(fs.readFileSync(config, 'utf8')); } catch { return { projects: {} }; } };
 // as Claude Code 2.1 reads it: inside a git checkout only the checkout root's own entry counts; otherwise the folder's
 // entry or one above it
+// Claude Code keys a folder with forward slashes on Windows (C:/Users/...); the fixtures may write either form
+const key = (d) => (process.platform === 'win32' ? d.replace(/\\/g, '/') : d);
 const isTrusted = (dir) => {
-  const p = readConfig().projects ?? {}; const real = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
+  const raw = readConfig().projects ?? {}; const p = new Proxy(raw, { get: (o, d) => o[key(String(d))] ?? o[d] }); const real = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
   for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return !!p[d]?.hasTrustDialogAccepted; if (path.dirname(d) === d) break; }
   for (let d = real; ; d = path.dirname(d)) { if (p[d]?.hasTrustDialogAccepted) return true; if (path.dirname(d) === d) return false; }
 };
@@ -76,7 +78,7 @@ if (cmd === undefined && config) {
   process.stdin.on('data', (d) => {
     const k = String(d);
     if (k.includes('2')) process.exit(0);
-    if (k.includes('1') || k.includes('\r')) { const c = readConfig(); (c.projects ??= {})[process.cwd()] = { ...(c.projects[process.cwd()] ?? {}), hasTrustDialogAccepted: true }; fs.writeFileSync(config, JSON.stringify(c)); process.stdout.write('\r\nWelcome to Claude Code.\r\n> '); }
+    if (k.includes('1') || k.includes('\r')) { const c = readConfig(); (c.projects ??= {})[key(process.cwd())] = { ...(c.projects[key(process.cwd())] ?? {}), hasTrustDialogAccepted: true }; fs.writeFileSync(config, JSON.stringify(c)); process.stdout.write('\r\nWelcome to Claude Code.\r\n> '); }
   });
 } else if (cmd !== 'attach' || job !== forced) process.exit(2);
 else {

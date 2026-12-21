@@ -318,6 +318,8 @@ module.exports = (win, app) => {
         const dataDir = fs.realpathSync(process.env.TEST_LAB_WORKSPACE);
         await wait(3500);
         const h = await health();
+        // read at the window's own width (a CI display may be narrower, where the line is shortened)
+        win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
         const head = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // the redesigned header: the ask is in the one status line
         log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
