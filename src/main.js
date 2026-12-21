@@ -509,7 +509,8 @@ function menu() {
 // app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
 // (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
-const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
+// on Windows a window never shown gets no wheel input (window checks 8r, 8t), so there it is shown, without focus
+const SHOW_HARNESS = HARNESS && (process.env.TEST_LAB_SHOW_WINDOW === '1' || process.platform === 'win32');
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
 function createWindow() {

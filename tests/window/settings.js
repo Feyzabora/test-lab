@@ -108,8 +108,10 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/refused/.test(document.querySelector('#notify-settings .n-status').innerText)`);
       delete process.env.TEST_LAB_NOTIFY_FAIL;
       const refusedText = await js(`document.querySelector('#notify-settings').innerText.replace(/\\s+/g, ' ')`);
-      log('17d refused →', refusedText.slice(refusedText.indexOf('macOS refused')).slice(0, 220));
-      if (!/macOS refused/.test(refusedText) || !/System Settings → Notifications/.test(refusedText)) throw new Error('a refused notification is not explained');
+      const OS = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'The system';
+      log('17d refused →', refusedText.slice(refusedText.indexOf(`${OS} refused`)).slice(0, 220));
+      // the way to System Settings is offered on a Mac; elsewhere the refusal is named for the system that refused it
+      if (!refusedText.includes(`${OS} refused`) || (process.platform === 'darwin' && !/System Settings → Notifications/.test(refusedText))) throw new Error('a refused notification is not explained');
       // laid out as read: each switch on its label's line, the status in full lines
       const lay = JSON.parse(await js(`JSON.stringify((() => { try {
         const rows = [...document.querySelectorAll('#notify-settings .n-kind')].map((l) => { const c = l.querySelector('input').getBoundingClientRect(); const t = l.querySelector('span').getBoundingClientRect(); return { same: c.top < t.bottom && t.top < c.bottom, gap: t.left - c.right }; });

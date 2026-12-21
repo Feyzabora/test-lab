@@ -59,16 +59,18 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
   // Settings' "send a test notification": macOS does not say whether Test Lab may notify, so Test Lab watches what the
   // notification reports: "failed" means it was refused; "show" means macOS took it (it may still be hidden when
   // notifications for Test Lab are off or Focus is on, which nothing tells an app).
+  // the system that shows notifications, by name
+  const OS = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'The system';
   function test({ waitMs = 3000 } = {}) {
     return new Promise((resolve) => {
       if (!supported()) { resolve({ ok: false, state: 'unsupported', text: 'This computer does not support notifications from Test Lab.' }); return; }
       let n; let done = false;
       const end = (r) => { if (done) return; done = true; clearTimer(timer); resolve(r); };
-      const timer = setTimer(() => end({ ok: false, state: 'silent', text: 'macOS did not confirm the notification. Notifications for Test Lab are probably off.' }), waitMs);
+      const timer = setTimer(() => end({ ok: false, state: 'silent', text: `${OS} did not confirm the notification. Notifications for Test Lab are probably off.` }), waitMs);
       try {
         n = new Notification({ title: 'Test Lab', body: 'Notifications work: this is how Test Lab tells you a run needs you.' });
         n.on?.('show', () => end({ ok: true, state: 'shown', text: 'Sent. If you did not see it, notifications for Test Lab are off or a Focus mode is on.' }));
-        n.on?.('failed', (_e, error) => end({ ok: false, state: 'failed', text: `macOS refused it${error ? ` (${String(error).slice(0, 160)})` : ''}. Notifications for Test Lab are off.` }));
+        n.on?.('failed', (_e, error) => end({ ok: false, state: 'failed', text: `${OS} refused it${error ? ` (${String(error).slice(0, 160)})` : ''}. Notifications for Test Lab are off.` }));
         n.on?.('click', () => onClick({ screen: 'settings' }));
         n.show();
       } catch (err) { end({ ok: false, state: 'failed', text: `It could not be sent: ${String(err.message ?? err).slice(0, 160)}` }); }
