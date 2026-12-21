@@ -110,7 +110,8 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
   // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one
-  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (f === s.cwd || f.startsWith(s.cwd + path.sep) || s.cwd.startsWith(f + path.sep))));
+  const at = (f) => path.resolve(f); // one form for both sides: on Windows a folder may be written with / or \\
+  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (at(f) === at(s.cwd) || at(f).startsWith(at(s.cwd) + path.sep) || at(s.cwd).startsWith(at(f) + path.sep))));
   if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
   return twice({ action: 'start', why: 'none running' });
 }
