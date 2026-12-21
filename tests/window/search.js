@@ -11,6 +11,7 @@ module.exports = (win, app) => {
   const shot = async (name) => { await win.webContents.capturePage(); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) throw new Error('no ' + ${JSON.stringify(sel)}); b.click(); })()`);
   const key = (k, on = 'document.activeElement ?? document.body') => js(`(${on}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
+  // Enter goes to the search box itself: the window checks' window is never focused, so focus can leave the box
   const type = (text) => js(`(() => { const i = document.querySelector('#s-find'); i.focus(); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   const rows = () => js(`JSON.stringify([...document.querySelectorAll('#studio .s-list .s-ticket')].map((r) => r.dataset.key))`).then(JSON.parse);
   const jiraRows = () => js(`JSON.stringify([...document.querySelectorAll('#studio .s-list .jrow, #studio .s-list .jknown')].map((r) => ({ key: r.dataset.key, text: r.innerText.replace(/\\s+/g, ' ').trim() })))`).then(JSON.parse);
@@ -48,7 +49,7 @@ module.exports = (win, app) => {
       log('5 Esc clears:', cleared); check(/"value":"","jira":false/.test(cleared) && JSON.parse(cleared).rows >= 4, `Esc does not clear the search: ${cleared}`);
       // 6 a ticket the project does not have, while another runs: "starts after"; Test this queues it, Queue only queues
       const running = await js(`studio.status.active?.key ?? null`);
-      await type('110'); await key('Enter'); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-110"]')`);
+      await type('110'); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-110"]')`);
       const row = (await jiraRows()).find((r) => r.key === 'SHOP-110'); log('6 unknown ticket while', running, 'runs:', row.text);
       check(/Will test .*(staging|test env)/.test(row.text) && (!running || row.text.includes(`starts after ${running}`)), `an unknown ticket does not say what a run would test and when: ${row.text}`);
       // 6i the row's actions are icon buttons like the run controls: ▶ test this, a clock with + to add to the queue;
@@ -60,7 +61,7 @@ module.exports = (win, app) => {
       const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
       log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
       const activeNow = await js(`studio.status.active?.key ?? null`);
-      await type('106'); await key('Enter'); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"]')`);
+      await type('106'); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"]')`);
       await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
       log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
@@ -81,7 +82,7 @@ module.exports = (win, app) => {
         check(K, 'no ticket that ran to take out of the queue');
         const num = K.split('-')[1];
         await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
-        await type(num); await key('Enter'); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
+        await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
         await click(`#studio .s-list [data-key="${K}"] [data-s=dequeue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state === 'removed'`);
         await js(`(async () => { await S().poll(studio.pid); await loadStatus(); })()`);
         await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
@@ -91,14 +92,14 @@ module.exports = (win, app) => {
         log('6r removed by you:', K, JSON.stringify(rm), JSON.stringify(grp));
         check(rm.state === 'removed' && rm.side === 'in Removed from queue ›' && rm.sideTip === RTIP && JSON.stringify(rm.acts.map((x) => x.slice(0, 2))) === JSON.stringify([['test-this', 'Test this'], ['enqueue', 'Add to queue']]) && rm.acts.every((x) => x[2] >= 28)
           && grp.group === 'REMOVED FROM QUEUE' && grp.tip === RTIP && grp.under === K && !grp.out, `a ticket removed by hand is not "Removed from queue": ${JSON.stringify({ rm, grp })}`);
-        await type(num); await key('Enter'); await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
+        await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
         await click(`#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state !== 'removed'`);
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
         await shot('search-removed');
         await type(''); await key('Escape'); await wait(100);
       }
       // 7 the empty state and the sign-in state
-      await type('no such words here'); await key('Enter'); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
+      await type('no such words here'); await key('Enter', "document.querySelector('#s-find')"); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
       const empty = await js(`document.querySelector('#studio .s-list .lnote:last-child').innerText`); log('7 empty:', empty);
       check(/^No SHOP ticket matches "no such words here"\. Try a key \(SHOP-\d+\), a number \(\d+\) or other words\.$/.test(empty), `the empty state is not as designed: ${empty}`);
       await js(`(() => { studio.jira = { ok: false, signIn: true, error: 'Jira needs you to sign in again.' }; renderStudio(); })()`);
