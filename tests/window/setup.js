@@ -1,0 +1,101 @@
+// Driven by tests/window.js; fictional data only. Step 11: a first launch sets a project up in three steps (Connect
+// Jira, Pick status & project folder, Review), with sensible defaults and "advanced" for the rest. Its own data folder.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const log = (...a) => console.log('[h]', ...a);
+  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  const fill = (sel, v, ev = 'input') => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
+  const shot = async (name) => { const img = await win.webContents.capturePage(); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
+  const steps = () => js(`[...document.querySelectorAll('.s-steps span')].map((s) => s.textContent.replace(/^\\S+ /, '')).join(' | ')`);
+  // every step: no control under 28px and no "trunk" on screen
+  const sweep = async (where) => { const r = JSON.parse(await js(`JSON.stringify({ tiny: [...document.querySelectorAll('#studio button, #studio select, #top button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn')).filter((b) => b.getBoundingClientRect().height < 28).map((b) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 20) + ' ' + Math.round(b.getBoundingClientRect().height)), trunk: /trunk/i.test(document.body.innerText) })`)); log('   sweep', where, JSON.stringify(r)); if (r.tiny.length || r.trunk) throw new Error(`setup step ${where}: ${JSON.stringify(r)}`); };
+  const on = () => js(`document.querySelector('.s-steps .on')?.textContent ?? ''`);
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      await wait(1500); await until(`studio.open && !!studio.builder`);
+      const names = await steps(); log('s1 first launch: the setup has three steps:', names, '| at:', await on()); await shot('1-connect');
+      if (names !== 'Connect Jira | Pick status & project folder | Review' || !/Connect Jira/.test(await on())) throw new Error(`the setup is not three steps: ${names}`);
+      await sweep('1');
+      // 1 Connect Jira: blocks until signed in; the project is chosen here
+      await click('[data-s=next]'); await wait(200);
+      const blocked = await js(`document.querySelector('.s-step .g.fail')?.textContent ?? ''`);
+      { const at = await on(); if (!/Connect to Jira/.test(blocked) || !/Connect Jira/.test(at)) throw new Error(`Connect Jira lets you on without signing in (now at: ${at})`); }
+      await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=jira-connect]'); await until(`!!studio.builder.jira.me`);
+      await fill('[data-b="projectKey"]', 'SHOP', 'change'); await click('[data-s=next]');
+      log('s2 Connect Jira blocks until signed in:', blocked, '| then:', await on());
+      if (!/Connect to Jira/.test(blocked)) throw new Error('Connect Jira lets you on without signing in');
+      // 2 Pick status & project folder: the status Test Lab proposes is chosen; the folder is required; advanced holds the rest
+      await until(`!!studio.builder.disc`); await wait(200);
+      const pick = JSON.parse(await js(`JSON.stringify({ on: [...document.querySelectorAll('.s-step .s-status.on')].map((b) => b.textContent.trim()), adv: !!document.querySelector('.s-step details.s-adv'), advOpen: !!document.querySelector('.s-step details.s-adv[open]'), advFields: [...document.querySelectorAll('.s-step details.s-adv .s-field label, .s-step details.s-adv label')].map((l) => l.textContent.trim()).filter(Boolean) })`));
+      await click('[data-s=next]'); await wait(200); const noFolder = await js(`studio.note`);
+      if (!/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step lets you on without the project folder (now at: ${await on()})`);
+      await fill('[data-b="repo"]', `${process.env.T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
+      await shot('2-pick'); await js(`document.querySelector('.s-step details.s-adv').open = true`); await sweep('2');
+      // a pass move into a status the team never touches (proposed from Jira: Done) is refused here too
+      await fill('[data-b="wf.onPass"]', 'Done', 'change'); await wait(150); await click('[data-s=next]'); await wait(200);
+      const never = await js(`studio.note`); log('s3b a pass move into a never-touch status:', never);
+      if (!/never-touch/.test(never ?? '')) throw new Error(`the pick step lets a pass move into a never-touch status: ${never}`);
+      await fill('[data-b="wf.onPass"]', '', 'change'); await wait(150); await js(`document.querySelector('.s-step details.s-adv').open = false`);
+      log('s3 pick: proposed status', JSON.stringify(pick.on), '| advanced (closed:', !pick.advOpen, '):', pick.advFields.join(', '), '| without a folder:', noFolder);
+      if (JSON.stringify(pick.on) !== '["Ready for QA"]' || !pick.adv || pick.advOpen || !/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step does not propose the status, hide the rest under advanced, or require the folder: ${JSON.stringify({ pick, noFolder })}`);
+      // advanced: automatic posting chosen there; Review then warns, and says what leaves this computer
+      await js(`document.querySelector('.s-step details.s-adv').open = true`);
+      await fill('[data-b="wf.posting"]', 'auto', 'change'); await wait(150);
+      await click('[data-s=next]'); await wait(300);
+      const review = JSON.parse(await js(`JSON.stringify({ at: document.querySelector('.s-steps .on')?.textContent, leaves: document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/What leaves this computer.{0,700}/)?.[0] ?? '', warn: [...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ') })`));
+      await shot('3-review-auto'); await sweep('3');
+      log('s4 review:', review.at, '| leaves:', review.leaves.slice(0, 160), '| warning:', review.warn.slice(0, 140));
+      if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Automatic posting is on/.test(review.warn) || !/Ask me every time/.test(review.warn)) throw new Error(`the review does not say what leaves, or does not warn about automatic posting: ${JSON.stringify(review)}`);
+      await click('[data-s=back]'); await wait(200); await js(`document.querySelector('.s-step details.s-adv').open = true`); await fill('[data-b="wf.posting"]', 'confirm', 'change'); await click('[data-s=next]'); await wait(300);
+      const calm = await js(`document.querySelectorAll('.s-warn').length`);
+      // Review checks Claude is ready before finishing: a run engine that is not signed in / not found blocks Create
+      { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);
+        const shown = await js(`document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/Claude[^.]*not ready[^.]*\\./)?.[0] ?? ''`);
+        await click('[data-s=create]'); await wait(300); const blocked = await js(`JSON.stringify({ note: studio.note, still: !!studio.builder })`);
+        await js(`(() => { Object.assign(studio.data, window.__d); studio.note = null; renderStudio(); })()`);
+        log('s4b Claude not ready → Review says:', shown, '| create:', blocked);
+        if (!shown || !JSON.parse(blocked).still || !/Claude Code/.test(JSON.parse(blocked).note ?? '')) throw new Error(`Review lets you finish while Claude is not ready: ${JSON.stringify({ shown, blocked })}`); }
+      // create: the project exists with the defaults, and the board lists its tickets
+      await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
+      const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, posting: studio.data.projects[0]?.workflow.posting, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
+      log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
+      if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
+      // Settings → Project: the Jira sign-in (changed here, one place) and "run setup again"
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=jira] [data-sheet=jira-connect]')`);
+      const jr = await js(`document.querySelector('#sheet [data-group=jira]').innerText.replace(/\\s+/g, ' ')`);
+      await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'wrong'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
+      const bad = await js(`sheet.jira.error ?? ''`);
+      await js(`(() => { const i = document.querySelector('#sheet [data-sheet-jira-token]'); i.value = 'stub-token'; })()`); await click('#sheet [data-sheet=jira-connect]'); await until(`!!sheet.jira && !sheet.jira.busy`);
+      const good = await js(`sheet.jira.me?.name ?? sheet.jira.error`);
+      log('s6 Settings → Jira:', jr.slice(0, 120), '| wrong token:', bad.slice(0, 60), '| right token:', good);
+      if (!/shop\.atlassian\.net/.test(jr) || !/qa@example\.test/.test(jr) || !bad || good !== 'Tess Tester') throw new Error(`Settings does not hold the Jira sign-in: ${JSON.stringify({ jr, bad, good })}`);
+      await click('#sheet [data-sheet=run-setup]'); await until(`!sheet.mode && !!studio.builder`);
+      const again = { names: await steps(), at: await on(), kept: await js(`JSON.stringify({ repo: studio.builder.repo, trigger: studio.builder.wf.trigger })`) };
+      log('s7 run setup again opens the 3-step setup:', JSON.stringify(again));
+      if (again.names !== 'Connect Jira | Pick status & project folder | Review' || !/Pick status/.test(again.at) || !/prod1\/repo/.test(again.kept) || !/Ready for QA/.test(again.kept)) throw new Error(`run setup again does not open the 3-step setup with the project's values: ${JSON.stringify(again)}`);
+      await until(`!!studio.builder.disc`); await wait(200);
+      const link = await js(`!!document.querySelector('#studio [data-s=open-queries]') && !document.querySelector('#studio textarea.s-jql')`);
+      log('s7b the setup points to Settings → Jira queries:', link); if (!link) throw new Error('the 3-step setup of an existing project does not point to Settings → Jira queries');
+      // s7d (live: at 1100 the step pills sat flush under the header) a clear gap above the pills, at 1100 and 1480
+      { const gaps = {}; const [w0, h0] = win.getContentSize();
+        for (const w of [1100, 1480]) { win.setContentSize(w, 900); await until(`window.innerWidth === ${w}`); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
+          gaps[w] = await js(`Math.round(document.querySelector('#studio .s-build .s-steps span').getBoundingClientRect().top - document.querySelector('#top').getBoundingClientRect().bottom)`); }
+        await shot('s7d-setup-again-1100'); win.setContentSize(w0, h0); await until(`window.innerWidth === ${w0}`); await js(`window.dispatchEvent(new Event('resize'))`);
+        log('s7d gap above the step pills:', JSON.stringify(gaps)); if (Object.values(gaps).some((g) => g < 16)) throw new Error(`the step pills sit under the header without a gap: ${JSON.stringify(gaps)}`); }
+      await click('[data-s=next]'); await until(`/Review/.test(document.querySelector('.s-steps .on')?.textContent ?? '')`); await click('[data-s=create]'); await until(`!studio.builder`);
+      const same = await js(`(() => { const p = studio.data.projects.find((x) => x.id === studio.pid); return JSON.stringify({ n: studio.data.projects.length, repo: p.repo, trigger: p.workflow.trigger }); })()`);
+      log('s7c saved again, still one project with its values:', same); if (!/"n":1/.test(same) || !/prod1\/repo/.test(same)) throw new Error(`saving the setup again changed the project: ${same}`);
+      // s8 (live: the app menu's "Onboarding…" opened the old 4-step sheet) the menu entry opens the 3-step setup
+      win.webContents.send('open-onboarding'); await until(`!!studio.builder || sheet.mode === 'onboarding'`); await wait(200);
+      const menu = { sheet: await js(`sheet.mode ?? null`), names: await steps() };
+      log('s8 app menu setup entry opens:', JSON.stringify(menu));
+      if (menu.sheet || menu.names !== 'Connect Jira | Pick status & project folder | Review') throw new Error(`the app menu opens the old onboarding: ${JSON.stringify(menu)}`);
+      await js(`(() => { studio.builder = null; renderStudio(); })()`);
+    } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
+    app.quit();
+  });
+};

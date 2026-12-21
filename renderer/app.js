@@ -29,7 +29,9 @@ const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : In
 const when = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const bytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
 const lane = (id) => state.model.lanes.find((l) => l.id === id) ?? { id, name: id };
-const laneChip = (id, predicted) => `<span class="chip lane" data-lane="${esc(id)}" title="${esc(lane(id).hint ?? '')}">${esc(id.length <= 7 && id !== 'adhoc' && id !== 'unrouted' ? `${id} · ` : '')}${esc(lane(id).name)}${predicted ? ' ?' : ''}</span>`;
+// a lane's stage number as shown: the stored ids 3-pr and 3-trunk both read 3 (their names tell them apart)
+const laneTag = (id) => String(id).replace(/^3-(pr|trunk)$/, '3');
+const laneChip = (id, predicted) => `<span class="chip lane" data-lane="${esc(id)}" title="${esc(lane(id).hint ?? '')}">${esc(id.length <= 7 && id !== 'adhoc' && id !== 'unrouted' ? `${laneTag(id)} · ` : '')}${esc(lane(id).name)}${predicted ? ' ?' : ''}</span>`;
 
 function glyph(it) {
   if (it.status === 'active') return { cls: 'active', ch: '●', label: 'in progress' };
@@ -59,6 +61,7 @@ function visible({ ignoreStatus = false, ignoreLane = false } = {}) {
 
 // ---------- top and side ----------
 function renderLoop() {
+  if (!$('#loop')) return; // the old board bar is retired
   const { loop, error } = state.model;
   if (error) { $('#loop').innerHTML = `<span class="warn">${esc(error)}</span>`; return; }
   const parts = [];
@@ -66,6 +69,9 @@ function renderLoop() {
     const quiet = minutesSince(loop.current.activityAt) > 30;
     parts.push(`<span><span class="g active">●</span><b>${esc(loop.current.subtask ?? loop.current.ticket)}</b> in ${esc(lane(loop.current.lane).name)} · <span class="${quiet ? 'warn' : ''}">${quiet ? 'quiet since' : 'active'} ${esc(ago(loop.current.activityAt))}</span></span>`);
   } else parts.push('<span><span class="g idle">○</span>nothing in flight</span>');
+  // the coordinator: ready (waits for you, picks up no ticket) or watching Jira
+  const ch = typeof chat !== 'undefined' ? chat.health : null;
+  if (ch?.coordinator && ['ready', 'idle', 'working', 'stale', 'needs-you'].includes(ch.status) && !ch.product) parts.push(`<span id="loop-mode" title="${esc(ch.reason ?? '')}">coordinator ${ch.status === 'ready' ? 'ready · watcher off' : ch.mode === 'watching' ? 'watching Jira' : esc(ch.label ?? '')}</span>`);
   parts.push(`<span><b>${loop.queued ?? 0}</b> events queued</span>`);
   const stale = minutesSince(loop.lastPoll) > 45;
   parts.push(`<span class="${stale ? 'warn' : ''}">${loop.lastPoll ? `${stale ? 'no poll since' : 'polled'} ${esc(ago(loop.lastPoll))}` : 'never polled'}</span>`);
@@ -87,13 +93,13 @@ function renderSide() {
   html += row('data-lane', '', 'Every lane', count(inStatus), !state.lane, '<span class="g idle">∗</span>');
   for (const l of state.model.lanes) {
     const n = count((i) => i.lane === l.id && inStatus(i));
-    html += `<button class="side-row ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}" title="${esc(l.hint)}"><span class="chip lane" data-lane="${esc(l.id)}">${esc(l.id.length <= 7 && !['adhoc', 'unrouted'].includes(l.id) ? l.id : '~')}</span><span>${esc(l.name)}</span><span class="n">${n}</span></button>`;
+    html += `<button class="side-row ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}" title="${esc(l.hint)}"><span class="chip lane" data-lane="${esc(l.id)}">${esc(l.id.length <= 7 && !['adhoc', 'unrouted'].includes(l.id) ? laneTag(l.id) : '~')}</span><span>${esc(l.name)}</span><span class="n">${n}</span></button>`;
   }
   const t = Object.values(state.model.tickets);
   html += '<div class="side-h">TOTALS</div>';
   html += `<div class="side-note">${t.filter((x) => x.hasState).length} tickets touched<br>${t.reduce((a, x) => a + x.defects.bug, 0)} bugs confirmed<br>${t.reduce((a, x) => a + x.filed.total, 0)} issues filed, ${t.reduce((a, x) => a + x.filed.fixed, 0)} re-tested as fixed<br>${t.filter((x) => x.signedOff).length} signed off</div>`;
   html += '<div class="side-note">Upcoming lanes marked ? are predicted from local files; the loop decides with live Jira and GitHub.</div>';
-  $('#side').innerHTML = html;
+  if ($('#side')) $('#side').innerHTML = html;
 }
 
 // ---------- list and board ----------
@@ -126,11 +132,11 @@ function rowHtml(it) {
   const need = it.status === 'active' && (state.waiting ?? []).includes(it.id);
   const title = it.title ?? (it.status === 'upcoming' && it.why ? it.why : null);
   return `<div class="row ${need ? 'needs-action' : ''} ${state.sel === it.id ? 'sel' : ''} ${state.hit === it.id ? 'open' : ''} ${it.status === 'upcoming' && !it.likely ? 'unlikely' : ''}" data-item="${esc(it.id)}">
-    ${need ? '<span class="g need-sign" title="The loop is waiting for your decision">⚠</span>' : `<span class="g ${g.cls}" title="${esc(g.label)}">${g.ch}</span>`}
+    ${need ? '<span class="g need-sign" title="needs you">⚠</span>' : `<span class="g ${g.cls}" title="${esc(g.label)}">${g.ch}</span>`}
     <span>${laneChip(it.lane, it.predicted && it.likely)}</span>
     <span class="keys">${itemKeys(it)}</span>
     <span class="title ${title ? '' : 'none'}" title="${esc(title ?? '')}">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(title ?? 'no title yet')}</span>
-    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open the loop to answer">ACTION NEEDED</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
+    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open it to answer">needs you</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
   </div>`;
 }
 
@@ -178,15 +184,33 @@ function renderBoard() {
   return `<div class="board">${cols.join('')}</div>`;
 }
 
+// The Loop: read-only. Every lane with its hint and count, its tickets (keys open the ticket page) and one "this
+// week" line. j/k move between keys, Enter opens; the board and its list are gone (step 12).
+function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typeof studio !== 'undefined' ? studio.data?.projects ?? [] : []).find((p) => p.jira?.projectKey === k) ?? null; }
+function openLoopTicket(itemId) {
+  const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
+  const owner = loopOwner(it.ticket);
+  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openForeignTicket(it);
+}
+function renderLanes() {
+  const items = visible({ ignoreLane: true });
+  const week = Date.now() - 7 * 864e5; const recent = (i) => !i.at || Date.parse(i.at) >= week;
+  const n = (st) => items.filter((i) => i.status === st && (st !== 'done' || recent(i))).length;
+  const lanes = state.model.lanes.filter((l) => l.id !== 'unrouted');
+  const row = (it) => `<div class="lane-t ${state.sel === it.id ? 'on' : ''}"><span class="g ${glyph(it).cls}">${glyph(it).ch}</span><button type="button" class="link-btn ${state.sel === it.id ? 'sel' : ''}" data-item="${esc(it.id)}" data-open-key="${esc(it.ticket)}">${esc(it.ticket)}</button> <span class="t">${esc(it.title ?? it.why ?? '')}</span> <span class="faint">${esc(it.status === 'active' ? 'in progress' : it.status === 'done' ? glyph(it).label : 'waiting')}</span></div>`;
+  return `<div class="lanes-v"><div class="week">This week: ${n('done')} done · ${n('active')} in progress · ${n('upcoming')} waiting</div>
+    ${lanes.map((l) => { const mine = items.filter((i) => i.lane === l.id); return `<section class="lane-v ${state.lane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><div class="lane-h"><span class="chip lane" data-lane="${esc(l.id)}">${esc(laneTag(l.id))}</span><b class="lane-name">${esc(l.name)}</b><span class="lane-hint dim">${esc(l.hint ?? '')}</span><span class="grow"></span><span class="lane-n faint">${mine.length}</span></div>${mine.map(row).join('')}</section>`; }).join('')}</div>`;
+}
 function renderMain() {
-  const main = $('#main');
+  const main = $('#main'); if (!main) return; // the old lanes board is retired (the Loop page replaced it)
   if (state.model.error) {
     main.innerHTML = `<div class="empty"><p>${esc(state.model.error)}</p><p>Point Test Lab at the checkout your QA loop works in:</p><pre>${esc(state.model.settings.configPath)}\n{ "workspace": "/path/to/test-automation", "roots": [] }</pre></div>`;
     return;
   }
   const top = main.scrollTop;
   const left = main.scrollLeft;
-  main.innerHTML = state.view === 'board' ? renderBoard() : renderList();
+  main.innerHTML = renderLanes();
+  if (state.lane) main.querySelector(`.lane-v[data-lane="${CSS.escape(state.lane)}"]`)?.scrollIntoView({ block: 'nearest' }); // the ticket's lane link lands here
   main.scrollTop = top; main.scrollLeft = left;
 }
 
@@ -202,6 +226,13 @@ function tile(listKey, i, f) {
   if (f.kind === 'image') return `<div class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></div>`;
   return `<div class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></div>`;
 }
+// a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
+// never the browser's broken-image icon; it still opens in the viewer
+document.addEventListener('error', (e) => {
+  const img = e.target; if (img?.tagName !== 'IMG') return; const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
+  t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
+  const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph);
+}, true);
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {
   if (!f.path) return `<div class="frow faint"><span class="g">∅</span><span class="nm" style="cursor:default" title="${esc(f.ref)}">${esc(f.name)} (not on disk)</span><span></span><span></span></div>`;
@@ -289,9 +320,16 @@ function tabOverview(d) {
 function resultGlyph(r) {
   if (r.status === 'skipped') return ['idle', '⊘', 'skipped'];
   if (r.expected && r.status !== r.expected) return ['fail', '✗', `${r.status}, expected ${r.expected}`];
-  if (r.status === 'failed') return ['warn', '✗', 'failed as expected (known defect)'];
+  if (r.status === 'failed') return ['warn', '✗', 'failed as expected (known bug)'];
   if (r.status === 'passed') return ['pass', '✓', 'passed'];
   return ['idle', '•', r.status];
+}
+// What the tester does and checks, in plain language: the steps the composing stage wrote with the test, or, for a
+// test written before it did, the steps read from the spec's step captions (labelled so).
+function scenarioSteps(s) {
+  const steps = s.steps?.length ? `<ol class="scn-steps">${s.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>${s.stepsFrom === 'derived' ? '<div class="faint">Derived from the step captions in the spec; the steps were not recorded when the test was written.</div>' : ''}`
+    : '<span class="dim">Steps not recorded.</span>';
+  return `<dt>steps</dt><dd>${steps}</dd><dt>expected</dt><dd>${s.expected ? esc(s.expected) : '<span class="dim">Expected result not recorded.</span>'}</dd>`;
 }
 function tabScenarios(d) {
   const sep = state.model.platform === 'win32' ? '\\' : '/';
@@ -310,6 +348,7 @@ function tabScenarios(d) {
     const [cls, ch, label] = last ? resultGlyph(last) : ['idle', '○', 'no recorded result'];
     const summary = `<span class="g ${cls}" title="${esc(label)}">${ch}</span><b>${esc(s.id)}</b><span>${esc(s.title ?? s.oracle ?? '')}</span><span class="dim">${s.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')} ${s.results ? `${s.results.length} run${s.results.length > 1 ? 's' : ''}` : ''}</span>`;
     const inner = () => `<dl class="kv">
+        ${scenarioSteps(s)}
         ${s.oracle ? `<dt>checks</dt><dd>${esc(s.oracle)}</dd>` : ''}
         ${s.note ? `<dt>source</dt><dd>${esc(s.note)}</dd>` : ''}
         ${s.spec ? `<dt>spec</dt><dd><a class="path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</a></dd>` : ''}
@@ -329,7 +368,7 @@ function tabScenarios(d) {
 // The steps a test really executed, from its trace: green checks, or the step it failed at.
 function stepsHtml(steps, r) {
   const failed = r && r.status !== 'passed' && r.status !== 'skipped';
-  const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known defect
+  const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known bug
   const surprise = r && r.status === 'passed' && r.expected === 'failed';
   const firstLine = (t) => String(t ?? '').split('\n')[0].replace(/^Error:\s*/, '').trim();
   const errorBlock = (text) => `<pre class="err">${esc(text)}</pre>`;
@@ -385,10 +424,10 @@ function stepsHtml(steps, r) {
   const ended = point && /Test ended|Target .*closed/i.test(point.error ?? '');
   const reported = ended && r.errors?.[0] && firstLine(r.errors[0]) !== firstLine(point.error) ? errorBlock(r.errors[0]) : '';
   const tone = known ? 'known' : 'fail';
-  const lead = known ? '✗ Fails as expected (known defect) at' : ended ? '✗ Failed: this step was still running when the test ended' : '✗ Failed at';
+  const lead = known ? '✗ Fails as expected (known bug) at' : ended ? '✗ Failed: this step was still running when the test ended' : '✗ Failed at';
   const head = point ? `<div class="steps-h ${tone}">${lead}${ended ? '' : ':'} ${ended ? '' : esc(point.title)}</div>${ended ? `<div><b>${esc(point.title)}</b></div>` : ''}<div class="dim">${point.at ? `${esc(point.at)} · ` : ''}${steps.slice(0, before).filter((st) => !st.error).length} steps passed before it${r.errors?.length > 1 ? ` · ${r.errors.length} errors reported in all` : ''}</div>${reported}${errorBlock(point.error)}`
-    : failed ? `<div class="steps-h ${tone}">✗ Failed${known ? ' as expected (known defect)' : ''}; the trace does not single out the step.</div>${r.errors?.[0] ? errorBlock(r.errors[0]) : ''}`
-      : surprise ? `<div class="steps-h fail">✗ All ${count} steps green, but this test is marked to fail: the known defect no longer shows</div>`
+    : failed ? `<div class="steps-h ${tone}">✗ Failed${known ? ' as expected (known bug)' : ''}; the trace does not single out the step.</div>${r.errors?.[0] ? errorBlock(r.errors[0]) : ''}`
+      : surprise ? `<div class="steps-h fail">✗ All ${count} steps green, but this test is marked to fail: the known bug no longer shows</div>`
         : `<div class="steps-h ok">✓ All ${count} steps green</div>`;
   return `${head}${section('Setup', roots.filter((st) => st.title === 'Before Hooks'))}${render(body, 0)}${section('Teardown', roots.filter((st) => isHook(st) && st.title !== 'Before Hooks'))}`;
 }
@@ -400,7 +439,7 @@ async function loadSteps(el) {
   if (!el.isConnected) return;
   el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir]);
 }
-function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto]')) loadSteps(el); }
+function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto], #studio .stepsbox[data-auto]')) loadSteps(el); }
 
 // Evidence is shown for one ticket at a time: the ticket itself, or one of its subtasks.
 function evidenceScopes(d) {
@@ -460,10 +499,10 @@ function tabEvidence(d00) {
 
 function tabBugs(d) {
   let html = '';
-  if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No defect was sent for confirmation on this ticket.</div>';
+  if (!d.bugs.length && !d.reworks.length) return '<div class="box dim">No bug was sent for confirmation on this ticket.</div>';
   const real = d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source');
   const elsewhere = real.filter((b) => b.build?.same === false).length;
-  html += `<div class="sec">DEFECTS · ${real.length} confirmed of ${d.bugs.length} examined${elsewhere ? ` · ${elsewhere} on another build than the one under test` : ''}</div>`;
+  html += `<div class="sec">BUGS · ${real.length} confirmed of ${d.bugs.length} examined${elsewhere ? ` · ${elsewhere} on another build than the one under test` : ''}</div>`;
   html += d.bugs.map((b) => {
     const isBug = b.verdict === 'bug' || b.verdict === 'real-in-source';
     const life = isBug
@@ -530,7 +569,8 @@ function tabPosts(d) {
   return html;
 }
 
-function renderDetail() {
+function renderDetail() { return holdScroll($('#detail'), drawDetail); }
+function drawDetail() {
   const el = $('#detail');
   document.body.classList.toggle('has-detail', !!state.ticket);
   if (!state.ticket) { el.hidden = true; return; }
@@ -545,6 +585,8 @@ function renderDetail() {
       <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span><span class="dim">${esc(d.project ?? '')}</span>
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title">${esc(d.summary ?? '')}</div>
+      <div id="d-ask">${(state.askHtml = askHtml())}</div>
+      <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
       <div class="tabs">${only.map((t) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${TABS.indexOf(t) + 1}</span> ${t}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${state.tab === 'assistant' ? tabAssistant() : tabActivity()}</div>`;
@@ -586,6 +628,8 @@ function renderDetail() {
         ${tk.url ? `<a data-ext="${esc(tk.url)}">open in Jira ↗</a>` : ''}
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title ${tk.titleFromRun ? 'dim' : ''}">${esc(tk.title ?? 'No title yet for this ticket')}</div>
+      <div id="d-ask">${(state.askHtml = askHtml())}</div>
+      <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
       <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${content}</div>`;
@@ -611,11 +655,82 @@ async function refreshRunCtl(key = state.ticket) {
   }
   if (state.ticket !== key) return;
   state.runCtl = found;
+  const vh = verdictHtml(); const vEl = $('#d-verdict');
+  if (vEl && vh !== state.verdictHtml) vEl.innerHTML = vh;
+  state.verdictHtml = vh;
+  const ask = askHtml(); const askEl = $('#d-ask');
+  // never redraw under the person typing an answer
+  if (askEl && ask !== state.askHtml && !document.activeElement?.matches?.('#d-ask .ask-text')) askEl.innerHTML = ask;
+  state.askHtml = ask;
   // replace the buttons only when they change: a run sends many events, and swapping a button between mousedown and
   // mouseup swallows the click
   const html = runCtlHtml(); const el = $('#d-runctl');
   if (el && html !== state.runCtlHtml) el.innerHTML = html;
   state.runCtlHtml = html;
+}
+// What the ticket's run is waiting on (a question or a permission), on the ticket itself, answerable here: the same
+// requests the Projects view shows, so a question is never only reachable from one view.
+function askHtml() {
+  const c = state.runCtl; const reqs = c && c.key === state.ticket ? c.active?.requests ?? [] : [];
+  if (!reqs.length) return '';
+  const pick = state.askPicks ?? {};
+  const one = (r) => {
+    const a = (act, extra = '') => `data-act="${act}" data-pid="${esc(c.pid)}" data-id="${esc(r.id)}" ${extra}`;
+    if (r.kind === 'permission') return `<div class="q"><b>May it do this?</b> <span class="faint">${esc(r.tool ?? '')}</span> ${esc(r.text ?? '')}</div>
+      <div class="frow2"><button class="btn primary" ${a('ask-allow')}>allow</button><button class="btn" ${a('ask-deny')}>don't allow</button></div>`;
+    return (r.questions ?? []).map((x, qi) => `<div class="q">${pick[r.id]?.[x.question] != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${(x.options ?? []).map((o) => {
+      const on = pick[r.id]?.[x.question] === o.label;
+      return `<button class="btn ${on ? 'primary' : ''}" ${a('ask-choose', `data-q="${qi}" data-label="${esc(o.label)}"`)} title="${esc(o.description ?? '')}">${esc(o.label)}</button>`;
+    }).join('')}<input class="ask-text" data-ask-text="${esc(r.id)}:${qi}" value="${esc(state.askDrafts?.[`${r.id}:${qi}`] ?? '')}" placeholder="or type your answer"><button class="btn" ${a('ask-text', `data-q="${qi}"`)}>answer</button></div>`).join('');
+  };
+  const many = reqs.reduce((n, r) => n + (r.kind === 'permission' ? 1 : (r.questions ?? []).length), 0);
+  const got = reqs.reduce((n, r) => n + Object.keys(pick[r.id] ?? {}).length, 0);
+  return `<div class="s-req ask"><b>⚠ The run needs you</b>${many > 1 ? ` <span class="faint">· ${got} of ${many} answered; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
+}
+async function askAnswer(el) {
+  const c = state.runCtl; if (!c) return;
+  const { act, pid, id } = el.dataset;
+  const S = window.lab.studio;
+  const req = (c.active?.requests ?? []).find((x) => x.id === id); if (!req) return;
+  let r;
+  if (act === 'ask-allow' || act === 'ask-deny') r = await S.answer(pid, id, { allow: act === 'ask-allow' });
+  else {
+    const qi = Number(el.dataset.q); const q = req.questions[qi];
+    const value = act === 'ask-choose' ? el.dataset.label : $(`[data-ask-text="${id}:${qi}"]`)?.value.trim();
+    if (!value) return;
+    state.askPicks = { ...(state.askPicks ?? {}), [id]: { ...(state.askPicks?.[id] ?? {}), [q.question]: value } };
+    const answers = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(state.askDrafts?.[`${id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...state.askPicks[id] };
+    if (Object.keys(answers).length < req.questions.length) { const h = askHtml(); state.askHtml = h; const e = $('#d-ask'); if (e) e.innerHTML = h; return; }
+    r = await S.answer(pid, id, answers);
+  }
+  state.askNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
+  if (!state.askNote && state.askPicks) delete state.askPicks[id];
+  await refreshRunCtl();
+}
+// The run's verdict on the ticket page: the draft waiting for approval (verdict, summary, what would be posted), or the
+// verdict that was posted. Approving and editing stay in the Projects view, one click away.
+function verdictHtml() {
+  const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
+  const t = c.t; const d = t?.draft;
+  const glyph = (v) => v === 'pass' ? '<span class="g v-badge pass">✓ Passed</span>' : v === 'fail' ? '<span class="g v-badge fail">✗ Failed</span>' : '<span class="g v-badge warn">⊘ Blocked</span>';
+  const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
+  // only a draft that waits is "waiting for your approval": a posted ticket keeps its draft as the record of what went out
+  const waiting = t?.state === 'awaiting-approval' ? d : null; const openPosted = open.replace('review, edit and post →', 'open in Projects →');
+  if (waiting?.by === 'assistant') {
+    const n = d.defects?.length ?? 0;
+    return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE ASSISTANT</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>
+      <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet. On approval Test Lab files ${n === 1 ? 'it' : 'each'} as ${esc(d.defects?.[0]?.type ?? 'an issue')}${d.defects?.[0]?.parent ? ` under ${esc(c.key)}` : ` linked to ${esc(c.key)}`}.</div><div class="frow2">${open}</div></div>`;
+  }
+  if (waiting) {
+    const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
+    const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the assistant)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
+    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
+    return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
+      <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
+  }
+  const last = (t?.draft?.verdict ? t.draft : null) ?? [...(t?.history ?? [])].reverse().find((h) => h.verdict);
+  if (t?.state === 'posted' && last) return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(last.verdict)} <span>${esc(last.summary ?? '')}</span> <span class="faint">· posted</span><div class="frow2">${openPosted}</div></div>`;
+  return '';
 }
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
@@ -625,7 +740,7 @@ function runCtlHtml() {
 async function runCtl(el) {
   const { do: what, pid, key } = el.dataset;
   const S = window.lab.studio;
-  const r = what === 'pause' ? await S.pause(pid) : what === 'stop' ? await S.stop(pid) : what === 'resume' ? await S.resume(pid, key) : await S.run(pid, key);
+  const r = what === 'pause' ? await S.pause(pid) : what === 'enqueue' ? await S.enqueue(pid, key) : what === 'stop' ? await S.stop(pid, key) : what === 'resume' ? await S.resume(pid, key) : what === 'again' ? await S.requeue(pid, key).then(() => S.run(pid, key, { again: true })) : await S.run(pid, key);
   state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
   await refreshRunCtl(key);
 }
@@ -633,6 +748,13 @@ async function runCtl(el) {
 let runCtlTimer = null;
 window.lab.studio.onChanged(() => { clearTimeout(runCtlTimer); if (state.ticket) runCtlTimer = setTimeout(() => refreshRunCtl(), 300); });
 
+// "needs you" (the pill, a card's needs-you badge): straight to the ticket whose run is asking, with the question
+// at the top; the loop's own questions still open in the console.
+async function openWaiting() {
+  const h = await window.lab.loopStatus();
+  if (h?.status === 'needs-you' && h.product?.key) { await openTicket(h.product.key); await refreshRunCtl(h.product.key); return; }
+  openChat();
+}
 async function openTicket(key, hit = null) {
   if (state.ticket !== key) { state.detail = null; state.tab = 'overview'; state.kind = 'all'; }
   state.scope = null;
@@ -661,18 +783,32 @@ async function loadDetail(force = false) {
 function closeDetail() { state.ticket = null; state.hit = null; state.detail = null; renderDetail(); renderMain(); }
 
 // ---------- viewer ----------
+// On Projects the preview opens in place, over the ticket's panel (#preview, outside the redrawn page, so a playing
+// video survives a redraw); elsewhere the full-window viewer
+function placePreview() {
+  const p = $('#preview'); if (!p || p.hidden) return;
+  const panel = $('#studio #s-panel'); if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
+  const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
+  Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
+}
+addEventListener('resize', () => placePreview());
 async function showViewer() {
   const v = state.viewer;
-  const el = $('#viewer');
+  const inPlace = typeof studio !== 'undefined' && studio.open && !!$('#studio #s-panel');
+  const el = inPlace ? $('#preview') : $('#viewer');
+  const other = inPlace ? $('#viewer') : $('#preview'); if (other) { other.hidden = true; other.innerHTML = ''; }
   if (!v) { el.hidden = true; el.innerHTML = ''; return; }
   const f = v.list[v.i];
-  el.hidden = false;
+  el.hidden = false; if (inPlace) placePreview();
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
   el.innerHTML = `<div class="v-head"><span class="nm">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
     <div class="v-body" id="vbody"></div>`;
-  const body = $('#vbody');
+  if (inPlace) { el.firstElementChild.classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
+  const body = el.querySelector('.v-body');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
+  // the video exactly as a tracker's player shows it: no caption track or .vtt sidecar is added, so a video whose
+  // captions are not in the picture looks uncaptioned here too, as it will once attached
   else if (f.kind === 'video') body.innerHTML = `<video src="${esc(fileUrl(f.path))}" controls autoplay></video>`;
   else if (f.kind === 'doc' || f.kind === 'text') {
     body.classList.add('text');
@@ -699,9 +835,12 @@ function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.spl
 function stamp() {
   const j = state.model.jira ?? {};
   const titles = j.state === 'ok' ? `titles from Jira (${j.cached})` : j.state === 'unreachable' ? `Jira not reachable · ${j.cached ? `${j.cached} titles remembered` : 'titles from disk'}` : j.cached ? `${j.cached} titles remembered` : 'titles from disk';
-  $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
+  if ($('#stamp')) $('#stamp').textContent = state.model.workspace ? `${state.model.workspace} · ${state.model.roots.length} folders · ${titles}` : '';
 }
 
+// the evidence viewer: a click on the empty space around the picture, video or text closes it, as esc does (the media
+// and the toolbar are not empty space)
+document.addEventListener('click', (e) => { if (state.viewer && (e.target.id === 'viewer' || e.target.id === 'vbody' || e.target.id === 'pbody')) { state.viewer = null; showViewer(); } });
 document.addEventListener('click', (e) => {
   const t = e.target;
   const at = (sel) => t.closest(sel);
@@ -725,12 +864,17 @@ document.addEventListener('click', (e) => {
     else if (act === 'next') stepViewer(1);
     else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
-    else if (act === 'settings') openSettings();
-    else if (act === 'studio') openStudio();
-    else if (act === 'console') { if (chat.open) closeChat(); else openChat(); }
-    else if (act === 'health') openChat();
+    else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
+    else if (act === 'loop') showLoop();
+    else if (act === 'help') toggleHelp();
+    else if (act === 'needs') openNeeds();
+    else if (act === 'coord-ok') openCoordinatorAsk();
+    else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
+    else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
+    else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
+    else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
-    else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else renderMain(); }
+    else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else if (at('#studio')) renderStudio(); else renderMain(); }
     return;
   }
   if ((el = at('.tabs [data-tab]'))) { state.tab = el.dataset.tab; renderDetail(); onTicketTab(); return; }
@@ -739,7 +883,7 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-status]'))) { state.status = el.dataset.status; renderSide(); renderMain(); return; }
   if ((el = at('[data-lane].side-row'))) { state.lane = el.dataset.lane || null; renderSide(); renderMain(); return; }
   if ((el = at('[data-view]'))) { setView(el.dataset.view); return; }
-  if ((el = at('[data-item]'))) { const it = state.model.items.find((i) => i.id === el.dataset.item); if (it) { state.sel = it.id; openTicket(it.ticket, it.id); } }
+  if ((el = at('[data-item]'))) { const it = state.model.items.find((i) => i.id === el.dataset.item); if (it) { state.sel = it.id; openLoopTicket(it.id); } }
 });
 
 // <details> fill their body the first time they open, and remember being open across refreshes
@@ -757,7 +901,7 @@ document.addEventListener('toggle', (e) => {
 
 function setView(v) { state.view = v; for (const b of document.querySelectorAll('#view button')) b.classList.toggle('on', b.dataset.view === v); renderMain(); }
 function moveSel(n) {
-  const ids = [...document.querySelectorAll('#main [data-item]')].map((x) => x.dataset.item);
+  const ids = [...new Set([...document.querySelectorAll('#main [data-item]')].map((x) => x.dataset.item))];
   if (!ids.length) return;
   const i = ids.indexOf(state.sel);
   state.sel = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + n))];
@@ -765,9 +909,9 @@ function moveSel(n) {
   document.querySelector(`#main [data-item="${CSS.escape(state.sel)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
-$('#search').addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
+$('#search')?.addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
 document.addEventListener('keydown', (e) => {
-  const typing = document.activeElement === $('#search');
+  const typing = !!$('#search') && document.activeElement === $('#search');
   if (sheet.mode) { if (e.key === 'Escape') closeSheet(); return; }
   if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
   if (e.key === 'Escape') {
@@ -777,12 +921,10 @@ document.addEventListener('keydown', (e) => {
   if (typing) { if (e.key === 'Enter') { $('#search').blur(); moveSel(0); } return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (state.viewer) { if (e.key === 'ArrowLeft') stepViewer(-1); if (e.key === 'ArrowRight') stepViewer(1); return; }
-  if (e.key === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (e.key === '/') { if ($('#search')) { e.preventDefault(); $('#search').focus(); $('#search').select(); } }
   else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
-  else if (e.key === 'Enter') { const it = state.model.items.find((i) => i.id === state.sel); if (it) openTicket(it.ticket, it.id); }
-  else if (e.key === 'b') setView(state.view === 'board' ? 'list' : 'board');
-  else if (e.key === 'r') window.lab.refresh();
+  else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') openStudio();
   else if (e.key === 'c') { e.preventDefault(); openChat(); }
@@ -795,12 +937,18 @@ async function load() {
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
   stamp();
-  if (state.model.needsOnboarding && !state.onboarded) { state.onboarded = true; openStudio(); }
+  // the open ticket page's lane link follows the model (a renamed test env, a ticket changing lane)
+  if (studio.open && studio.pane === 'overview' && typeof laneLinkHtml === 'function') { const n = document.querySelector('#studio [data-s=lane]'); const w = document.createElement('div'); w.innerHTML = studio.sel ? laneLinkHtml(studio.sel) : ''; const m = w.querySelector('[data-s=lane]'); if (`${n?.dataset.lane}|${n?.textContent}` !== `${m?.dataset.lane}|${m?.textContent}`) renderStudio(); }
+  // Projects is home: it opens at launch (the first launch starts the project setup there)
+  if (!state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
 window.lab.onChanged(() => { load(); if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
-window.lab.onOpenOnboarding(() => openOnboarding());
+// the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
+window.lab.onOpenOnboarding(() => { if (studio.data?.legacySetup) openOnboarding(); else openSetup(); });
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
 load();
+// a typed answer on the board's question panel is kept across redraws
+document.addEventListener('input', (e) => { const k = e.target?.dataset?.askText; if (k) state.askDrafts = { ...(state.askDrafts ?? {}), [k]: e.target.value }; });

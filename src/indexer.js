@@ -21,8 +21,9 @@ const LANES = [
   { id: '0', name: 'Pre-work', hint: 'Questions on the ticket before development' },
   { id: '1', name: 'Draft PR', hint: 'Test the draft pull request' },
   { id: '3-pr', name: 'Fix on PR', hint: 'Re-test a fix on the pull request' },
-  { id: '2', name: 'Trunk', hint: 'Confirm on trunk' },
-  { id: '3-trunk', name: 'Rework on trunk', hint: 'Confirm a Rework on trunk' },
+  // lanes 2 and 3-trunk are named after the project's test environment (lanesFor); the ids stay for stored data
+  { id: '2', name: 'test env', hint: 'Confirm on test env' },
+  { id: '3-trunk', name: 'Rework on test env', hint: 'Confirm a Rework on test env' },
   { id: '4', name: 'Sign-off', hint: 'Proofs, then In test → Tested' },
   { id: 'adhoc', name: 'Ad hoc', hint: 'Runs started outside the pipeline stages' },
   { id: 'unrouted', name: 'Unrouted', hint: 'Queued events with no stage predicted' },
@@ -30,9 +31,16 @@ const LANES = [
 
 const DEFAULT_STATUSES = {
   development: ['In development', 'In code review'],
-  trunk: ['In trunk', 'In production', 'Closed'],
+  testEnv: ['In trunk', 'In production', 'Closed'],
   test: 'In test',
 };
+// the lanes, with the test environment's name ("test env" when none is set)
+const lanesFor = (env) => LANES.map((l) => (l.id === '2' ? { ...l, name: env, hint: `Confirm on ${env}` } : l.id === '3-trunk' ? { ...l, name: `Rework on ${env}`, hint: `Confirm a Rework on ${env}` } : l));
+// the pipeline config's statuses; an older config names the test-env statuses "trunk" (read as testEnv, never written)
+function statusesOf(cfg) {
+  const { trunk, ...own } = cfg?.jira?.statuses ?? {};
+  return { ...DEFAULT_STATUSES, ...own, testEnv: own.testEnv ?? trunk ?? DEFAULT_STATUSES.testEnv };
+}
 
 // ---------- safe readers ----------
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
@@ -71,7 +79,7 @@ function loadSettings(env = process.env) {
   const qaEnv = parseEnv(readText(qaEnvFile) ?? '');
   const expand = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, os.homedir()) : p);
   const workspace = expand(env.TEST_LAB_WORKSPACE ?? file.workspace ?? env[legacy.envKey('WORKSPACE')] ?? qaEnv[legacy.envKey('WORKSPACE')] ?? null);
-  return { workspace, extraRoots: (file.roots ?? []).map(expand), configPath: configPath(), role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
+  return { workspace, extraRoots: (file.roots ?? []).map(expand), configPath: configPath(), testEnv: typeof file.testEnv === 'string' ? file.testEnv : null, role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
 }
 
 // The workspace first, then its parent and siblings that hold runs or evidence.
@@ -245,6 +253,8 @@ function readDefects(roots) {
         const file = path.join(base, key, f);
         const j = readJson(file);
         if (!j || typeof j !== 'object') continue;
+        // a record kept under a provisional id says what it became: it is that defect, recorded there
+        if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;
         const id = String(j['defect-id'] ?? f.replace(/\.json$/, ''));
         const d = {
           id,
@@ -256,11 +266,28 @@ function readDefects(roots) {
           recordedAt: j.recordedAt ?? stat(file)?.mtime?.toISOString() ?? null,
           build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
           run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
+          renumberedFrom: typeof j.renumbering?.from === 'string' ? j.renumbering.from : null,
           file,
           root,
         };
         const prev = defects.get(id);
         if (!prev || (d.recordedAt ?? '') > (prev.recordedAt ?? '')) defects.set(id, d);
+      }
+    }
+  }
+  // the defect audit's verdict table (docs/evidence/<KEY>/defect-audit.md): its one line for each defect, and the
+  // defects it holds that have no record of their own (a not-a-bug ruled in the audit only)
+  for (const root of roots) {
+    const base = path.join(root, 'docs', 'evidence');
+    for (const key of list(base)) {
+      if (!isKey(key)) continue;
+      const file = path.join(base, key, 'defect-audit.md'); const md = readText(file); if (!md) continue;
+      for (const m of md.matchAll(/^\|\s*`?((?:[A-Z][A-Z0-9]+-\d+-)?D\d+)`?\s*\|[^|\n]*\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*$/gm)) {
+        const id = /^D\d+$/.test(m[1]) ? `${key}-${m[1]}` : m[1];
+        const known = defects.get(id);
+        if (known) { known.auditLine ??= m[4].slice(0, 600); continue; }
+        defects.set(id, { id, dirKey: key, ticketKey: key, verdict: m[2].trim().toLowerCase(), severity: severityLevel(m[3]), title: m[4].slice(0, 400), auditLine: m[4].slice(0, 600),
+          recordedAt: stat(file)?.mtime?.toISOString() ?? null, build: null, run: null, renumberedFrom: null, audit: true, file, root });
       }
     }
   }
@@ -281,10 +308,12 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const roots = discoverRoots(settings);
   const ws = roots[0] ?? null;
   const cfg = pluginConfig();
-  const statuses = { ...DEFAULT_STATUSES, ...(cfg?.jira?.statuses ?? {}) };
+  const statuses = statusesOf(cfg);
+  const env = String(settings.testEnv ?? '').trim() || 'test env';
+  const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = cfg?.jira?.site ? `https://${cfg.jira.site}/browse/` : null;
   const pipe = ws ? path.join(ws, '.achilles', 'pipeline') : null;
-  const base = { lanes: LANES, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  const base = { lanes: lanesFor(env), testEnv: env, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !exists(path.join(ws, '.achilles'))) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
@@ -445,13 +474,13 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const watchedParents = new Set(Object.keys(watch.readiness ?? {}));
   const knownParents = new Set([...ticketFiles.map((t) => t.ticket).filter((k) => !parentOf.has(k)), ...parentOf.values(), ...watchedParents]);
   const excluded = new Set(cfg?.fence?.exclude ?? []);
-  const trunkPass = (sub) => stagesBySub.get(sub)?.env === 'trunk' && stagesBySub.get(sub)?.outcome === 'pass';
+  const testEnvPass = (sub) => onTestEnv(stagesBySub.get(sub)?.env) && stagesBySub.get(sub)?.outcome === 'pass';
   const readyToSign = (parent) => {
     const subs = [...parentOf].filter(([, p]) => p === parent).map(([sub]) => sub).filter((sub) => watch.statuses?.[sub] !== undefined || stagesBySub.has(sub));
-    return subs.length > 0 && subs.every(trunkPass);
+    return subs.length > 0 && subs.every(testEnvPass);
   };
   const ranStage0 = new Set(ticketFiles.filter((t) => (t.stages ?? []).some((s) => s.stage === '0' && s.outcome !== 'blocked')).map((t) => t.ticket));
-  const testedOnTrunk = new Set(ticketFiles.flatMap((t) => (t.stages ?? []).filter((s) => s.env === 'trunk' && s.outcome !== 'blocked' && s.subtask).map((s) => s.subtask)));
+  const confirmedOnTestEnv = new Set(ticketFiles.flatMap((t) => (t.stages ?? []).filter((s) => onTestEnv(s.env) && s.outcome !== 'blocked' && s.subtask).map((s) => s.subtask)));
   const pending = new Map();
   for (const e of events.slice(cursor)) if (e.key) pending.set(e.key, e);
   for (const e of pending.values()) {
@@ -463,11 +492,11 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     let why = null;
     if (e.kind === 'pr') lane = rework ? '3-pr' : '1';
     else if (isParent) {
-      if (status === statuses.test) { if (readyToSign(e.key)) lane = '4'; else why = 'In test, but sign-off waits until every subtask has passed on trunk'; }
+      if (status === statuses.test) { if (readyToSign(e.key)) lane = '4'; else why = `In test, but sign-off waits until every subtask has passed on ${env}`; }
       else if (!ranStage0.has(e.key) && (statuses.development.includes(status) || watch.readiness?.[e.key] === 'Ready')) lane = '0';
       else why = `nothing to do for a parent in ${status ?? 'an unknown status'}`;
-    } else if (statuses.trunk.includes(status)) {
-      if (testedOnTrunk.has(e.key)) why = 'already confirmed on trunk';
+    } else if (statuses.testEnv.includes(status)) {
+      if (confirmedOnTestEnv.has(e.key)) why = `already confirmed on ${env}`;
       else lane = rework ? '3-trunk' : '2';
     } else if (statuses.development.includes(status)) lane = rework ? '3-pr' : '1';
     else why = status ? `no stage for a subtask in ${status}` : 'status unknown';
@@ -582,12 +611,52 @@ function walk(dir, out, seen, limit, depth = 0) {
 
 const SCENARIO_ID = /^((?:[A-Z]{2,}-\d+[a-z]?)|(?:REPRO-[\w-]+))\b/;
 
+// A scenario's steps in plain language. Achilles (TB-I5) has the composing stage write them in the test's details as
+// `{ type: 'step', description }` annotations, in order, and one `{ type: 'expected', description }`. A spec written
+// before that has none: its `caption('Step 1: …')` and `test.step('…')` titles are read instead, marked as derived.
+const LITERAL = String.raw`(['"\x60])((?:\\[\s\S]|(?!\1)[^\\])*)\1`;
+function unquote(quote, body) {
+  // a template literal's ${…} is code, not words: it reads as "…"
+  const text = quote === '`' ? body.replace(/\$\{[^}]*\}/g, '…') : body;
+  return text.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (m, e) => {
+    if (/^[ux][{0-9a-fA-F]/.test(e) && e.length > 1) return String.fromCodePoint(parseInt(e.replace(/[ux{}]/g, ''), 16));
+    return { n: '\n', t: '\t', r: '', '\n': '' }[e] ?? e;
+  }).replace(/\s+/g, ' ').trim();
+}
+// where each declaration of a spec starts: tests (by title) and the describes and hooks between them
+const DECL_BOUNDARY = /\btest\.(?:describe(?:\.\w+)?|beforeEach|afterEach|beforeAll|afterAll)\s*\(/g;
+function scenarioText(text, start, ends) {
+  const end = ends.find((e) => e > start) ?? text.length;
+  const seg = text.slice(start, end);
+  // the details object sits between the title and the test's function
+  const fnAt = seg.search(/\basync\b|=>|\bfunction\b/);
+  const head = fnAt === -1 ? seg : seg.slice(0, fnAt);
+  const body = fnAt === -1 ? '' : seg.slice(fnAt);
+  const steps = []; let expected = null;
+  for (const o of head.matchAll(/\{([^{}]*)\}/g)) {
+    const type = new RegExp(String.raw`\btype\s*:\s*${LITERAL}`).exec(o[1]);
+    const desc = new RegExp(String.raw`\bdescription\s*:\s*${LITERAL}`).exec(o[1]);
+    if (!type || !desc) continue;
+    const t = unquote(type[1], type[2]); const d = unquote(desc[1], desc[2]);
+    if (!d) continue;
+    if (t === 'step') steps.push(d);
+    else if (t === 'expected' && expected == null) expected = d;
+  }
+  if (steps.length) return { steps, expected, stepsFrom: 'spec' };
+  const derived = [];
+  for (const c of body.matchAll(new RegExp(String.raw`\b(?:caption|test\.step)\(\s*${LITERAL}`, 'g'))) {
+    const d = unquote(c[1], c[2]).replace(/^step\s*\d+\s*[:.)\-–]\s*/i, '');
+    if (d) derived.push(d);
+  }
+  return derived.length ? { steps: derived, expected, stepsFrom: 'derived' } : { steps: null, expected, stepsFrom: null };
+}
+
 function specScenarios(roots, keys) {
   const files = new Map();
   const nums = keys.map((k) => k.toLowerCase());
   const named = (name) => nums.some((k) => new RegExp(`${k}(?!\\d)`).test(name.toLowerCase()));
   for (const root of roots) {
-    // web specs (tests/e2e) and device specs (tests/platform), flat or one folder down (tests/platform/payex-3357/…)
+    // web specs (tests/e2e) and device specs (tests/platform), flat or one folder down (tests/platform/shop-3357/…)
     for (const top of [path.join(root, 'tests', 'e2e'), path.join(root, 'tests', 'platform')]) {
       const dirs = [[top, false], ...list(top).filter((d) => d !== 'evidence' && stat(path.join(top, d))?.isDirectory()).map((d) => [path.join(top, d), named(d)])];
       for (const [dir, dirNamed] of dirs) {
@@ -610,11 +679,14 @@ function specScenarios(roots, keys) {
       s.oracle = cells[0] || s.oracle; s.note = cells.slice(1).join(' · ') || s.note;
       scenarios.set(row[1], s);
     }
-    for (const t of text.matchAll(/\btest(?:\.\w+)?\(\s*(['"`])((?:[A-Z]{2,}-\d+[a-z]?)\b[^\n]*?)\1\s*,/g)) {
+    const decls = [...text.matchAll(/\btest(?:\.\w+)?\(\s*(['"`])((?:[A-Z]{2,}-\d+[a-z]?)\b[^\n]*?)\1\s*,/g)];
+    const ends = [...decls.map((t) => t.index), ...[...text.matchAll(DECL_BOUNDARY)].map((m) => m.index)].sort((a, b) => a - b);
+    for (const t of decls) {
       const id = t[2].match(SCENARIO_ID)?.[1];
       if (!id) continue;
       const s = scenarios.get(id) ?? { id, spec: file, specPath: p };
       s.title = t[2];
+      Object.assign(s, scenarioText(text, t.index + t[0].length, ends));
       scenarios.set(id, s);
     }
   }
@@ -687,6 +759,13 @@ function ticketDetail(model, key) {
     const id = j.title.match(SCENARIO_ID)?.[1] ?? path.basename(path.dirname(f.path));
     const s = scenarios.get(id) ?? { id };
     s.title ??= j.title;
+    // a result written before its spec could be read (or with no spec in reach) may carry the annotations
+    const anns = Array.isArray(j.annotations) ? j.annotations.filter((a) => a && typeof a.description === 'string' && a.description.trim()) : [];
+    if (!s.steps?.length || s.stepsFrom === 'derived') {
+      const st = anns.filter((a) => a.type === 'step').map((a) => a.description.trim());
+      if (st.length) { s.steps = st; s.stepsFrom = 'spec'; }
+    }
+    s.expected ??= anns.find((a) => a.type === 'expected')?.description.trim() ?? null;
     const dir = path.dirname(f.path);
     (s.results ??= []).push({
       status: j.status, expected: j.expectedStatus ?? null, outcome: j.outcome ?? null, durationMs: j.durationMs ?? null,
@@ -740,6 +819,7 @@ function ticketDetail(model, key) {
     const refs = [...asList(j.video), ...(Array.isArray(j.evidence) ? j.evidence.filter((e) => typeof e === 'string') : [])];
     return {
       id: d.id, verdict: d.verdict, severity: d.severity, severityReason: j.severity?.reason ?? null, title: d.title,
+      renumberedFrom: d.renumberedFrom ? d.renumberedFrom.replace(/^.*-(D\d+)$/, '$1') : null, auditLine: d.auditLine ?? null, audit: !!d.audit,
       surface: j.surface ?? null, recordedAt: d.recordedAt, file: d.file,
       steps: asList(j.steps), expected: j.expected ? String(j.expected) : null, actual: j.actual ? String(j.actual) : null,
       question: j.question ? String(j.question) : null,
@@ -788,7 +868,7 @@ function ticketDetail(model, key) {
 
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { lanesFor, statusesOf, readRuns, specScenarios, scenarioText, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();

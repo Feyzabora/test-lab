@@ -14,8 +14,43 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500);
-      await js(`openChat()`); await until(`!!chat.co?.coordinator`);
-      await js(`attachConsole()`); await until(`con.attached`); await wait(900);
+      // c from Projects opens the console, and it attaches by itself (no button to press); Esc outside the terminal closes it
+      await until(`studio.open && !!chat.health?.coordinator`, 10000);
+      // (this harness has no project, so Projects shows the setup, where letters type: c is pressed on the board)
+      await js(`closeStudio()`); await wait(200);
+      await js(`(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`); await until(`chat.open`); await until(`con.attached`, 8000);
+      await js(`document.activeElement?.blur(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
+      const escClosed = await js(`!chat.open`); log('10 c opens the console and attaches; Esc outside the terminal closes it:', escClosed);
+      if (!escClosed) throw new Error('Esc outside the terminal did not close the console');
+      await js(`openStudio()`); await js(`openChat()`); await until(`con.attached`, 8000); await wait(900);
+      // 9p Projects is home and stays open behind the console: the console is on top of it, and a key typed in the
+      // console reaches the session (Projects does not take the keyboard from it)
+      { await until(`studio.open`);
+        const top = await js(`(() => { const r = document.querySelector('#chat-console').getBoundingClientRect(); const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!el?.closest('#chat-console'); })()`);
+        await js(`con.term.focus()`); await wait(150);
+        for (const k of ['z', 'q']) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: k }); win.webContents.sendInputEvent({ type: 'char', keyCode: k }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: k }); }
+        let got = ''; for (let i = 0; i < 30 && !/zq/.test(got); i++) { await wait(100); try { got = fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch { /* not yet */ } }
+        log('9p console over Projects on top:', top, '| keys reached the session:', JSON.stringify(got));
+        if (!top || !/zq/.test(got)) throw new Error(`the console opened from Projects is not on top, or its keys do not reach the session: top=${top} keys=${JSON.stringify(got)}`); }
+      // 10 the console is the session's terminal and nothing else: one .xterm, no other text input, an icon-only header
+      // (each button named), the pill says running, and every key typed goes to the session (none is a Test Lab shortcut)
+      {
+        const shape = JSON.parse(await js(`JSON.stringify({ xterms: document.querySelectorAll('#chat-console .xterm').length, inputs: [...document.querySelectorAll('#chat input, #chat textarea, #chat-console input, #chat-console textarea')].filter((x) => !x.closest('.xterm')).length, buttons: [...document.querySelectorAll('#chat .c-head button')].map((b) => [b.getAttribute('aria-label'), !b.textContent.trim(), b.classList.contains('danger') ? getComputedStyle(b).color : '']), pill: document.querySelector('#health')?.textContent ?? '', headPill: document.querySelector('#chat .c-head .pill')?.textContent ?? '', banner: !!document.querySelector('#chat .c-banner, #run-con-log') })`));
+        log('10 console shape:', JSON.stringify(shape));
+        const labels = shape.buttons.map((b) => b[0]);
+        const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
+        if (shape.xterms !== 1 || shape.inputs !== 0 || shape.banner || JSON.stringify(labels) !== JSON.stringify(['Open in its own window', 'Restart coordinator', 'Stop coordinator', 'Close console (the session keeps running)']) || !shape.buttons.every((b) => b[1]) || shape.buttons[2][2] !== red || shape.pill !== '● coordinator running' || shape.headPill !== '● coordinator running') throw new Error(`the console is not the terminal with an icon-only header: ${JSON.stringify(shape)}`);
+        const keysOf = () => { try { return fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch { return ''; } };
+        const k0 = keysOf().length;
+        await js(`con.term.focus()`); await wait(150);
+        for (const k of ['Escape', '/', '1', '?', 'c', ',', 'r', 'j']) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: k }); if (k.length === 1) win.webContents.sendInputEvent({ type: 'char', keyCode: k }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: k }); await wait(60); }
+        let got = ''; for (let i = 0; i < 30 && got.length < 8; i++) { await wait(100); got = keysOf().slice(k0); }
+        const after = JSON.parse(await js(`JSON.stringify({ open: chat.open, sheet: !!sheet.mode, help: !!document.querySelector('#overlay .dialog, #shortcuts:not([hidden])'), studio: studio.open })`));
+        log('10 keys reached the session:', JSON.stringify(got), '| after:', JSON.stringify(after));
+        if (got !== '\x1b/1?c,rj' || !after.open || after.sheet || after.help || !after.studio) throw new Error(`keys typed in the console did not all go to the session: ${JSON.stringify({ got, after })}`);
+        const tiny = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#chat button')].filter((b) => b.offsetParent).map((b) => [b.getAttribute('aria-label') || b.textContent.trim(), b.getBoundingClientRect().height]).filter(([, h]) => h < 28))`));
+        log('10 controls under 28px in the console:', JSON.stringify(tiny)); if (tiny.length) throw new Error(`controls under 28px in the console: ${JSON.stringify(tiny)}`);
+      }
       const first = sizes(); log('9a attached, the session drew at:', first.at(-1), '| console', await js(`con.term.cols + 'x' + con.term.rows`));
       if (!first.length) throw new Error('the stand-in session never drew');
       // 9b hidden and shown again: the session repaints, though the size is the same
@@ -41,7 +76,22 @@ module.exports = (win, app) => {
       await wait(600); n = sizes().length; await wait(1200);
       log('9e idle → size messages:', sizes().length - n);
       if (sizes().length !== n) throw new Error(`the console resized the session while nothing changed: ${await nudges()} | session sizes ${sizes().slice(n - 1).join(' ')} | banner ${await js(`document.querySelector('#chat .c-banner')?.className ?? 'none'`)}`);
-      await js(`detachConsole()`);
+      // 10 close kills only the attach: the drawer goes, the session stays listed; reopening attaches again by itself
+      {
+        const listed = () => js(`window.lab.coordination().then((c) => c.coordinator?.job ?? null)`);
+        await js(`document.querySelector('#chat [aria-label="Close console (the session keeps running)"]').click()`); await wait(500);
+        const closed = JSON.parse(await js(`JSON.stringify({ open: chat.open, attached: con.attached })`)); const still = await listed();
+        await js(`openChat()`); await until(`con.attached`, 8000);
+        log('10 close → drawer:', closed.open, '| attached:', closed.attached, '| session still listed:', still, '| reopened attaches by itself: true');
+        if (closed.open || closed.attached || !still) throw new Error(`close did more than detach: ${JSON.stringify({ closed, still })}`);
+        // popout: the panel lets go, then a terminal window attaches to the same session
+        await js(`document.querySelector('#chat [aria-label="Open in its own window"]').click()`);
+        let term = ''; for (let i = 0; i < 30 && !term; i++) { await wait(100); try { term = fs.readFileSync(process.env.TEST_LAB_TERMINAL_LOG, 'utf8').trim(); } catch { /* not yet */ } }
+        const pop = JSON.parse(await js(`JSON.stringify({ attached: con.attached, open: chat.open })`));
+        log('10 popout → terminal ran:', term, '| panel attached:', pop.attached);
+        const argv = term ? JSON.parse(term.split('\n').at(-1)) : [];
+        if (pop.attached || argv.slice(-2).join(' ') !== `attach ${await listed()}`) throw new Error(`popout did not detach the panel and attach a terminal: ${JSON.stringify({ term, pop })}`);
+      }
     } catch (err) { log('FAILED', err.message); }
     app.quit();
   });

@@ -66,7 +66,7 @@ async function discoverJira(client, project) {
   let defects;
   if (bestSub && counts[bestSub] >= (bestStd ? counts[bestStd] : 0) && counts[bestSub] > 0) defects = { mode: 'subtask', issueType: bestSub, linkType, reason: `${many(counts[bestSub])} "${bestSub}" sub-task${counts[bestSub] === 1 ? ' was' : 's were'} created in the last 90 days${bestStd ? `, against ${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? '' : 's'}` : ''}, so defects look like they are filed as sub-tasks of the ticket.` };
   else if (bestStd && counts[bestStd] > 0) defects = { mode: 'issue', issueType: bestStd, linkType, reason: `${many(counts[bestStd])} "${bestStd}" issue${counts[bestStd] === 1 ? ' was' : 's were'} created in the last 90 days${bestSub ? ` and ${many(counts[bestSub])} "${bestSub}" sub-tasks` : ''}, so defects look like their own issues, linked to the ticket.` };
-  else defects = { mode: 'comment', issueType: bestSub ?? bestStd ?? '', linkType, reason: 'No defect type was used lately, so defects are proposed to go in the comment. Choose how your team reports them.' };
+  else defects = { mode: 'comment', issueType: bestSub ?? bestStd ?? '', linkType, reason: 'No bug type was used lately, so bugs are proposed to go in the comment. Choose how your team reports them.' };
   // statuses a ticket has left the team's hands in: never picked up, commented on or moved, except where a pass goes
   const never = done.filter((x) => x !== pass);
   // other stages the status names suggest, offered as templates the person can add
@@ -74,7 +74,7 @@ async function discoverJira(client, project) {
   const findAll = (re) => all.filter((x) => re.test(x) && x !== trigger && x !== pass);
   const review = findAll(/review|\bpr\b|pull request|awaiting merge/i);
   if (review.length) suggest.push({ name: 'Before merge', purpose: 'pre-merge', statuses: review, reason: `"${review.join('", "')}" ${review.length === 1 ? 'reads' : 'read'} like the change is still open, so it can be tested on its branch before it merges.` });
-  const shared = findAll(/merged|trunk|staging|deployed|acceptance|\buat\b|release candidate/i);
+  const shared = findAll(/merged|staging|deployed|acceptance|\buat\b|release candidate|test env/i);
   if (shared.length) suggest.push({ name: 'Confirm on a shared environment', purpose: 'confirm', statuses: shared, reason: `"${shared.join('", "')}" ${shared.length === 1 ? 'reads' : 'read'} like the change has reached a shared environment, where fixes can be confirmed.` });
   const prep = findAll(/refined|ready for dev|ready for development|groomed|selected for development/i);
   if (prep.length) suggest.push({ name: 'Plan the testing', purpose: 'prepare', statuses: prep, reason: `"${prep.join('", "')}" ${prep.length === 1 ? 'reads' : 'read'} like work is refined but not built yet: a good time for a test plan and questions.` });

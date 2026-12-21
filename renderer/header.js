@@ -1,0 +1,93 @@
+/* The header: the wordmark, the project switcher, Projects / Loop, one status line for the whole window, the auto-run
+   switch (the only global switch), the coordinator pill, the shortcuts popover (?) and Settings (⚙, a toggle). */
+'use strict';
+
+document.getElementById('help').innerHTML = icon('help');
+document.getElementById('gear').innerHTML = icon('gear');
+
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–7', 'ticket tabs'], ['← →  Home End', 'move in the tab row'], ['r', 'run · pause · resume'], ['c', 'console'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+function toggleHelp(open = document.getElementById('help-pop').hidden) {
+  const pop = document.getElementById('help-pop');
+  if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
+  pop.hidden = !open;
+  document.getElementById('help').setAttribute('aria-expanded', String(open));
+}
+// first in line for the keyboard (registered before the views' own handlers): ? and Esc for the popover
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.closest?.('#chat-console');
+  if (e.key === '?' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(); return; }
+  if (e.key === 'Escape' && !document.getElementById('help-pop').hidden) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(false); }
+}, true);
+document.addEventListener('click', (e) => { const pop = document.getElementById('help-pop'); if (!pop.hidden && !e.target.closest?.('#help-pop, #help')) toggleHelp(false); });
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
+// there asks now). "needs you" leads to the first ticket that needs you.
+// The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
+// inside the closed console. Health is read at startup whether or not the console was ever opened.
+function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
+function coordStatusHtml() {
+  const pr = coordProblem(); if (!pr) return '';
+  return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
+}
+// The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
+async function openCoordinatorAsk() {
+  if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
+  await openChat();
+}
+function renderStatus() {
+  const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
+  const st = studio.status; const p = typeof project === 'function' ? project() : null;
+  const sw = document.getElementById('autorun');
+  const co = coordStatusHtml();
+  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
+  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
+  const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
+  const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
+  const line = (short) => {
+    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
+    if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
+    if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
+    if (running) parts.push(`<span>${running} running</span>`);
+    if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
+    parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    return parts.join('<span class="sep" aria-hidden="true"> · </span>');
+  };
+  fitStatus(el, line(false), line(true));
+  renderSwitcher();
+}
+// The status line fits the header: in full, else in short words; if even that does not fit beside the controls, it
+// takes its own row under them (never clipped, never under the auto-run switch).
+function jiraShort(st) { return `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Jira: click to check now')}">Jira${st.lastError ? ' !' : ''}</button>`; }
+function fitStatus(el, full, short) {
+  const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
+  const over = () => el.scrollWidth > el.clientWidth + 1;
+  const done = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); // the pages below follow its height
+  top.classList.remove('two-row'); set(full); if (!over()) return done();
+  set(short); if (!over()) return done();
+  top.classList.add('two-row'); set(full); if (over()) set(short); done();
+}
+// refit when the window's width changes (a ResizeObserver also sees it in a window that is never shown)
+{ let w = 0; const refit = () => { if (innerWidth === w) return; w = innerWidth; if (typeof studio !== 'undefined') { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } };
+  window.addEventListener('resize', refit); new ResizeObserver(refit).observe(document.documentElement); }
+// the project's name once, and the select only as wide as that name
+function sizeSwitcher(sel) {
+  const t = sel.selectedOptions[0]?.textContent ?? ''; const c = (sizeSwitcher.c ??= document.createElement('canvas').getContext('2d'));
+  c.font = getComputedStyle(sel).font; sel.style.width = `${Math.ceil(c.measureText(t).width) + 46}px`;
+}
+function renderSwitcher() {
+  const el = document.getElementById('switcher'); const d = studio.data;
+  for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', (b.dataset.act === 'loop') === (studio.view === 'loop' || !studio.open));
+  if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
+  const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
+}
+// "needs you" in the status line: the first ticket that needs you, on Projects
+async function openNeeds() {
+  const t = studio.status?.tickets.find((x) => x.state === 'needs-you'); if (!t) return;
+  if (!studio.open) await openStudio();
+  studio.sel = t.key; studio.eventsRun = undefined; await loadStatus(); renderStudio();
+}
+setInterval(() => { if (typeof studio !== 'undefined' && studio.status) renderStatus(); }, 30_000);

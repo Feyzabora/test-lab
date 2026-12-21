@@ -42,6 +42,7 @@ SHOP-101  Checkout with a saved card                      ready for approval
 - [The board](#the-board)
 - [Safety](#safety)
 - [Attach to an existing QA loop](#attach-to-an-existing-qa-loop)
+- [Notifications](#notifications)
 - [Configuration](#configuration)
 - [Development](#development)
 - [License](#license)
@@ -212,13 +213,49 @@ Lanes are the pipeline's stages: 0 Pre-work, 1 Draft PR, 3-pr Fix on PR, 2 Trunk
 | Noticing it stopped or is waiting | The status pill in the header, a banner in the panel, an ACTION NEEDED badge on the row, and a desktop notification when the loop goes down or starts waiting for you. |
 | Starting, stopping, restarting | Buttons in the panel header, each behind a confirmation that shows the command. |
 
-**Status.** `● loop working`, `● waiting for you` (the session says it is blocked, or it asked a question nobody has answered), `△ watcher not running`, `△ not polling` (Jira last polled over 45 minutes ago), `△ quiet` (nothing moved for 90 minutes) and `○ loop not running`. Whether the session is up comes from `claude agents --json`.
+**The persistent coordinator (on by default).** Test Lab keeps one coordinator session running, so the console always has someone to work with, even when there is no ticket to test. At launch and on every 20-second check, if none is running, it continues the remembered coordinator with its conversation, and starts a new one only on a machine that has none. It acts only when two checks in a row agree, so a coordinator that is restarting, or Test Lab starting up again, is not mistaken for a missing one. The coordinator is a separate Claude Code background session: it keeps running when Test Lab quits or restarts, and Test Lab finds it again.
+
+- **It is your own Claude Code.** It starts as `claude` on your account, so your user settings, `CLAUDE.md` files, memory, hooks and plugins apply. It runs in the folder that holds your projects: the highest folder below your home folder that has Claude Code memory or a `CLAUDE.md` and contains the checkout and every project's folder (else the folder they share). That way your project memory applies, and each project's own `CLAUDE.md` and skills apply when it works in that project. Project folders outside it are passed with `--add-dir`. To pin a folder, set `"folder"` in `coordinator-settings.json`; it is used only if it contains every project. Its instructions are in one place, `src/coordinator.js`.
+- **Where it exchanges files with Test Lab.** The requests you send the coordinator, the status files it writes back, the bugs it proposes and the tickets each side holds live in `<the coordinator's folder>/.testlab/coordination/`, inside the folder it runs in, so it needs no `--add-dir`. The folder is created when first needed; in a git checkout it is excluded locally (`.git/info/exclude`, never a tracked `.gitignore`). Files from the old place (`coordination/` in Test Lab's data folder) are moved there once.
+- **Claude Code must trust that folder.** Test Lab reads trust the way Claude Code does: a folder inside a git checkout counts only by the checkout root's own entry (a trusted folder above the checkout does not count), a plain folder by its own entry or one above it, and the home folder never. When it already trusts it, the coordinator starts with no question. When it does not, Test Lab asks in its own dialog (from the setup's Review step, the header line, Projects or the console): the folder, what trusting means (Claude Code sessions may read and act on files in it), Allow and Not now. On Allow, and only for that folder, Test Lab records your OK in Claude Code's settings as its trust prompt would: it keeps a copy of `~/.claude.json` in `claude-config-backups/` in Test Lab's data folder, sets only `projects[<folder>].hasTrustDialogAccepted`, writes the file atomically, reads it back, and starts over once from a fresh read if the file changed meanwhile. Settings it cannot read safely are left alone, with the reason shown. Not now changes nothing and keeps the ask in view. Both answers are kept with time and folder in `coordinator-settings.json` (`trustAllowed`, `trustNotNow`). Test Lab never records trust by itself and never for another folder. Before every start it checks the folder is trusted and does not try a start that would be refused. Claude Code has the last word: when it refuses a start as not trusted, Test Lab asks the same question for the folder it named (one the start needs) and does not retry by itself; Allow and "try again" are one real attempt each.
+- **When a start fails, it says why.** The console and the pill show Claude Code's reason in plain words with the next step (sign in, install, trust a folder), and "try again" starts it at once instead of waiting.
+- **Ready** (the default): the coordinator picks up no Jira ticket by itself and waits for you in the console. There you can do with it what you do in a Claude Code terminal:
+  - delegate to subagents, including a developer and a separate live tester for changes to Achilles or Test Lab;
+  - run or target web and device tests through the project's own scripts, on the pull request's build;
+  - check and re-caption evidence videos;
+  - discuss failures and defects;
+  - improve the project's workflow conventions (its `CLAUDE.md`, skills and conventions documents) through the project's own change process (for example payment-regression's `factory-change`);
+  - open pull requests only after a live test, and never merge one;
+  - install a tested Test Lab update only when you say go, and never restart Test Lab while one of its project runs is in progress.
+
+  It never writes to Jira or GitHub itself. It proposes bugs by writing them to `coordination/proposals/` in Test Lab's data folder, and Test Lab puts each one in its ticket's approval queue. This needs the ticket assistant's propose-bugs change; without it, the proposal is answered with why. The status reads `● coordinator ready`, not a warning.
+- **Watching**: switch **ticket watcher** on in the console header, or ask the coordinator in the console. The coordinator then also runs the project's ticket watcher ("start the QA pipeline") and works the tickets it hands over. Claude Code cannot give a running session a new prompt, so switching stops the coordinator and continues the same conversation with the other mode's prompt. Switching is refused while the coordinator holds a ticket, so a ticket in flight is not interrupted.
+- **Off switch**: **keep running** in the console header. With it off, Test Lab starts the coordinator only when you press start. Stopping the coordinator from Test Lab also counts: it stays stopped until you start it again (or switch keep running off and on), and the status says `○ coordinator stopped`.
+- **No double work.** A project run (the Projects view) does not start on a ticket the coordinator holds, meaning the QA pipeline's claim in `.achilles/pipeline/current.json`, or a ticket the coordinator lists as its own in `coordination/held-by-coordinator.json` (it is told to keep that list). "Run" says which coordinator holds it, and the queue skips it with that reason. The other way round, Test Lab writes the tickets its project runs hold to `coordination/held-by-projects.json` in its data folder, and the coordinator is told to read that file before it claims or tests any ticket. That direction is an instruction to the coordinator, not a lock.
+
+**Ticket assistant and console coordinator.** The ticket assistant discusses one ticket, and the console coordinator does anything with you. When you ask the ticket assistant to do something it cannot do itself (re-run a stage, re-caption evidence, change conventions, file something), it writes a request for the coordinator. Test Lab shows that request as a card under the reply: the request, your own message (attached by Test Lab, not by the model), and **send to coordinator**, **edit** and **cancel**.
+
+- Nothing is sent until you click send. The assistant reads ticket and evidence text that others wrote, so the click is what makes the request yours, and text in a reply that only looks like a card has no buttons.
+- The click writes the request to `coordination/requests/<id>.json` and sends it to a running coordinator through `lets-code message`. A coordinator that is not running is started or continued with the request in its prompt. If you switched the coordinator off, the card offers **start the coordinator** instead.
+- The coordinator checks the request file before it acts and writes its progress next to it (`<id>.status.json`). The card follows that progress (sent, working, done) and links to the console.
+
+Where it is kept: `coordinator-settings.json` in Test Lab's data folder (`keepRunning`, `watcher` (ready or watching), `stoppedByUser`, optional `folder`), next to `coordinator.json` (which session is the coordinator) and the `coordination/` folder (held tickets, proposals, relayed requests).
+
+**Status.** `● coordinator ready` (up in ready mode), `● loop watching`, `● loop working`, `● waiting for you` (the session says it is blocked, or it asked a question nobody has answered), `△ watcher not running` (only when the ticket watcher is switched on), `△ not polling` (Jira last polled over 45 minutes ago), `△ quiet` (nothing moved for 90 minutes) and `○ loop not running`. Whether the session is up comes from `claude agents --json`.
 
 **Console.** Opening it sends nothing. Everything typed in it goes to the session, app shortcuts included, and the panel stays open on Esc while the terminal has the keyboard (Esc and Ctrl+C interrupt the loop, as they do in a terminal). "detach" and closing the panel leave the session running. The command is fixed in the main process; the window can only send keystrokes to it. There is no "yes" button outside the console on purpose: a yes pressed late would approve whatever the loop is asking by then.
 
-**Start, stop, restart.** Stop is `claude stop <id>`: the conversation is kept, a ticket stage in flight stays claimed. Restart is `claude respawn <id>`: the session comes back with its conversation but does nothing by itself, so type "resume the QA pipeline" in the console afterwards. Start continues the loop's stopped session when there is one (`claude --bg --resume <session> "resume the QA pipeline"`), and only otherwise starts a new one in the checkout (`claude --bg --name "QA Loop" --permission-mode auto "start the QA pipeline"`). It refuses when the loop is already running, when another loop-like session exists in the folder, or when Claude Code's session list cannot be read, since two loops would claim and post twice. Test Lab remembers which session is the loop (`coordinator.json` in its data folder), and otherwise looks for a stopped session named like the loop in the folder, so that a stopped loop is continued and not doubled. The app asks Claude Code for its session list every 20 seconds while it is open.
+**Start, stop, restart.** Stop is `claude stop <id>`: the conversation is kept, a ticket stage in flight stays claimed, and Test Lab does not start the coordinator again until you do. Restart is `claude respawn <id>`: the session comes back with its conversation but does nothing by itself. In ready mode that is all it needs; with the watcher on, type "resume the QA pipeline" in the console afterwards. Start continues the loop's stopped session when there is one (`claude --bg --resume <session> "<prompt for the mode>"`), and only otherwise starts a new one (`claude --bg --name "QA Loop" --permission-mode auto "<prompt for the mode>"`, with `--add-dir` only for a project folder outside its folder). The permission mode is `auto`, which is what Test Lab's start has always used; a continued session keeps the options it was started with. It refuses when the loop is already running, when another loop-like session exists in, above or inside the folder, or when Claude Code's session list cannot be read, since two loops would claim and post twice. Test Lab remembers which session is the loop (`coordinator.json` in its data folder), and otherwise looks for a stopped session named like the loop in the folder, so that a stopped loop is continued and not doubled. The app asks Claude Code for its session list every 20 seconds while it is open.
 
 **Console limits.** The terminal uses `node-pty`, which ships ready-made for macOS and Windows; on Linux it is compiled at install and needs build tools. Only macOS has been run. The console needs Claude Code 2.1 or later (`claude attach`).
+
+## Notifications
+
+Test Lab tells you, once per event, when a run has waited a minute for your answer, a draft (or a bug the assistant proposed) is ready for your approval, a run did not finish, posting to Jira or GitHub failed, the QA coordinator stopped or needs your OK, and when Achilles was updated. Clicking a notification opens that ticket in Projects, or the console for the coordinator. Each kind can be switched off in Settings → Notifications (all are on by default; kept in `notifications.json` in Test Lab's data folder).
+
+macOS decides whether an app may notify and does not tell the app. "send a test notification" in Settings shows what macOS did with one: taken (if you still saw nothing, notifications for Test Lab are off or a Focus mode is on), refused, or no answer. "open System Settings → Notifications → Test Lab" opens that pane.
+
+In development the app runs from Electron's own bundle, which `scripts/dev-name.js` (run at install and before `npm start`) renames to "Test Lab" and gives its own bundle id, `com.civitas-cerebrum.testlab.dev`, re-signing it ad hoc so its signature covers the change. macOS then lists, asks about and remembers notifications for Test Lab itself instead of the shared `com.github.Electron`. Anything that knew the app by its old id needs it again: macOS asks once for notification permission, and a tool that was given access to the app by bundle id (computer use, for example) needs that access again for `com.civitas-cerebrum.testlab.dev`. The window checks' headless clone of the bundle gets yet another id, `com.civitas-cerebrum.testlab.windowcheck`, so a test run never registers as your Test Lab, and its notifications are recorded, never shown.
 
 ## Configuration
 
@@ -249,6 +286,8 @@ npm run test:window  # drives the real window against a stand-in Jira and the sc
 npm run index        # what the loop reader sees, without the window
 ```
 
+The window checks run headless: the window is never shown and takes no focus, and on macOS the app is not a Dock or ⌘Tab app (it starts from a clone of the Electron bundle marked `LSUIElement`); screenshots still go to the `shots` folder. Set `TEST_LAB_SHOW_WINDOW=1` to watch a run (the window then opens behind your own, without focus). Headless mode is verified on macOS only.
+
 `bin/test-lab.js` is the `test-lab` command the npm package installs: it downloads Electron on first run if npm skipped Electron's install script (newer npm versions skip install scripts by default), then starts the app. `src/pkgdir.js` finds dependencies whether they sit in the app's own `node_modules` or, after an npm install, in a parent one.
 
 Build installers with electron-builder:
@@ -267,7 +306,7 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 
 | Variable | Effect |
 |---|---|
-| `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). |
+| `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). Only one Test Lab runs per data folder: a second launch brings the first one's window to the front and quits. A launch that sets any other `TEST_LAB_` test variable without this one does not start (exit code 3), and neither does the window checks' copy of the app, so a test run never works on your own data. |
 | `TEST_LAB_ENGINE=fake` | A scripted engine: the same events and requests as a real run, no model and no cost (unpackaged only). |
 | `TEST_LAB_JIRA_BASE` | Send Jira requests to this base URL, for example `tests/jira-stub.js` (unpackaged only). |
 | `TEST_LAB_GITHUB_BASE` | Send pull-request comments to this GitHub API base. |
@@ -278,6 +317,12 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | `TEST_LAB_PIPELINE_NAME` | The name of the terminal QA pipeline the loop views look for. |
 | `TEST_LAB_WORKSPACE` | The checkout the loop views read. |
 | `TEST_LAB_COORDINATOR_JOB` | Treat this Claude Code job as the loop's coordinator (unpackaged only). |
+| `TEST_LAB_SESSIONS_HOME` | Read Claude Code's background sessions from this folder instead of the home folder (unpackaged only). |
+| `TEST_LAB_BIN_DRY`, `TEST_LAB_ELECTRON_DIR`, `TEST_LAB_PTY_DIR` | Product checks: `bin/test-lab.js` runs its setup step (app name and id, terminal helper) on these stand-in folders and stops before starting Electron. |
+| `TEST_LAB_NOTIFY_FAIL` | Window checks: the recorded notifications report this refusal instead of being taken. |
+| `TEST_LAB_HEALTH_MS` | Check the coordinator this often instead of every 20 seconds (unpackaged only; the window checks). |
+
+Window checks never start a real coordinator. With `TEST_LAB_HARNESS` set, Test Lab starts one only when `TEST_LAB_CLAUDE_BIN` names a stand-in: `tests/fake-claude-tui.js` keeps its sessions in `TEST_LAB_SESSIONS_HOME` and logs each call to `TEST_LAB_CLAUDE_LOG`, and `tests/fake-lets-code.js` logs relayed messages to `TEST_LAB_LETS_CODE_LOG`. `TEST_LAB_CLAUDE_CONFIG` stands in for `~/.claude.json` (unpackaged only): the stand-in refuses `--bg` in or with an untrusted folder, refuses every start while a `refuse-trust` file is in its sessions folder, and fails a start with the text of a `fail-start` file in its sessions folder.
 
 The website lives in [`site/`](site/) and is published to GitHub Pages by [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on every push to `main` that changes it.
 

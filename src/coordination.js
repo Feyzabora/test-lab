@@ -152,36 +152,46 @@ let memoryFile = null;
 let remembered;
 function rememberIn(file) { memoryFile = file; remembered = undefined; }
 function lastCoordinator(workspace, home) {
-  if (!workspace) return null;
-  const near = sessions(home).filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
   if (memoryFile && remembered === undefined) remembered = json(memoryFile)?.job ?? null;
-  const noted = remembered && near.find((x) => x.job === remembered);
+  // the remembered session wherever it runs: the workspace follows the active project, and a coordinator started
+  // for one project is still the coordinator after the person switches to another
+  const all = sessions(home);
+  const noted = remembered && all.find((x) => x.job === remembered);
   if (noted) return noted;
+  if (!workspace) return null;
+  const near = all.filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
   // no note yet (first launch): a session named like the loop, most recently active first
   return near.filter((x) => /\bqa\b.*\b(loop|pipeline)\b/i.test(x.name ?? '')).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null;
 }
-function remember(c) {
-  if (!memoryFile || !c || remembered === c.job) return;
+// The note keeps whatever else is in the file; only the session it names changes. `owned` is set only when Test Lab
+// started that session itself: a session found by its name or folder (the person's own loop) is shown, never owned.
+function remember(c, { owned = false } = {}) {
+  if (!memoryFile || !c?.job || remembered === c.job) return;
   remembered = c.job;
-  try { fs.writeFileSync(memoryFile, JSON.stringify({ job: c.job, name: c.name, at: new Date().toISOString() })); } catch { /* next time */ }
+  try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, owned: !!owned, at: new Date().toISOString() })); } catch { /* next time */ }
 }
 
+// Test Lab acts on its own (continues, restarts with its prompt) only a session it started: never the person's own loop
+function ownedJob(job) { const m = memoryFile ? json(memoryFile) : null; return !!m && m.job === job && m.owned === true; }
 function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   const active = (model.items ?? []).filter((i) => i.status === 'active');
   const runIds = active.map((i) => i.runId).filter(Boolean);
   let c = null;
   try {
-    c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : findCoordinator(model.workspace, runIds, home);
-    if (c && !forcedJob) remember(c); else if (!c && !forcedJob) c = lastCoordinator(model.workspace, home);
+    // the remembered coordinator first, wherever it is: another session that happens to own a run is not taken for it
+    if (!forcedJob && memoryFile && remembered === undefined) remembered = json(memoryFile)?.job ?? null;
+    const known = !forcedJob && remembered ? sessions(home).find((x) => x.job === remembered) ?? null : null;
+    c = forcedJob ? sessions(home).find((x) => x.job === forcedJob) ?? null : known ?? findCoordinator(model.workspace, runIds, home);
+    if (c && !forcedJob) remember(c); else if (!c && !forcedJob) { c = lastCoordinator(model.workspace, home); if (c) remember(c); }
   } catch { c = null; }
   const tickets = active.map((i) => ({
     item: i.id, ticket: i.ticket, subtask: i.subtask ?? null, lane: i.lane, title: i.title ?? null, claimedAt: i.at ?? null, activityAt: i.activityAt ?? null,
     run: i.runId ? describeRun(model.roots, i.runId, c) : null,
   }));
   return {
-    coordinator: c ? { name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
+    coordinator: c ? { owned: !!forcedJob || ownedJob(c.job), name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
     tickets, workflowSteps: VERIFY_CHANGE,
   };
 }
 
-module.exports = { sessionsHome, forceCoordinator, rememberIn, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };

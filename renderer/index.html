@@ -9,47 +9,37 @@
 </head>
 <body>
   <header id="top">
-    <div class="brand"><span class="mark">▚▞</span> TEST LAB</div>
-    <div id="loop"></div>
-    <button id="health" class="pill" data-act="health" hidden></button>
+    <span class="brand" role="img" aria-label="Test Lab"><i aria-hidden="true"></i><span aria-hidden="true">TEST<span class="lab">LAB</span></span></span>
+    <span id="switcher"></span>
+    <span class="navtabs"><button class="navtab" data-act="studio">Projects</button><button class="navtab" data-act="loop">Loop</button></span>
+    <div id="status" aria-live="polite"></div>
     <div class="grow"></div>
-    <input id="search" type="search" placeholder="/ search ticket, title, run" spellcheck="false" autocomplete="off">
-    <button class="btn" data-act="studio" title="Projects: set up, run and approve">◆ projects</button>
-    <button class="btn" data-act="console" title="The QA loop's console: the running session's own terminal">▸_ console</button>
-    <button class="btn" data-act="settings" title="Settings">⚙ settings</button>
-    <div class="seg" id="view">
-      <button data-view="list" class="on">≡ list</button>
-      <button data-view="board">▥ board</button>
-    </div>
+    <button id="autorun" class="toggle" data-s="toggle" aria-pressed="false" title="Auto-run: test tickets from the pickup query one at a time, by itself"><span class="sw" aria-hidden="true"></span>auto-run</button>
+    <button id="health" class="pill" data-act="health" hidden></button>
+    <button class="icon-btn" id="help" data-act="help" title="Shortcuts (?)" aria-label="Shortcuts" aria-expanded="false" aria-controls="help-pop"></button>
+    <button class="icon-btn" id="gear" data-act="settings" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="sheet"></button>
   </header>
+  <div id="help-pop" class="pop" role="dialog" aria-label="Shortcuts" hidden></div>
   <div id="body">
-    <nav id="side"></nav>
-    <main id="main" tabindex="-1"></main>
     <aside id="detail" hidden></aside>
   </div>
-  <footer id="keys">
-    <span><kbd>j</kbd><kbd>k</kbd> move</span>
-    <span><kbd>↵</kbd> open</span>
-    <span><kbd>esc</kbd> close</span>
-    <span><kbd>/</kbd> search</span>
-    <span><kbd>b</kbd> board</span>
-    <span><kbd>1</kbd>–<kbd>8</kbd> tabs</span>
-    <span><kbd>r</kbd> refresh</span>
-    <span><kbd>p</kbd> projects</span>
-    <span><kbd>c</kbd> console</span>
-    <span><kbd>,</kbd> settings</span>
-    <span class="grow"></span>
-    <span id="stamp"></span>
-  </footer>
   <div id="viewer" hidden></div>
   <aside id="chat" hidden></aside>
   <div id="chat-console" hidden><div class="bar"></div><div class="term"><div class="term-in"></div></div></div>
   <section id="studio" hidden></section>
+  <div id="preview" class="preview" role="dialog" aria-label="Preview" hidden></div>
   <div id="sheet" hidden></div>
+  <div id="overlay"></div>
   <script src="vendor/marked.js"></script>
   <script src="vendor/purify.js"></script>
   <script src="vendor/xterm.js"></script>
   <script src="vendor/xterm-fit.js"></script>
+  <script src="scroll.js"></script>
+  <script src="icons.js"></script>
+  <script src="activity.js"></script>
+  <script src="build-text.js"></script>
+  <script src="bug-rows.js"></script>
+  <script src="header.js"></script>
   <script src="settings.js"></script>
   <script src="studio.js"></script>
   <script src="app.js"></script>

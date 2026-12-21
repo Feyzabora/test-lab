@@ -12,23 +12,49 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500); await js(`openStudio()`); await until(`!!studio.status`);
-      await click('[data-s=edit]'); await until(`!!studio.builder?.disc`);
-      log('1 built query:', await js(`document.querySelector('pre.s-jql').textContent`));
-      await click('[data-s=jql-test][data-which=pickup]'); await until(`studio.builder.tests.pickup && !studio.builder.tests.pickup.busy`);
-      log('  test:', await js(`JSON.stringify(studio.builder.tests.pickup).slice(0, 200)`));
-      await click('[data-s=jql-custom]'); await wait(200);
-      log('2 own query starts from the built one:', await js(`document.querySelector('textarea.s-jql').value`));
-      await fill('textarea.s-jql', 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")'); await click('[data-s=jql-test][data-which=pickup]'); await until(`studio.builder.tests.pickup && !studio.builder.tests.pickup.busy`);
-      log('  own query test:', await js(`document.querySelector('[data-s=jql-test][data-which=pickup]').parentElement.innerText.replace(/\\n/g, ' ')`));
-      await click('[data-s=add-filter]'); await wait(150); await fill('[data-b="filters.0.name"]', 'Epics'); await fill('[data-b="filters.0.jql"]', 'project = "SHOP" AND issuetype in ("Epic")');
-      await click('[data-s=jql-test][data-which="0"]'); await until(`studio.builder.tests[0] && !studio.builder.tests[0].busy`); await wait(200);
-      log('3 saved filter test:', await js(`JSON.stringify(studio.builder.tests[0])`)); await shot('11-query');
-      await click('[data-s=next]'); await wait(300); await click('[data-s=next]'); await wait(300); await click('[data-s=next]'); await wait(300);
-      log('4 review mentions the query:', await js(`document.querySelector('.s-note code')?.textContent`));
-      await click('[data-s=create]'); await until(`!studio.builder && !!studio.status`); await wait(500);
-      log('5 after saving, pickup uses the own query; queue:', await js(`JSON.stringify(studio.status.tickets.filter(t => t.state === 'queued').map(t => t.key))`), '| left the query:', await js(`JSON.stringify(studio.status.tickets.filter(t => t.state === 'skipped').map(t => t.key))`));
+      const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+      // step 11: the pickup query and the saved filters are edited in one place, Settings → Jira queries; the setup's
+      // workflow step only shows the query and points there
+      await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__edit'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.disc`);
+      const inSetup = JSON.parse(await js(`JSON.stringify({ editor: !!document.querySelector('#studio textarea.s-jql, #studio [data-s=jql-custom], #studio [data-s=add-filter]'), link: !!document.querySelector('#studio [data-s=open-queries]') })`));
+      log('0 the setup shows the query and points to Settings:', JSON.stringify(inSetup));
+      check(!inSetup.editor && inSetup.link, `the setup still edits the query: ${JSON.stringify(inSetup)}`);
+      await click('#studio [data-s=open-queries]'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet textarea.qjql')`);
+      const pid = await js(`studio.pid`);
+      log('1 built query:', await js(`document.querySelector('#sheet textarea.qjql')?.placeholder`));
+      await click('#sheet [data-sheet=q-test][data-k=jql]'); await until(`!!sheet.qedit[studio.pid]?.tests?.jql && !sheet.qedit[studio.pid].tests.jql.busy`);
+      const t1 = await js(`JSON.stringify(sheet.qedit[studio.pid].tests.jql)`); log('  test of the built query:', t1.slice(0, 160)); check(JSON.parse(t1).ok, 'the built query does not test');
+      const own = 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")';
+      await fill(`[data-q="${pid}:jql"]`, own); await click('#sheet [data-sheet=q-test][data-k=jql]'); await until(`!sheet.qedit[studio.pid].tests.jql.busy`);
+      log('2 own query test:', (await js(`JSON.stringify(sheet.qedit[studio.pid].tests.jql)`)).slice(0, 160));
+      await click('#sheet [data-sheet=q-add]'); await wait(150); await fill(`[data-q="${pid}:f0:name"]`, 'Epics'); await fill(`[data-q="${pid}:f0:jql"]`, 'project = "SHOP" AND issuetype in ("Epic")');
+      await click('#sheet [data-sheet=q-test][data-k="0"]'); await until(`sheet.qedit[studio.pid].tests[0] && !sheet.qedit[studio.pid].tests[0].busy`);
+      log('3 saved filter test:', await js(`JSON.stringify(sheet.qedit[studio.pid].tests[0])`)); await shot('11-query');
+      await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`);
+      const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql`);
+      log('4 Settings shows the saved own query:', saved); check(saved === own, `the own query was not saved: ${saved}`);
+      const polledBefore = await js(`studio.status?.lastPoll ?? ''`);
+      await js(`closeSheet()`); await js(`(async () => { studio.builder = null; BUILD_STEPS = LEGACY_STEPS; await loadStudio(); await S().poll(studio.pid); await loadStatus(); renderStudio(); })()`);
+      // the poll's effect lands when the pipeline has written it: wait for the status to show it (no fixed sleep)
+      // the poll's effect lands when the pipeline has written it: wait for this poll's record (no fixed sleep). What the
+      // own query finds is in hand (not away); what it no longer finds is away. Which state each is in depends on the
+      // checks before this one (the loop may have picked one up), so the check reads the query's effect, not a state.
+      await until(`(async () => { await loadStatus(); return (studio.status.lastPoll ?? '') > ${JSON.stringify(polledBefore)} && studio.status.tickets.some(t => t.away && t.key === 'SHOP-102') && studio.status.tickets.some(t => !t.away); })()`).catch(async (err) => { log('5 DIAG tickets:', await js(`JSON.stringify({ active: studio.status.active?.key ?? null, lastPoll: studio.status.lastPoll, lastError: studio.status.lastError, t: studio.status.tickets.map((t) => [t.key, t.state, !!t.manual, !!t.away]) })`)); throw err; }); await js(`renderStudio()`);
+      const q = JSON.parse(await js(`JSON.stringify({ queued: studio.status.tickets.filter(t => !t.away).map(t => t.key), left: studio.status.tickets.filter(t => t.away).map(t => t.key), out: studio.status.tickets.filter(t => t.state === 'skipped' && t.away).map(t => t.key) })`));
+      log('5 after saving, pickup uses the own query; queue:', JSON.stringify(q.queued), '| left the query:', JSON.stringify(q.left));
+      check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
+      // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
+      // the tooltip saying what that means; "left the status" is gone everywhere
+      { const TIP = "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back.";
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
+        const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
+        await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
+        const loopOld = await js(`/left the status/i.test(document.body.innerText)`);
+        log('5o out of scope:', JSON.stringify(out), '| Loop page says "left the status":', loopOld);
+        check(out.group === 'OUT OF SCOPE' && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
+        await js(`(async () => { studio.view = 'tickets'; renderStudio(); })()`); }
       await click('[data-s=filter][data-i="0"]'); await until(`studio.filterResult?.ok`); await wait(200);
-      log('6 filter on the board:', await js(`[...document.querySelectorAll('div.s-ticket')].map(d => d.innerText.replace(/\\n/g, ' ')).join(' | ')`)); await shot('12-filter');
+      log('6 filter on the board:', await js(`[...document.querySelectorAll('.s-list .jrow, .s-list .jknown')].map(d => d.innerText.replace(/\\s+/g, ' ').trim()).join(' | ')`)); await shot('12-filter');
       await click('[data-s=enqueue]'); await until(`studio.status.tickets.some(t => t.key === 'SHOP-107' && t.state === 'queued')`);
       await click('[data-s=filter][data-i=""]'); await wait(200); await click('[data-s=poll]'); await wait(900);
       log('7 hand-queued ticket stays queued after a Jira check:', await js(`studio.status.tickets.find(t => t.key === 'SHOP-107').state`));

@@ -7,6 +7,7 @@ const { createProjects, triggerJql, generatedJql, tokenName } = require('./proje
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
+const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createTicketAgents } = require('./ticket-agent');
 const { createGithub } = require('./github');
@@ -27,7 +28,8 @@ async function checkClaudeKey(key) {
   }
 }
 
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {} }) {
+// notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -37,7 +39,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
   const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };
-  if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ title: 'Achilles was updated', body: r.note }); }).catch(() => {});
+  if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const engine = demo ? createFakeEngine() : createEngine({ pluginPath: () => achilles.current().dir });
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site, email, token, baseUrl: jiraBase });
@@ -46,9 +48,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
   const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
-  const notify = ({ title, body }) => { try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title, body: String(body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
+  const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -73,7 +75,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
-  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
+  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
   ipcMain.handle('studio-achilles-auto', safe((on) => { require('node:fs').writeFileSync(path.join(data, 'achilles', 'settings.json'), JSON.stringify({ auto: !!on })); return { ok: true }; }));
   ipcMain.handle('studio-achilles-check', safe(async () => ({ ok: true, ...(await achilles.update()), dir: undefined })));
   ipcMain.handle('studio-claude-key', safe(async (key) => {
@@ -136,6 +138,24 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, project: pub(r.project) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
+  ipcMain.handle('studio-save-test-env', safe(({ pid, name }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const r = projects.save({ ...p, testEnv: String(name ?? '').trim() });
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
+  // Settings → Project / Posting: the move after posting and whether posting asks first (the save refuses a never-touch move)
+  ipcMain.handle('studio-save-posting', safe(({ pid, posting, onPass }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const workflow = { ...p.workflow };
+    if (posting != null) workflow.posting = posting === 'auto' ? 'auto' : 'confirm';
+    if (onPass != null) workflow.onPass = String(onPass);
+    const r = projects.save({ ...p, workflow });
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });
@@ -150,45 +170,34 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => { if (on && !canRun()) return { ok: false, error: whyNot() }; return pipeline.setOn(pid, !!on); }));
-  ipcMain.handle('studio-run', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key)); }));
-  ipcMain.handle('studio-stop', P((pid) => pipeline.stop(pid)));
+  ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
+  ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-send', P((pid, text) => pipeline.send(pid, text)));
   ipcMain.handle('studio-answer', P((pid, id, payload) => pipeline.answer(pid, String(id), payload)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), Number(i))));
+  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), Number(j))));
+  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), Number(i), Number(j))));
+  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), Number(i), { summary: String(change?.summary ?? ''), body: String(change?.body ?? '') })));
+  ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
+  ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
-  ipcMain.handle('studio-filter', P(async (pid, index) => { const p = projects.get(pid); const f = p.filters[Number(index)]; if (!f) return { ok: false, error: 'No such filter' }; return { ok: true, name: f.name, tickets: await jiraFor(p).search(f.jql, 50) }; }));
-  // Built-in tabs beside the saved filters: the project's open sprint, and a search by key, number or words.
-  ipcMain.handle('studio-find', P(async (pid, kind, text) => {
-    const p = projects.get(pid); const pk = p.jira.projectKey;
-    if (kind === 'sprint') return { ok: true, name: 'Sprint', tickets: await jiraFor(p).search(`project = "${pk}" AND sprint in openSprints() ORDER BY status ASC, updated DESC`, 100) };
-    const t = String(text ?? '').trim().slice(0, 100);
-    if (!t) return { ok: false, error: 'Type a ticket key, a number or some words.' };
-    const key = /^\d+$/.test(t) ? `${pk}-${t}` : /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(t) ? t.toUpperCase() : null;
-    const jql = key ? `key = "${key}"` : `project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`;
-    const name = `Search: ${t}`;
-    const words = async () => jiraFor(p).search(`project = "${pk}" AND text ~ "${t.replace(/["\\]/g, ' ')}" ORDER BY updated DESC`, 50);
-    try {
-      if (!key) return { ok: true, name, tickets: await words() };
-      const hit = await jiraFor(p).search(jql, 1).catch(() => []);
-      if (hit.length) return { ok: true, name, tickets: hit };
-      // no such ticket: say so, and for a bare number also list tickets that mention it (a PR or board number)
-      const note = `${key} does not exist, or you cannot see it.`;
-      const mention = /^\d+$/.test(t) ? await words() : [];
-      return { ok: true, name, note: !/^\d+$/.test(t) ? note : mention.length ? `${note} Tickets in ${pk} that mention ${t}:` : `${note} No ticket in ${pk} mentions ${t} either.`, tickets: mention };
-    } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 300) }; }
-  }));
+  // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
+  const search = createSearch({ projects, pipeline, jiraFor });
+  ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
+  ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
+  ipcMain.handle('studio-dequeue', P((pid, key) => pipeline.dequeue(pid, String(key))));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
   // the ticket assistant's "continue the run with this": the run's own session takes the message; posting still waits for approval
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
-  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data, canRun, whyNot });
+  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
   return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
