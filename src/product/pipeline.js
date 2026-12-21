@@ -195,6 +195,8 @@ const ORIGIN_LINE = {
 
 const ATTACH_EXT = /\.(png|jpe?g|gif|webp|mp4|webm|mov|zip|html?|pdf|txt|json|log)$/i;
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+// a path's real form when only part of it exists: its nearest existing folder, real, and the rest as written
+const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { const r = real(at); if (r) return path.join(r, ...rest); const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } };
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
@@ -275,10 +277,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const p = typeof raw === 'string' ? raw : null; if (!p) continue;
       const r = path.isAbsolute(p) ? real(p) : null;
       let st = null; try { st = r ? fs.statSync(r) : null; } catch { st = null; }
+      // where the path points, read through its nearest existing folder when the file is not there: "outside the
+      // project" is decided before "not found", so a path elsewhere is refused the same way whether or not it exists
+      // (on Windows /etc/hosts is C:\etc\hosts, which does not exist) and says nothing about what is out there
       const at = (f) => { const root = f && roots.find((x) => inside(f, x)); return root ? path.relative(root, f) : null; };
-      const name = clip(at(r) ?? at(path.resolve(p)) ?? path.basename(p), 200);
+      const where = r ?? (path.isAbsolute(p) ? realish(p) : null);
+      const name = clip(at(where) ?? path.basename(p), 200);
       const ext = path.extname(r ?? p).toLowerCase();
-      const why = !path.isAbsolute(p) ? 'not a full path' : !r || !st ? 'not found' : !roots.some((root) => inside(r, root)) ? 'outside the project' : !st.isFile() ? 'not a file'
+      const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
         : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
       if (why) { refused.push({ name, why }); continue; }
       if (out.length < 10 && !out.some((a) => a.path === r)) out.push({ path: r, name: path.basename(r), size: st.size });

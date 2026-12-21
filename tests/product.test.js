@@ -785,6 +785,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const r1 = await tool.handler(bug);
     assert(!r1.isError, r1.text); assert(/approval/i.test(r1.text) && /SHOP-104/.test(r1.text) && /Projects/.test(r1.text), `the tool says where it waits: ${r1.text}`);
     assert(/other\.png/.test(r1.text) && /hosts/.test(r1.text), 'files outside the project are named as not attached');
+    // outside the project is said before "not found", the same on every platform (on Windows /etc/hosts does not exist)
+    // and whether or not the file is there; a missing file inside the project is "not found"
+    assert(/hosts \(outside the project\)/.test(r1.text) && /other\.png \(outside the project\)/.test(r1.text), r1.text);
+    { const rq = await tool.handler({ ...bug, summary: 'Evidence reasons', evidence: [path.join(os.tmpdir(), 'testlab-no-such-dir', 'gone.png'), path.join(ev, 'gone.png')] });
+      assert(/gone\.png \(outside the project\)/.test(rq.text) && /evidence[\\/]gone\.png \(not found\)/.test(rq.text), rq.text);
+      assert(pB.dropDefect(P, 'SHOP-104', t20().draft.defects.findIndex((x) => x.summary === 'Evidence reasons')).ok); }
     assert.equal(jira.seen.length, seen0, 'proposing makes no Jira call at all'); assert.equal(jira.writes.length, w0);
     let tk = t20(); const D = tk.draft;
     assert.equal(tk.state, 'awaiting-approval'); assert.equal(D.by, 'assistant'); assert.equal(D.text, null, 'no comment'); assert.equal(D.move, null); assert.equal(D.attachments.length, 0);
@@ -886,7 +892,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     { fs.writeFileSync(path.join(ev, 'notes.xml'), '<x/>');
       for (const sm of ['D3 alone', 'D4 next', 'D6 later', 'D7 last']) { const rp = await tool.handler({ ...bug, summary: sm, evidence: sm === 'D3 alone' ? [path.join(ev, 'main-repro.png'), path.join(ev, 'notes.xml'), outside] : [] }); assert(!rp.isError, rp.text); if (sm === 'D3 alone') assert(/notes\.xml \(not evidence: \.xml\)/.test(rp.text), rp.text); }
       let d = t20().draft; assert.equal(d.defects.length, 4); const note = d.notes.join('\n');
-      assert(/\.achilles\/runs\/qa-main1\/evidence\/notes\.xml \(not evidence: \.xml\)/.test(note) && /other\.png \(outside the project\)/.test(note), note);
+      assert(/\.achilles[\\/]runs[\\/]qa-main1[\\/]evidence[\\/]notes\.xml \(not evidence: \.xml\)/.test(note) && /other\.png \(outside the project\)/.test(note), note);
       assert(!note.includes(os.homedir()) && !note.includes(repo) && !note.includes(os.tmpdir()) && !/\/Users\/|\/private\/|\/var\//.test(note), `no absolute path: ${note}`);
       assert.equal(pB.fileDefects, undefined, 'no API files a single bug before the post');
       const nF = jira.writes.length; const sha0 = d.sha;

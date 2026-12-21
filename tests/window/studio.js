@@ -511,7 +511,7 @@ module.exports = (win, app, getProduct = () => null) => {
         for (const n of [1, 2, 3, 4]) { const r = await tool.handler({ summary: `Long draft bug ${n}`, steps: ['Open checkout', 'Pay', 'Go back'], expected: 'Checkout again.', actual: 'A pending payment.', severity: 'medium', severityReason: 'customers contact support', origin: 'pre-existing', evidence: files }); if (r.isError) throw new Error(r.text); }
         // the long draft is on Overview: the pane scrolls both ways under the wheel
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(300);
-        const geo = (sel) => js(`JSON.stringify((() => { const e = document.querySelector('${sel}'); const r = e.getBoundingClientRect(); return { top: e.scrollTop, max: e.scrollHeight - e.clientHeight, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 120)) }; })())`).then(JSON.parse);
+        const geo = (sel) => js(`JSON.stringify((() => { const e = document.querySelector('${sel}'); const r = e.getBoundingClientRect(); return { top: e.scrollTop, max: e.scrollHeight - e.clientHeight, x: Math.round(r.left + r.width / 2), y: Math.round(Math.min(r.top + Math.min(r.height / 2, 120), innerHeight - 10)) }; })())`).then(JSON.parse);
         const wheel = async (x, y, dy, n = 4) => { for (let i = 0; i < n; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy, canScroll: true }); await wait(60); } await wait(250); };
         { const pg = await page(); log('4 counts in the tab names:', pg.names.bugs, '|', pg.names.overview); if (pg.names.bugs !== 'Bugs, 4' || pg.names.overview !== 'Overview, ready to post') throw new Error(`the tab names do not carry the counts: ${JSON.stringify(pg.names)}`); }
         const pane = await geo('#studio .s-pane');
@@ -523,6 +523,9 @@ module.exports = (win, app, getProduct = () => null) => {
         await wait(300);
         await js(`document.querySelector('#studio #ticket-in').focus()`); await wait(200);
         const tabsInView = await js(`(() => { const p = document.querySelector('#studio .s-pane').getBoundingClientRect(); const t = document.querySelector('#studio .tabrow').getBoundingClientRect(); return t.top >= p.top - 1 && t.bottom <= p.bottom; })()`);
+        // the wheel goes where the chat is on screen: on a display shorter than the window's 940 px the chat's middle
+        // would lie below the window's edge, where a wheel event reaches nothing
+        await js(`document.querySelector('#studio .t-log').scrollIntoView({ block: 'nearest' })`); await wait(150);
         const chat = await geo('#studio .t-log');
         await wheel(chat.x, chat.y, 40); const chatUp = await geo('#studio .t-log');
         await wheel(chat.x, chat.y, -40); const chatDown = await geo('#studio .t-log');
