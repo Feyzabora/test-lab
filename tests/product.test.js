@@ -1198,8 +1198,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
+      // a folder as Claude Code keys its record: as is, and on Windows resolved with forward slashes (C:/w/repo)
+      const K = (p) => (process.platform === 'win32' ? path.resolve(p).replace(/\\/g, '/') : p);
       assert.equal(c.trusted(cfg, '/x'), false, 'no record: not trusted');
-      fs.writeFileSync(cfg, JSON.stringify({ projects: { '/w/repo': { hasTrustDialogAccepted: true }, '/w/other': { hasTrustDialogAccepted: false } } }));
+      fs.writeFileSync(cfg, JSON.stringify({ projects: { [K('/w/repo')]: { hasTrustDialogAccepted: true }, [K('/w/other')]: { hasTrustDialogAccepted: false } } }));
       assert(c.trusted(cfg, '/w/repo') && c.trusted(cfg, '/w/repo/sub/dir'), 'a folder below a trusted one is trusted');
       assert(!c.trusted(cfg, '/w/other') && !c.trusted(cfg, '/w') && !c.trusted(cfg, '/data/coordination'));
       const before = fs.readFileSync(cfg, 'utf8'); c.trusted(cfg, '/data'); assert.equal(fs.readFileSync(cfg, 'utf8'), before, 'the check writes nothing');
@@ -1231,7 +1233,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         const gitWs = path.join(top, 'git-ws'); fs.mkdirSync(path.join(gitWs, '.git'), { recursive: true }); fs.mkdirSync(path.join(gitWs, 'sub'));
         const plain = path.join(top, 'plain'); fs.mkdirSync(plain);
         const wt = path.join(top, 'worktree'); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere/.git/worktrees/x');
-        const cf = path.join(top, 'c.json'); fs.writeFileSync(cf, JSON.stringify({ projects: { [realTop]: { hasTrustDialogAccepted: true }, [os.homedir()]: { hasTrustDialogAccepted: true } } }));
+        const cf = path.join(top, 'c.json'); fs.writeFileSync(cf, JSON.stringify({ projects: { [K(realTop)]: { hasTrustDialogAccepted: true }, [K(os.homedir())]: { hasTrustDialogAccepted: true } } }));
         assert(c.trusted(cf, plain), 'a plain folder below a trusted one starts');
         assert(!c.trusted(cf, gitWs) && !c.trusted(cf, path.join(gitWs, 'sub')) && !c.trusted(cf, wt), 'a checkout below a trusted folder is not trusted (Claude Code refuses it)');
         assert(!c.trusted(cf, os.homedir()), 'the home folder is never trusted for a background session');
@@ -1246,8 +1248,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       const ok = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), now: new Date('2026-12-18T10:00:00Z') });
       assert(ok.ok, ok.error); assert.equal(fs.readFileSync(ok.backup, 'utf8'), JSON.stringify(orig), 'a backup of the file as it was');
       const after = JSON.parse(fs.readFileSync(cfg2, 'utf8'));
-      assert.deepEqual(after, { ...orig, projects: { ...orig.projects, [realWs]: { hasTrustDialogAccepted: true } } }, 'only that folder\'s trust is set');
-      assert.equal(fs.statSync(cfg2).mode & 0o777, 0o600, 'the file keeps its permissions'); assert(c.trusted(cfg2, ws));
+      assert.deepEqual(after, { ...orig, projects: { ...orig.projects, [K(realWs)]: { hasTrustDialogAccepted: true } } }, 'only that folder\'s trust is set');
+      if (process.platform !== 'win32') assert.equal(fs.statSync(cfg2).mode & 0o777, 0o600, 'the file keeps its permissions'); assert(c.trusted(cfg2, ws));
       assert.deepEqual(fs.readdirSync(dir).filter((n) => /\.tmp$/.test(n)), [], 'no temp file left');
       // changed under it: once more from the fresh read, keeping what the other writer wrote
       fs.writeFileSync(cfg2, JSON.stringify(orig)); let n = 0;
