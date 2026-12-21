@@ -1313,7 +1313,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         const plist = fs.readFileSync(path.join(el, 'dist', 'Test Lab.app', 'Contents', 'Info.plist'), 'utf8');
         assert(plist.includes(BUNDLE_ID) && fs.readFileSync(path.join(el, 'path.txt'), 'utf8').startsWith('Test Lab.app'), 'renamed, with its own id');
       }
-      assert.equal(fs.statSync(path.join(pty, 'prebuilds', 'darwin-arm64', 'spawn-helper')).mode & 0o777, 0o755, 'the terminal helper can run');
+      if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(pty, 'prebuilds', 'darwin-arm64', 'spawn-helper')).mode & 0o777, 0o755, 'the terminal helper can run');
     };
     { const el = fakeElectron(); const pty = fakePty(); prepare({ electronDir: el, ptyDir: pty, sign: false }); checkDone(el, pty); }
     { const el = fakeElectron(); const pty = fakePty();
