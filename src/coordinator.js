@@ -72,12 +72,15 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
   ].join('\n');
 }
 
+// A folder and another compared as the file system does: by real path where it exists (on Windows / and \\ are one
+// form, and a short name like RUNNER~1 is expanded), and on Windows without regard to case.
+const folderKey = (p) => { let r; try { r = fs.realpathSync(String(p)); } catch { r = path.resolve(String(p)); } return process.platform === 'win32' ? r.toLowerCase() : r; };
+const inside = (f, d) => { const a = folderKey(f); const b = folderKey(d); return a === b || a.startsWith(b + path.sep); };
 // The command line. A stopped coordinator is continued under its own session id, with its conversation; only a
 // machine without one starts a new session. --permission-mode auto is what Test Lab's start has always used; a
 // continued session keeps the options it was started with. --add-dir takes several folders, so it comes before
 // the other options and the prompt comes last.
 function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders = [], heldFile, request = null }) {
-  const inside = (f, d) => f === d || f.startsWith(d + path.sep);
   const home = stopped?.cwd ?? cwd;
   const dirs = [...new Set([checkout, ...folders].filter((f) => f && !inside(f, home)))];
   const add = dirs.length ? ['--add-dir', ...dirs] : [];
@@ -110,8 +113,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
   // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one
-  const at = (f) => path.resolve(f); // one form for both sides: on Windows a folder may be written with / or \\
-  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (at(f) === at(s.cwd) || at(f).startsWith(at(s.cwd) + path.sep) || at(s.cwd).startsWith(at(f) + path.sep))));
+  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
   if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
   return twice({ action: 'start', why: 'none running' });
 }
@@ -144,7 +146,6 @@ function coordinatorHold(co, key) {
 function chooseFolder({ workspace, folders = [], home, claudeHome = path.join(home, '.claude'), override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
-  const inside = (f, d) => f === d || f.startsWith(d + path.sep);
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
   let common = all[0];
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
@@ -211,6 +212,8 @@ function listedHold(file, key, who = 'the QA coordinator') {
 const realOf = (folder) => { try { return fs.realpathSync(folder); } catch { return path.resolve(folder); } };
 function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return d; if (path.dirname(d) === d) return null; } }
 // where Claude Code keeps this folder's trust
+// the same folder however it is written: real path (on Windows a short name like RUNNER~1 is expanded), and case-blind there
+const sameFolder = (a, b) => !!a && !!b && folderKey(realOf(a)) === folderKey(realOf(b));
 const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(real) ?? real; };
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
@@ -311,4 +314,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

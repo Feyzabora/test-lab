@@ -111,7 +111,7 @@ module.exports = (win, app) => {
       const OS = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'The system';
       log('17d refused →', refusedText.slice(refusedText.indexOf(`${OS} refused`)).slice(0, 220));
       // the way to System Settings is offered on a Mac; elsewhere the refusal is named for the system that refused it
-      if (!refusedText.includes(`${OS} refused`) || (process.platform === 'darwin' && !/System Settings → Notifications/.test(refusedText))) throw new Error('a refused notification is not explained');
+      if (!refusedText.includes(`${OS} refused`) || (process.platform === 'darwin' && !/System Settings → Notifications/.test(refusedText)) || (process.platform === 'win32' && !/Settings → System → Notifications/.test(refusedText))) throw new Error('a refused notification is not explained');
       // laid out as read: each switch on its label's line, the status in full lines
       const lay = JSON.parse(await js(`JSON.stringify((() => { try {
         const rows = [...document.querySelectorAll('#notify-settings .n-kind')].map((l) => { const c = l.querySelector('input').getBoundingClientRect(); const t = l.querySelector('span').getBoundingClientRect(); return { same: c.top < t.bottom && t.top < c.bottom, gap: t.left - c.right }; });
@@ -123,7 +123,7 @@ module.exports = (win, app) => {
       if (!lay.rows.every((r) => r.same && r.gap >= 0 && r.gap < 40) || lay.statusWidth < 400 || lay.statusLines > 3) throw new Error(`the notifications section is laid out badly: ${JSON.stringify(lay)}`);
       await js(`document.querySelector('[data-sheet=notify-system]').click()`); await wait(300);
       log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
-      if (!(global.testLabOpened ?? []).includes('x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('System Settings → Notifications was not opened');
+      if (!(global.testLabOpened ?? []).includes(process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('the system\'s notification settings were not opened');
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
       // a notification's click brings what it is about to the front, over whatever was open (here Settings)
       if (!(await js('!!sheet.mode'))) throw new Error('Settings is not open before the click');

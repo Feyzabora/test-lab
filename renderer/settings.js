@@ -71,8 +71,8 @@ function notificationsHtml() {
   return `<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3>
     <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
     ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
-    <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">open System Settings → Notifications → Test Lab</button>` : ''}</div>
-    <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : 'Not tested yet. If notifications never appear, macOS has them off for Test Lab.'}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : ''}</p></section>`;
+    <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac || n.win ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">${n.mac ? 'open System Settings → Notifications → Test Lab' : 'open Windows Settings → Notifications'}</button>` : ''}</div>
+    <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : `Not tested yet. If notifications never appear, ${n.mac ? 'macOS' : n.win ? 'Windows' : 'the system'} has them off for Test Lab.`}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : off && n.win ? ' Turn on notifications for Test Lab in Settings → System → Notifications.' : ''}</p></section>`;
 }
 async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
 

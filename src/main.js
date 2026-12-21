@@ -509,8 +509,7 @@ function menu() {
 // app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
 // (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
-// on Windows a window never shown gets no wheel input (window checks 8r, 8t), so there it is shown, without focus
-const SHOW_HARNESS = HARNESS && (process.env.TEST_LAB_SHOW_WINDOW === '1' || process.platform === 'win32');
+const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
 function createWindow() {
@@ -695,7 +694,7 @@ app.whenReady().then(() => {
     const folder = startProblem?.kind === 'trust' && startProblem.allow ? startProblem.folder : ws;
     if (!folder) return { ok: false, error: 'Test Lab does not know the coordinator\'s folder yet.' };
     const c = coordination(model).coordinator; const need = coord.foldersOf(argsFor(c?.sessionId ? c : null), c?.sessionId ? c.cwd : coordinatorPlan().cwd).map((f) => path.resolve(f));
-    if (!need.includes(path.resolve(folder))) return { ok: false, error: `Test Lab only records trust for a folder the coordinator works in, not ${folder}.` };
+    if (!need.some((f) => coord.sameFolder(f, folder) || coord.sameFolder(coord.trustRecord(f), folder))) return { ok: false, error: `Test Lab only records trust for a folder the coordinator works in, not ${folder}.` };
     // Claude Code refused although its settings had the record: write it where it reads it anyway, then one real start
     if (!coord.trusted(claudeConfig(), folder) || startProblem?.refused) {
       const r = coord.allowTrust({ configFile: claudeConfig(), folder, backupDir: path.join(app.getPath('userData'), 'claude-config-backups') });
@@ -708,11 +707,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: coordWorkspace() } }); return { ok: true }; });
   // Settings → Notifications
-  ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), mac: process.platform === 'darwin' }));
+  ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), mac: process.platform === 'darwin', win: process.platform === 'win32' }));
   ipcMain.handle('notify-set', (_e, kind, on) => notifier.setKind(String(kind), !!on));
   ipcMain.handle('notify-test', () => notifier.test());
   ipcMain.handle('notify-open-system', () => {
-    const url = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
+    // the system's own notification settings: macOS System Settings, or Windows Settings → System → Notifications
+    const url = process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
     if (HARNESS) { global.testLabOpened = [...(global.testLabOpened ?? []), url]; return { ok: true }; }
     return shell.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
   });
@@ -740,7 +740,9 @@ app.whenReady().then(() => {
     const stub = !app.isPackaged ? process.env.TEST_LAB_TERMINAL_BIN : null;
     if (!stub && process.env.TEST_LAB_HARNESS) return { ok: false, error: 'No terminal under the window checks.' };
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
-    const [file, args] = stub ? [stub, [claude, 'attach', co.job]]
+    // Windows will not spawn a .cmd or .bat directly (Node refuses since its 2024 fix): those go through cmd.exe
+    const viaCmd = (f, a) => (process.platform === 'win32' && /\.(cmd|bat)$/i.test(f) ? ['cmd.exe', ['/d', '/s', '/c', f, ...a]] : [f, a]);
+    const [file, args] = stub ? viaCmd(stub, [claude, 'attach', co.job])
       : process.platform === 'darwin' ? ['osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(`${q(claude)} attach ${co.job}`)}`, '-e', 'tell application "Terminal" to activate']]
         : process.platform === 'win32' ? ['cmd.exe', ['/c', 'start', '""', claude, 'attach', co.job]]
         : ['x-terminal-emulator', ['-e', claude, 'attach', co.job]];
