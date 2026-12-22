@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { mayAlone, donePicked, allStages } = require('./projects');
 const { textDoubt } = require('./doubts');
+const { IN_TIME } = require('./secrets');
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const now = () => new Date().toISOString();
@@ -39,8 +40,10 @@ const partsOf = (r) => [...(r.text != null ? [{ kind: 'comment', text: r.text }]
 const wentIn = (r, w) => (r.writes ?? []).some((x) => x.ok && slotOf(x) === slotOf(w));
 const allWent = (r) => partsOf(r).every((w) => wentIn(r, w));
 
-function createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, busy = () => null, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
+function createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, busy = () => null, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
   const maskFor = (project) => masker(secretsOf(project));
+  // what is shown or kept beside the request itself: no value the secrets check finds stays in it
+  const hideFor = (project) => { const mask = maskFor(project); const known = knownIn(project); return (x) => hideSecrets(mask(x), known); };
   const recOf = (pid, key, id) => (load(pid).tickets[key]?.requests ?? []).find((r) => r.id === id) ?? null;
   const change = (pid, key, id, fn) => { let out = null; update(pid, (st) => { const r = st.tickets[key]?.requests?.find((x) => x.id === id); if (r && fn(r, st.tickets[key]) !== false) { r.sha = fingerprint(r); out = r; } }); return out; };
   const target = (pid, key) => ({ screen: 'ticket', pid, key });
@@ -99,12 +102,13 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const named = textDoubt(body, r.attachments, refused); if (named) out.push(`${named[0].toUpperCase()}${named.slice(1)}.`);
     for (const x of refused) out.push(`${x.name} cannot be attached: ${x.why}.`);
     const free = mayAlone(project, 'coordUnreviewed', r.at);
+    const until = Date.now() + IN_TIME; const env = unreadEnv(known); if (env) out.push(env);
     for (const a of r.attachments) {
       const why = free ? null : reviewDoubt(a.path, a.sha256); if (why) out.push(`${a.name} ${why}.`);
-      const s = fileSecret(a, known); if (s) out.push(s);
+      const s = fileSecret(a, known, until); if (s) out.push(s);
     }
     try { if (await arrived(jira, r.key, { kind: 'comment', text: r.text })) out.push(`${r.key} already has a comment with this text.`); } catch (err) { out.push(`Jira could not be asked whether this comment is there already: ${err.message}.`); }
-    return out.map(maskFor(project));
+    return out.map(hideFor(project));
   }
 
   // A request file that could not be read. It may have been the comment that belongs to a move, so it is kept on the ticket
@@ -114,7 +118,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const p = key && (all.find((x) => load(x.id).tickets[key]) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`))); if (!p) return refusedNote(null, file, error);
     return inLine(`${p.id}:${key}`, async () => {
       let issue = null; if (!load(p.id).tickets[key]) { try { issue = await jiraFor(p).issue(key); if (issue.key !== key) issue = null; } catch { issue = null; } }
-      const r = { id: `jr-${sha(JSON.stringify([key, file, now()])).slice(0, 12)}`, key, action: 'comment', comment: true, unread: true, by: 'coordinator', file, at: now(), takenAt: now(), doneAt: now(), state: 'refused', told: 'refused', error: `The file ${file} could not be read: ${maskFor(p)(error)}`.slice(0, 400), hold: [], writes: [], tried: {}, attachments: [] };
+      const r = { id: `jr-${sha(JSON.stringify([key, file, now()])).slice(0, 12)}`, key, action: 'comment', comment: true, unread: true, by: 'coordinator', file, at: now(), takenAt: now(), doneAt: now(), state: 'refused', told: 'refused', error: `The file ${file} could not be read: ${hideFor(p)(error)}`.slice(0, 400), hold: [], writes: [], tried: {}, attachments: [] };
       r.sha = fingerprint(r); store(p.id, r, { issue }); refusedNote(p.id, key, r.error);
     });
   }
@@ -129,7 +133,8 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
       const r = { id: `jr-${sha(JSON.stringify([key, okId ? rid : [file, at, sum]])).slice(0, 12)}`, key, action: hasText && mv ? 'both' : hasText ? 'comment' : 'move', by: 'coordinator', file, at, takenAt: now(), fresh: Date.parse(at) >= startedAt, state: 'waiting', hold: [], writes: [], tried: {}, ...(hasText ? { comment: true } : {}), ...(mv ? { from: str(mv.from).slice(0, 80), to: str(mv.to).slice(0, 80) } : {}) };
       let issue = null; const mask = maskFor(project);
       const no = (error, { replay = false } = {}) => {
-        const x = { ...r, ...(replay ? { id: `jr-${sha(JSON.stringify([key, file, at, 'again'])).slice(0, 12)}`, replay: true } : {}), state: 'refused', error: mask(error), doneAt: now(), ...(hasText ? { text: mask(str(input.text)).slice(0, 2000) } : {}), attachments: [], told: 'refused' };
+        const hide = hideFor(project);
+        const x = { ...r, ...(replay ? { id: `jr-${sha(JSON.stringify([key, file, at, 'again'])).slice(0, 12)}`, replay: true } : {}), state: 'refused', error: hide(error), doneAt: now(), ...(hasText ? { text: hide(str(input.text).slice(0, 40000)).slice(0, 2000) } : {}), ...(r.to != null ? { from: hide(r.from), to: hide(r.to) } : {}), attachments: [], told: 'refused' };
         x.sha = fingerprint(x); store(pid, x, { rid: okId && !replay ? rid : null, sum, issue }); refusedNote(pid, key, x.error); return answer(x);
       };
       if (action === 'bug') return no('Bugs go in the proposals folder, not here.');
