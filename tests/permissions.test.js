@@ -75,6 +75,10 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     await wait(5); assert.deepEqual(createProjects(m).get('p1').workflow.permissions, first, 'migrated once: the date does not move at the next start'); assert(!/"posting"/.test(fs.readFileSync(m.file, 'utf8')));
     const now = new Date().toISOString(); const p = createProjects(m).get('p1'); assert(mayAlone(p, 'defects', now) && !mayAlone(p, 'defects', now, { proposed: true }) && !mayAlone(p, 'comment', '2026-01-01T00:00:00Z'), 'what was drafted before the upgrade waits');
     const ps = createProjects(m); ps.setPermissions('p1', { proposed: true }); assert(mayAlone(ps.get('p1'), 'defects', new Date().toISOString(), { proposed: true }));
+    assert.deepEqual(createProjects(make('auto')).carried, [{ id: 'p1', name: 'Web shop' }], 'a carry-over is told'); assert.deepEqual(createProjects(m).carried, []); assert.deepEqual(createProjects(make('confirm')).carried, []);
+    // the known limit: with its seal removed too, a project cannot be told from one before permissions. It is carried over, and told
+    { const o = createProjects(m); o.setPermissions('p1', { defects: false, comment: false, move: false, pr: false }); const j = JSON.parse(fs.readFileSync(m.file, 'utf8')); delete j.projects[0].workflow.permissions; j.projects[0].workflow.posting = 'auto'; fs.writeFileSync(m.file, JSON.stringify(j));
+      assert.deepEqual(switches(createProjects(m).get('p1')), NONE, 'with the seal, posing gives nothing'); fs.writeFileSync(m.file, JSON.stringify(j)); const posed = createProjects({ file: m.file, seal: { get: () => null, set() {}, delete() {} } }); assert.equal(posed.carried.length, 1, 'without it, never in silence'); }
     keychain.on = false; const k = make('auto'); assert.deepEqual(switches(createProjects(k).get('p1')), NONE, 'no keychain: it asks'); keychain.on = true; assert.deepEqual(switches(createProjects(k).get('p1')), ALL, 'and is upgraded at the next start');
     console.log('P1m upgrade: confirm or nothing said = all off, auto = all on from that moment (proposed bugs still ask)');
   }
@@ -106,7 +110,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   }
   console.log('P2 all 16 combinations: the allowed parts go in order, the rest waits with the bug keys in the comment; every part exactly once');
   { // P2p a passing run has no bugs: each switch covers its own part, and the move still follows the comment
-    for (const [on, want] of [[{ comment: true }, ['comment', 'attachment']], [{ move: true }, []], [{ comment: true, move: true }, ['comment', 'attachment', 'move']], [{ pr: true }, ['pr-comment']], [{ defects: true }, []]]) { const L = lab(on); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), want.filter((k) => k !== 'pr-comment' || tk(L).posted || tk(L).draft.done?.length), JSON.stringify(on)); L.pipe.close(); }
+    for (const [on, want] of [[{ comment: true }, ['comment', 'attachment']], [{ move: true }, []], [{ comment: true, move: true }, ['comment', 'attachment', 'move']], [{ pr: true }, ['pr-comment']], [{ defects: true }, []]]) { const L = lab(on); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), want, JSON.stringify(on)); L.pipe.close(); }
     // a switch adds nothing to what the stage posts
     const L = lab(ALL, { fail: true, project: { workflow: { posts: { comment: true, defects: false, move: false, pr: false } } } }); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), ['comment', 'attachment']); L.pipe.close();
     console.log('P2p a passing run, and a stage that only comments: a switch never adds a part');

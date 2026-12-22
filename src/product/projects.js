@@ -159,7 +159,10 @@ function problems(p) {
 
 // seal: where the person's permissions are kept out of reach of anything that can write a file ({ get(id), set(id, text),
 // delete(id) }; the app uses the keychain-backed vault). projects.json shows them too, but a switch counts as on only
-// when both say so: an agent that edits the file cannot give Test Lab a permission. Without a seal the file is taken.
+// when both say so: editing the file gives Test Lab no permission. Without a seal the file is taken.
+// What this cannot tell apart is a project from before there
+// were permissions and one made to look like it in both places (its seal removed, posting: 'auto' put back): that one is
+// carried over at the next start, which is why every carry-over is told to the person.
 function createProjects({ file, seal = null }) {
   const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects : [] }; } catch { return { active: null, projects: [] }; } };
   const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
@@ -176,6 +179,7 @@ function createProjects({ file, seal = null }) {
     return both(said, sealOf(p.id) ?? cleanPermissions(null));
   }
   const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) } }; }) }; };
+  const carried = []; // projects this start turned something on for: the person is told
   // Projects saved before there were permissions, once, when Test Lab starts. One the seal already knows (an older Test
   // Lab saved it in between, or the file was edited) never gets more than the seal says.
   (function migrate() {
@@ -185,11 +189,12 @@ function createProjects({ file, seal = null }) {
       let perms = legacyPermissions(p.workflow, at);
       try { if (seal) { const known = sealOf(p.id); if (known) perms = both(perms, known); setSeal(p.id, perms); } }
       catch { if (ACTIONS.some((a) => perms[a])) continue; } // no keychain now: it asks for everything, and is tried again at the next start
-      const { posting, ...workflow } = p.workflow ?? {}; p.workflow = { ...workflow, permissions: perms }; changed = true;
+      const { posting, ...workflow } = p.workflow ?? {}; p.workflow = { ...workflow, permissions: perms }; changed = true; if (ACTIONS.some((a) => perms[a])) carried.push({ id: p.id, name: p.name });
     }
     if (changed) write(all);
   }());
   return {
+    carried,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
