@@ -9,7 +9,7 @@ const put = (file, body) => { const tmp = `${file}.${process.pid}.${Math.random(
 function putNew(file, body) { let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ } return was === body ? false : put(file, body); }
 
 // { note, projects: [{ name, projectKey, on }] }
-const writeAutoRun = (dir, projects) => putNew(path.join(dir, 'auto-run.json'), JSON.stringify({ note: 'Whether auto-run is on, per Test Lab project. For information only: Test Lab writes this file and never reads it. The owner switches auto-run in Test Lab.', projects: projects.map((p) => ({ name: p.name, projectKey: p.projectKey, on: !!p.on })) }, null, 2));
+const writeAutoRun = (dir, projects) => putNew(path.join(dir, 'auto-run.json'), JSON.stringify({ note: 'Whether auto-run is on, per Test Lab project. For information only: Test Lab writes this file and never reads it. The owner switches auto-run in Test Lab.', projects: projects.map((p) => ({ name: p.name, projectKey: p.projectKey, on: !!p.on, by: p.by === 'coordinator' ? 'coordinator' : 'Test Lab' })) }, null, 2));
 
 // One line per release: { at, type: 'ticket-released' | 'device-released', key | udid, project, reason }. The newest are kept.
 const MAX_BYTES = 256_000; const KEEP = 500;
@@ -28,7 +28,7 @@ function rules(dir) {
   return [
     `- Phones: one phone, one holder. Test Lab's runs and you share the phones on this computer through ${path.join(dir, FILE)}, keyed by udid: {"<udid>": {"holder": "<project run id>" or "coordinator", "ticket", "since", "heartbeat"}}. Before anything that touches a phone or emulator (adb, an Appium or wdio session, a device test, also by a subagent), take it; keep the heartbeat while you use it; release it when you are done, also after a failure. Never use a phone somebody else holds: wait, or do work that needs no phone. A lease ends after 10 minutes without a heartbeat; if yours ended, stop using the phone and take it again first.`,
     `  Use the command, never edit the file: "${cmd} take <udid> <ticket>" (exit code 0: it is yours; 1: refused, with the reason), "${cmd} beat <udid>" at least every 5 minutes, "${cmd} release <udid>", "${cmd} status". Simplest for one command: "${cmd} hold <udid> <ticket> -- <command>" takes the phone, keeps the heartbeat and releases it at the end. A file that cannot be read counts as in use: tell the owner, do not repair it by guessing.`,
-    `- ${path.join(dir, 'auto-run.json')} says per project whether auto-run is on (Test Lab then starts and continues runs by itself). It is information only; the owner switches it in Test Lab.`,
+    `- ${path.join(dir, 'auto-run.json')} says per project whether auto-run is on, and by whom: "Test Lab" starts and continues the runs itself, "coordinator" is the ticket watcher of the coordinator's session. It is information only; the owner switches it in Test Lab.`,
     `- ${path.join(dir, 'events.jsonl')} gets one line whenever a Test Lab run lets go of a ticket or a phone ({at, type: "ticket-released" or "device-released", key or udid, project, reason}). When you wait for one, watch that file instead of asking, then take the phone (or read the held tickets) as always: the line is news, not a reservation.`,
   ].join('\n');
 }

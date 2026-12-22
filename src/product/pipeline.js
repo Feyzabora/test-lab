@@ -930,7 +930,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     tellWait(pid, key);
   }
   // The queue of one project: every waiting ticket shows why it waits; the first that can start does. While a run waits
-  // for the person and another ticket could start, that run is set aside with its question. Where the coordinator picks the
+  // for the person and another ticket could start, or it has a phone others may need, that run is set aside with its question. Where the coordinator picks the
   // tickets (co), only a run of this runner that was cut off or answered goes on here; new ones are the coordinator's.
   const pumping = new Set(); const pollAt = new Map(); // pid -> { n, next }: checks of Jira that failed
   async function pump(pid) {
@@ -943,7 +943,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         const why = await stands(project, st, t, see); if (closed) return; if (why) noteWait(pid, t.key, why); else next ??= t.key;
       }
       const slot = live.get(pid);
-      if (slot) { if (next && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }
+      if (slot) { if ((next || slot.desk.holds().length) && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }
       if (!next || starting.has(pid) || !autoOn(pid) || load(pid).tickets[next]?.state !== 'queued') return;
       let r; try { r = await run(pid, next, { auto: true }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; }
       if (r.ok || closed || load(pid).tickets[next]?.state !== 'queued' || live.has(pid)) return;

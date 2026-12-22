@@ -233,7 +233,7 @@ const leaseDir = () => coordDir() ?? legacyCoordDir;
 // which projects run by themselves, for the coordinator to know (never read back)
 function writeAutoRun() {
   const dir = coordDir(); const list = product?.projects.all().projects ?? []; if (!dir || (!list.length && !fs.existsSync(dir))) return;
-  ensureCoordDir(); shared.writeAutoRun(dir, list.map((x) => ({ name: x.name, projectKey: x.jira.projectKey, on: product.pipeline.isOn(x.id) })));
+  ensureCoordDir(); shared.writeAutoRun(dir, list.map((x) => ({ name: x.name, projectKey: x.jira.projectKey, on: product.pipeline.isOn(x.id), by: product.pipeline.auto(x.id) ? 'coordinator' : 'Test Lab' })));
 }
 // a run let go of a ticket or a phone: the held tickets first, so whoever reads the line finds them right
 function onRelease(e) { writeHolds(); const dir = coordDir(); if (dir && ensureCoordDir()) shared.appendEvent(dir, e); }
@@ -283,7 +283,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     migrateCoordDir(); ensureCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
-    if (r.ok) { startProblem = null; teller?.started(r.job ?? c?.job); }
+    if (r.ok) { startProblem = null; if (c?.owned !== false) teller?.started(r.job ?? c?.job); } // one started outside Test Lab goes on without these rules: it is told
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
@@ -341,7 +341,6 @@ function autoRunnerFor(project) {
 let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
 function tellAuto() {
   const all = product?.projects.all().projects ?? []; const now = JSON.stringify(all.map((p) => [p.id, product.pipeline.auto(p.id)]));
-  if (now !== autoTold) writeAutoRun();
   if (autoTold !== null && now !== autoTold && win && !win.webContents.isDestroyed()) for (const p of all) win.webContents.send('studio-changed', { pid: p.id });
   autoTold = now;
 }
