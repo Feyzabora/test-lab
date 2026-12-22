@@ -1,20 +1,21 @@
 // The one check for secrets in anything Test Lab sends: comments, bugs, pull-request comments and the text files that go
 // along. It returns what to say about each find, naming the key and never the value; [] when there is nothing. Images,
-// videos, PDFs and archives (a zipped trace, say) are not read.
+// videos, PDFs and archives (a zipped trace, say) are not read. It works in the app's own process, so a long text is taken
+// in pieces and given up when its time is over, which is said as a find: what was not looked through waits.
 const fs = require('node:fs');
 const path = require('node:path');
 
 const TEXT_FILE = /\.(?:log|json|har|txt|md|csv|tsv|xml|html?|ya?ml)$/i;
 const SHAPES = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key'], [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/, 'an AWS key'], [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/, 'a GitHub token'], [/\bglpat-[\w-]{16,}/, 'a GitLab token'],
-  [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|\bwhsec_[A-Za-z0-9+/]{16,}/, 'a payment provider key'], [/\bsk-[A-Za-z0-9_-]{20,}/, 'an API key'], [/\bnpm_[A-Za-z0-9]{30,}/, 'an npm token'], [/\bxox[abeprs]-[\w-]{10,}|hooks\.slack\.com\/services\/\w+\/\w+\/\w{8,}/, 'a Slack token'],
-  [/\bATATT[\w=-]{20,}/, 'an Atlassian token'], [/\bAIza[\w-]{30,}|\bya29\.[\w-]{20,}|\bGOCSPX-[\w-]{20,}/, 'a Google key'], [/\bSG\.[\w-]{16,}\.[\w-]{16,}/, 'a mail service key'], [/\bshp(?:at|ss|ca|pa)_[a-f0-9]{24,}/i, 'a shop token'],
-  [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/, 'a signed token (JWT)'], [/\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@]{1,200}:(?!\*+@|•+@|\$|<)[^\s/@]{1,200}@/i, 'a sign-in inside a URL'], [/\bcurl\b[^\n]{0,2000}?\s(?:-u|--user)[ =]+["']?[^\s:"']+:(?!\$|<|\*|•)[^\s"']{3,}/i, 'a sign-in for curl'],
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/, 'a private key'], [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/, 'an AWS key'], [/\b(?:gh[pousr]_[A-Za-z0-9]{20,2000}|github_pat_\w{20,2000})/, 'a GitHub token'], [/\bglpat-[\w-]{16,2000}/, 'a GitLab token'],
+  [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,2000}|\bwhsec_[A-Za-z0-9+/]{16,2000}/, 'a payment provider key'], [/\bsk-[A-Za-z0-9_-]{20,2000}/, 'an API key'], [/\bnpm_[A-Za-z0-9]{30,2000}/, 'an npm token'], [/\bxox[abeprs]-[\w-]{10,2000}|hooks\.slack\.com\/services\/\w+\/\w+\/\w{8,2000}/, 'a Slack token'],
+  [/\bATATT[\w=-]{20,2000}/, 'an Atlassian token'], [/\bAIza[\w-]{30,2000}|\bya29\.[\w-]{20,2000}|\bGOCSPX-[\w-]{20,2000}/, 'a Google key'], [/\bSG\.[\w-]{16,2000}\.[\w-]{16,2000}/, 'a mail service key'], [/\bshp(?:at|ss|ca|pa)_[a-f0-9]{24,2000}/i, 'a shop token'],
+  [/\beyJ[\w-]{8,2000}\.[\w-]{8,2000}\.[\w-]{8,2000}/, 'a signed token (JWT)'], [/\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@]{1,200}:(?!\*+@|•+@|\$|<)[^\s/@]{1,200}@/i, 'a sign-in inside a URL'], [/\bcurl\b[^\n]{0,400}?\s(?:-u|--user)[ =]{1,9}["']?[^\s:"']{1,200}:(?!\$|<|\*|•)[^\s"']{3,2000}/i, 'a sign-in for curl'],
 ];
 
 // A key's name in its parts: WALLET_PASSWORD_EU, accessToken and x-api-key alike.
 const partsOf = (key) => key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-const PASS = /passw(?:or)?d|passcode|passphrase|^pwd$|wachtwoord|passwort|contrase|secret/;
+const PASS = /passw(?:or)?d|passcode|passphrase|^pwd$|wachtwoord|passwort|kennwort|contrase|secret/;
 const NOT_KEY = /^(?:monkey|turkey|hockey|jockey|donkey|whiskey|turnkey|hotkey|okey|passkey)$/;
 // keys that open something, by the word before them; any other "…Key" is a name for a thing (sortKey, translationKey)
 const OPENS = /^(?:api|app|access|secret|private|auth|client|encryption|signing|signature|license|licence|service|master|ssh|account|subscription|shared|admin|server|security|webhook)$/;
@@ -63,51 +64,134 @@ function counts(kind, value, { exact = false, alone = false } = {}) {
 }
 
 const PAIR = /(?<![A-Za-z0-9_.-])(--?)?([A-Za-z_][\w.-]{0,80})(\\?["'])?([ \t]*)(:=|=>|[:=|])([ \t]*)(\\?["'])?/g;
-function pairs(text, found) {
-  for (const m of text.matchAll(PAIR)) {
+// the text of a line on its own that could be a value: one word, out of its quotes, no key of its own
+const WORD_LINE = /^[ \t]*(?:[-*>][ \t]+)?(\\?["'`])?([^\s"'`\\]{4,2000})(?:\\?["'`])?[ \t]*[}\],;]{0,9}[ \t]*\r?$/;
+// looks like something a person signs in with: letters and digits that are no plain name with a number; loose: next to an e-mail address
+const typed = (v, loose = false) => { const x = v.replace(/[.,;:)\]]+$/, ''); return x.length >= 6 && !/\/|\.(?:md|js|ts|tsx|json|png|jpe?g|webm|mp4|log|txt|html?|zip|ya?ml|feature)$/i.test(x) && !nothing(x) && !/^[a-z][a-z\d+.-]*:|^[/@#]|@[\w-]+\.|^\d[\d.,:TZ-]*$|^v?\d+(?:\.\d+)+/i.test(x) && !/^(?:iphone|ipad|ios|android|pixel|galaxy|mac|windows|chrome|safari|firefox|edge|node|build|version|step|page|order|ticket|h\d)/i.test(x) && mixed(x) && (randomish(x) || (/[!@#$%^&*?+=]/.test(x) && !/[(){}<>/]/.test(x)) || (loose && !/[/(){}<>]/.test(x))); };
+const ADDRESS = '[\\w.+-]{1,64}@[\\w-]{1,60}(?:\\.[\\w-]{1,30}){1,4}';
+const SIGN_IN = new RegExp(`(?<![\\w./-])(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|login|creds?|credentials|user(?:name)?|account)(?![\\w./-])[ \\t]*:?[ \\t]*(?:(?:as|is|with|using)[ \\t]+)?([^\\s/:|]{1,100})(?:[ \\t]*/[ \\t]*|[ \\t]+(?:with|using|and)[ \\t]+)([^\\s"'|]{6,200})`, 'gi');
+const MAIL_AND = new RegExp(`(?<![\\w.+-])${ADDRESS}(?:(:)|[ \\t]{1,4}(?:[:/|]|with|and)[ \\t]{1,4}|/)([^\\s"'|]{6,200})`, 'gi');
+const SHORT = /(?<![\w./-])(pw|creds?|credentials|logins?|mot de passe|mdp)[ \t]*(?:[:=]|[ \t])[ \t]*["'`]?([^\s"'`|]{6,200})/gi;
+const CARD = /(?<![\w.-])\d(?:[ -]?\d){12,18}(?![\w-])/g; const CARD_CODE = /\b(?:cvc2?|cvv2?|csc|cid|security code)\b[^\w\n]{0,8}(?:is |code )?\d{3,4}(?!\d)/i;
+const luhn = (v) => { let n = 0; [...v.replace(/\D/g, '')].reverse().forEach((c, i) => { let x = +c; if (i % 2) { x *= 2; if (x > 9) x -= 9; } n += x; }); return n > 0 && n % 10 === 0; };
+const attr = (tag, name) => new RegExp(`[\\s"']${name}\\s{0,9}=\\s{0,9}(?:"([^"]{0,2000})"|'([^']{0,2000})'|([^\\s"'>]{1,2000}))`, 'i').exec(tag)?.slice(1).find((x) => x !== undefined) ?? '';
+const plainCell = (v) => v.replace(/<[^<>]{0,300}>|\*\*|`/g, '').trim();
+const keyCell = (v) => { const w = plainCell(v).replace(/:$/, ''); return /^[\w .-]{2,60}$/.test(w) && w.split(' ').length < 4 ? w : null; };
+const cellHas = (kind, v) => !/\s/.test(v) && /\d|[^\w-]/.test(v) && counts(kind, v, { exact: true });
+// a table whose heading names a secret: its column
+function columns(rows, add) { const heads = (rows[0] ?? []).map((h) => { const k = keyCell(h); return k && kindOf(k.replace(/ /g, '_')); }); heads.forEach((k, i) => { if (k) for (const x of rows.slice(1)) { const v = plainCell(x[i] ?? ''); if (v.length >= 6 && mixed(v) && !/^[\d:.TZ-]+$/.test(v) && cellHas(k, v)) add(keyCell(rows[0][i]), v); } }); }
+
+// add(name, value) for each value that stands beside a key; from, to: only what begins there (the rest is another piece's)
+function pairs(text, add0, from = 0, to = Infinity) {
+  let at = 0; const add = (name, value) => add0(name, value); const all = function* (re) { for (const m of text.matchAll(re)) { at = m.index; if (at >= to) return; if (at >= from) yield m; } };
+  const found = { add: (name, value) => add(name, value) };
+  for (const m of all(PAIR)) {
     const kind = kindOf(m[2]); if (!kind) continue;
-    const from = m.index + m[0].length; const eol = text.indexOf('\n', from); const line = text.slice(from, Math.min(eol < 0 ? text.length : eol, from + 4000));
-    const table = m[5] === '|'; const quote = m[7]; let v; let exact = false; let alone = false;
+    const begin = m.index + m[0].length; const near = text.slice(begin, begin + 4000); const eol = near.indexOf('\n'); const line = eol < 0 ? near : near.slice(0, eol);
+    const table = m[5] === '|'; const quote = m[7]; let v;
+    if (!quote && !table && eol >= 0 && /^[ \t]*(?:[|>][-+]?)?\**[ \t]*\r?$/.test(line)) { // nothing after it: the line below
+      const next = near.slice(eol + 1); const w = WORD_LINE.exec(next.slice(0, (next.indexOf('\n') + 1 || next.length + 1) - 1)); const mine = w && !/^[\w.-]+[:=]/.test(w[2]) && !/^[a-z]+:\/\//i.test(w[2]);
+      if (mine && (w[1] ? counts(kind, w[2], { exact: true }) : randomish(w[2]) || (kind === 'pass' && typed(w[2])))) found.add(m[2], w[2]);
+      continue;
+    } let exact = false; let alone = false;
     if (quote) { const end = line.indexOf(quote); v = end < 0 ? line : line.slice(0, end); exact = true; }
     else if (table) { v = line.split('|')[0].trim(); if (!/\d|[^\w\s-]/.test(v)) continue; exact = !/\s/.test(v); }
     else {
       const rest = line.replace(/\s+#\s.*$/, '').trim(); alone = !/\s/.test(rest);
-      if (/cookie|authorization/i.test(m[2]) && m[5] === ':') { v = rest; } else v = rest.split(/[\s&;,"'<>)\]}|]/)[0];
+      if (/cookie|authorization/i.test(m[2]) && m[5] === ':' && !m[3]) { v = rest; } else v = rest.split(/[\s&;,"'<>)\]}|]/)[0];
       exact = (m[5] !== ':' && !m[4] && !m[6]) || (partsOf(m[2]).length > 1 && alone) || (m[5] === ':' && !m[6] && !!m[3]);
     }
-    if (counts(kind, v, { exact, alone })) found.add(m[2]);
+    if (counts(kind, v, { exact, alone })) found.add(m[2], v);
   }
   // --password value, "password is value", "the password value works"
-  for (const m of text.matchAll(/(?<![\w-])--([A-Za-z][\w-]{0,60})[ \t]+(["']?)([^\s"']+)\2/g)) { const kind = kindOf(m[1]); if (kind && !m[3].startsWith('-') && counts(kind, m[3], { exact: kind !== 'weak' && (m[2] || mixed(m[3])) })) found.add(m[1]); }
-  for (const m of text.matchAll(/\b(password|passcode|passwd|secret|token|api key|pin)\s+(?:is\s+|was\s+)?["']?([^\s"',;]{4,200})/gi)) if (/^pin$/i.test(m[1]) ? /^\d{4,8}\W?$/.test(m[2]) : mixed(m[2]) && (randomish(m[2].replace(/[.)]+$/, '')) || (PASS.test(m[1].toLowerCase()) && /^[A-Za-z]+[^A-Za-z\s]*\d+\W?$/.test(m[2]) && m[2].length >= 7))) found.add(m[1]);
+  for (const m of all(/(?<![\w-])--([A-Za-z][\w-]{0,60})[ \t]{1,99}(["']?)([^\s"']{1,2000})\2/g)) { const kind = kindOf(m[1]); if (kind && !m[3].startsWith('-') && counts(kind, m[3], { exact: kind !== 'weak' && (m[2] || mixed(m[3])) })) found.add(m[1], m[3]); }
+  for (const m of all(/\b(password|passcode|passwd|secret|token|api key|pin)\s{1,99}(?:is\s{1,99}|was\s{1,99})?["']?([^\s"',;]{4,200})/gi)) if (/^pin$/i.test(m[1]) ? /^\d{4,8}\W?$/.test(m[2]) : mixed(m[2]) && (randomish(m[2].replace(/[.)]+$/, '')) || (PASS.test(m[1].toLowerCase()) && /^[A-Za-z]+[^A-Za-z\s]*\d+\W?$/.test(m[2]) && m[2].length >= 7))) found.add(m[1], m[2]);
   // a header or cookie kept as {"name": …, "value": …}, an XML element
-  for (const m of text.matchAll(/\\?"name\\?"\s*:\s*\\?"([\w.-]{1,80})\\?"\s*,\s*\\?"value\\?"\s*:\s*\\?"([^"\\\n]{1,4000})/g)) { const k = kindOf(m[1]); if (k && counts(k, m[2], { exact: true })) found.add(m[1]); }
-  for (const m of text.matchAll(/\\?"value\\?"\s*:\s*\\?"([^"\\\n]{1,4000})\\?"\s*,\s*\\?"name\\?"\s*:\s*\\?"([\w.-]{1,80})/g)) { const k = kindOf(m[2]); if (k && counts(k, m[1], { exact: true })) found.add(m[2]); }
-  for (const m of text.matchAll(/<([A-Za-z_][\w:.-]{0,80})(?:\s[^<>]{0,500})?>([^<>\n]{4,1000})<\/\1>/g)) { const k = kindOf(m[1]); if (k && counts(k, m[2], { exact: true })) found.add(m[1]); }
+  for (const m of all(/\\?"name\\?"\s{0,99}:\s{0,99}\\?"([\w.-]{1,80})\\?"\s{0,99},\s{0,99}\\?"value\\?"\s{0,99}:\s{0,99}\\?"([^"\\\n]{1,4000})/g)) { const k = kindOf(m[1]); if (k && counts(k, m[2], { exact: true })) found.add(m[1], m[2]); }
+  for (const m of all(/\\?"value\\?"\s{0,99}:\s{0,99}\\?"([^"\\\n]{1,4000})\\?"\s{0,99},\s{0,99}\\?"name\\?"\s{0,99}:\s{0,99}\\?"([\w.-]{1,80})/g)) { const k = kindOf(m[2]); if (k && counts(k, m[1], { exact: true })) found.add(m[2], m[1]); }
+  for (const m of all(/<([A-Za-z_][\w:.-]{0,80})(?:\s[^<>]{0,500})?>([^<>\n]{4,1000})<\/\1>/g)) { const k = kindOf(m[1]); if (k && counts(k, m[2], { exact: true })) found.add(m[1], m[2]); }
+  // what people write for a sign-in: "pw: …", "creds: a/…", "login a / …", "a@b.c:…", "log in as a with …"
+  for (const m of all(SHORT)) { const v = m[2].split('/').at(-1); if (typed(v)) found.add(m[1], v); }
+  for (const m of all(SIGN_IN)) if (typed(m[2])) found.add('a sign-in', m[2]);
+  for (const m of all(MAIL_AND)) if (typed(m[2], !!m[1])) found.add('a sign-in', m[2]);
+  for (const m of all(CARD)) if (luhn(m[0]) && CARD_CODE.test(text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 120))) found.add('\0a card number with its code', m[0]);
+  // a page: a filled-in field, a cell after its name, a column under its name
+  if (text.includes('<')) {
+    for (const m of all(/<input\b[^<>]{1,3000}/gi)) { const v = attr(m[0], 'value'); const type = attr(m[0], 'type').toLowerCase(); if (!v || /^(?:submit|button|reset|checkbox|radio|image|range|date)$/.test(type)) continue; for (const n of [attr(m[0], 'name'), attr(m[0], 'id'), type === 'password' ? 'password' : '']) { const k = n && kindOf(n); if (k && counts(k, v, { exact: true })) { found.add(n, v); break; } } }
+    for (const m of all(/<(t[dh]|dt)\b[^<>]{0,300}>((?:[^<>]|<\/?(?:b|strong|em|i|code|span|p|div|label)\b[^<>]{0,200}>){1,300}?)<\/\1>\s{0,99}<(t[dh]|dd)\b[^<>]{0,300}>((?:[^<>]|<\/?(?:b|strong|em|i|code|span|p|div|pre)\b[^<>]{0,200}>){1,2000}?)<\/\3>/gi)) { const n = keyCell(m[2]); const k = n && kindOf(n.replace(/ /g, '_')); if (k && cellHas(k, plainCell(m[4]))) found.add(n, plainCell(m[4])); }
+    for (const m of all(/<table\b[^<>]{0,300}>/gi)) columns(text.slice(m.index, m.index + 20000).split(/<\/table>/i)[0].split(/<tr\b[^<>]{0,300}>/i).slice(1, 60).map((x) => x.split(/<t[dh]\b[^<>]{0,300}>/i).slice(1).map((c) => c.split(/<\/t[dh]>/i)[0])), (n, v) => found.add(n, v));
+  }
+  if (text.includes('|')) for (const m of all(/^[ \t]*\|([^\n]{3,1000})\n[ \t]*\|[ \t:|-]{3,1000}\n/gm)) { const cells = (l) => l.replace(/\|\s*$/, '').split('|'); const rest = text.slice(m.index + m[0].length, m.index + m[0].length + 20000).split('\n'); const end = rest.findIndex((l) => !/^[ \t]*\|/.test(l)); columns([cells(m[1]), ...rest.slice(0, end < 0 ? 60 : Math.min(end, 60)).map((l) => cells(l.trim().slice(1)))], (n, v) => found.add(n, v)); }
 }
 const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 
-// known: values that are secret in this project, [{ name, value }], matched as they are.
-function secretsIn(text, known = []) {
+// The project's own values and the ways they may be written. A value that is one plain word counts only on its own, or a
+// longer word that has it inside would; any other one is found in capitals, inside a longer run, URL-encoded and in base64.
+const alnum = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
+const forms = new WeakMap();
+function formsOf(k) {
+  let f = forms.get(k); if (f) return f; const low = k.value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
+  const json = JSON.stringify(k.value).slice(1, -1); const parts = [];
+  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(k.value)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
+  f = { low, strong, json: json === k.value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
+}
+const decode = (t) => t.replace(/(?:%[0-9a-f]{2}){1,2000}/gi, (x) => { try { return decodeURIComponent(x); } catch { return x; } });
+function knownFinds(raw, known, hit) {
+  if (!known.length) return; const low = raw.toLowerCase(); const views = [[low, raw]];
+  if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
+  if (/\*\*|`/.test(raw)) views.push([low.replace(/\*\*|`/g, ''), null]);
+  for (const k of known) {
+    const f = formsOf(k); let done = false;
+    for (const [v, own] of views) { for (const w of f.json ? [f.low, f.json] : [f.low]) for (let i = v.indexOf(w); i >= 0 && !done; i = v.indexOf(w, i + 1)) if (f.strong || (!alnum(v[i - 1]) && !alnum(v[i + w.length]))) { done = true; hit(`the value of ${k.name}`, own ? own.slice(i, i + w.length) : null); } if (done) break; }
+    if (!done) for (const b of f.b64) if (raw.includes(b)) { hit(`the value of ${k.name}`, b); break; }
+  }
+}
+// What is in one piece of text; hit(what, value) per find. from, to: as in pairs.
+function finds(raw, known, hit, from, to) {
+  knownFinds(raw, known, hit);
+  for (const [re, what] of SHAPES) { const m = re.exec(raw); if (m) hit(what, m[0]); }
+  for (const m of raw.matchAll(/\bbearer\s{1,99}([\w.~+/-]{8,4000}=*)/gi)) if (randomish(m[1])) { hit('a bearer token', m[1]); break; }
+  for (const m of raw.matchAll(/\bbasic\s{1,99}([A-Za-z0-9+/]{8,4000}={0,2})/gi)) if (/^[\x20-\x7e]+:[\x20-\x7e]+$/.test(Buffer.from(m[1], 'base64').toString('latin1'))) { hit('a basic sign-in', m[1]); break; }
+  const bare = (t) => t.replace(/\*\*|`/g, ''); const plain = bare(raw).replace(/\uff1a/g, ':'); const moved = (n) => (n && n !== Infinity ? bare(raw.slice(0, n)).length : n);
+  const say = (key, value) => {
+    if (key[0] === '\0') return hit(key.slice(1), value); if (key === 'a sign-in') return hit('a user name with its password', value);
+    const name = known.reduce((t, x) => t.split(x.value).join('••••••'), key).slice(0, 80); if (!secretsNamed(name)) hit(`a value for ${name}`, value);
+  };
+  pairs(plain, say, moved(from), moved(to));
+  if (/\\"\s{0,9}:\s{0,9}(?:\\r)?\\n/.test(plain)) pairs(plain.replace(/\\r/g, '').replace(/\\n/g, '\n').replace(/\\"/g, '"'), say); // JSON kept as a string, its value on the next line
+}
+const PIECE = 32_000; const BEFORE = 200; const AFTER = 4200; const LATE = 'it could not be checked for secrets in time';
+// known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find.
+function secretsIn(text, known = [], { until = Infinity } = {}) {
   const raw = String(text ?? '').replace(INVISIBLE, ''); if (!raw) return [];
-  const out = new Set();
-  for (const k of known) for (let i = raw.indexOf(k.value); i >= 0; i = raw.indexOf(k.value, i + 1)) if (!/[A-Za-z0-9]/.test(raw[i - 1] ?? '') && !/[A-Za-z0-9]/.test(raw[i + k.value.length] ?? '')) { out.add(`the value of ${k.name}`); break; }
-  for (const [re, what] of SHAPES) if (re.test(raw)) out.add(what);
-  for (const m of raw.matchAll(/\bbearer\s+([\w.~+/-]{8,}=*)/gi)) if (randomish(m[1])) { out.add('a bearer token'); break; }
-  for (const m of raw.matchAll(/\bbasic\s+([A-Za-z0-9+/]{8,}={0,2})/gi)) if (/^[\x20-\x7e]+:[\x20-\x7e]+$/.test(Buffer.from(m[1], 'base64').toString('latin1'))) { out.add('a basic sign-in'); break; }
-  const keys = new Set(); pairs(raw.replace(/\*\*|`/g, ''), keys);
-  for (const k of keys) { const name = known.reduce((t, x) => t.split(x.value).join('••••••'), k).slice(0, 80); if (!secretsNamed(name)) out.add(`a value for ${name}`); }
+  const out = new Set(); const hit = (what) => { out.add(what); };
+  if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity);
+  else for (let i = 0; i < raw.length && out.size < 10; i += PIECE) {
+    if (Date.now() > until) { out.add(LATE); break; }
+    const at = Math.max(0, i - BEFORE);
+    finds(raw.slice(at, i + PIECE + AFTER), known, hit, i - at, i - at + PIECE);
+  }
   return [...out].slice(0, 10);
 }
 // a "key" that is itself a token (a long random run before "=") is not repeated
 const secretsNamed = (name) => name.length > 40 && randomish(name);
+// A text to show in a line or a notification: the values in it covered; all of it, when what is left still has one.
+function hideSecrets(text, known = []) {
+  if (typeof text !== 'string' || !secretsIn(text, known).length) return text;
+  let t = text.replace(INVISIBLE, ''); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
+  return secretsIn(t, known).length ? '•••••• (not shown: it has a secret)' : t;
+}
 
-function secretsInFile(file, known = []) {
+const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
+const IN_TIME = 2000; // ms for a file, or for all of a draft's
+function secretsInFile(file, known = [], { until = Date.now() + IN_TIME } = {}) {
   if (!TEXT_FILE.test(file)) return [];
   let b; try { b = fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; }
-  let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8').replace(/\0/g, '');
-  if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&quot;|&#34;|&#x22;/gi, '"').replace(/&amp;/g, '&');
-  const out = secretsIn(t, known);
+  if (Date.now() > until || b.length > 200e6) return [LATE];
+  if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
+  let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); if (t.includes('\0')) t = t.replace(/\0/g, '');
+  if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&(quot|#34|#x22|#39|#x27|apos|lt|gt|nbsp|amp);/gi, (x, n) => (/^(?:lt|gt)$/i.test(n) ? x : HTML[n.toLowerCase()])); // < and > stay as they are: the page's own tags are told by them
+  const out = secretsIn(t, known, { until });
   if (/\.(?:csv|tsv)$/i.test(file)) { // a column of secrets: the key is the heading
     const rows = t.split(/\r?\n/).filter(Boolean); const by = ['\t', ';', ','].find((x) => rows[0]?.includes(x)) ?? ','; const cells = (r) => r.split(by).map((x) => x.trim().replace(/^"|"$/g, ''));
     cells(rows[0] ?? '').forEach((h, i) => { const k = kindOf(h); if (k && rows.slice(1).some((r) => counts(k, cells(r)[i] ?? '', { exact: true }))) out.push(`a value for ${h}`); });
@@ -116,30 +200,47 @@ function secretsInFile(file, known = []) {
 }
 
 // The values of a project's own env files that are secrets: by the variable's name, or because the value looks random.
-// Addresses, names, modes and numbers are left out, or an ordinary comment would be held. Read each time, kept nowhere.
-const SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'test-results', 'playwright-report']);
-function envSecrets(repo) {
-  const files = []; const look = (dir, depth) => {
-    let list = []; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of list) {
-      if (/^\.env(?:\.|$)/.test(e.name) && !e.isDirectory()) { if (!/\.(?:example|sample|template|dist)$/i.test(e.name)) files.push(path.join(dir, e.name)); }
-      else if (depth > 0 && e.isDirectory() && !e.name.startsWith('.') && !SKIP.has(e.name)) look(path.join(dir, e.name), depth - 1);
+// Addresses, names, modes, numbers and ordinary words are left out, or an ordinary comment would be held. Read each time,
+// kept nowhere. .env* and NAME.env, up to six folders down and 4000 folders in all, the nearest first; links to folders
+// are not followed. unread: gets the name of each one that is there and could not be read.
+const SKIP = new Set(['node_modules', 'bower_components', 'dist', 'build', 'out', 'coverage', 'vendor', 'test-results', 'playwright-report', '.git', '.hg', '.svn', '.achilles', '.claude', '.cache', '.next', '.venv', 'venv', 'Pods', 'DerivedData']);
+const ENV_FILE = /^\.env|\.env(?:\.[\w-]+)*$/i; const ENV_SAMPLE = /(?:^|[._-])(?:example|sample|template|dist|tpl)(?:[._-]|$)/i;
+const ORDINARY = new Set(('about access account accounts address admin administrator amount android apple application banana basket booking brand browser button cancel card cart chrome checkout city click client code company confirm contact continue country coupon courier credit customer customers debit default delivery demo deposit desktop device discount display driver dutch email england english error expected firefox france french germany german google guest guests hello home image invoice ireland iphone italian italy item items klarna language laptop link login logout loyalty manager menu merchant message mobile money netherlands number office online order orders overview page partner payment payments paypal person phone platform please price prices pricing privacy product products profile project promo purchase receipt refund register release request restaurant result results retail return review safari sales sample screen search select seller service settings shipping shop shops sign signin sign-in spain spanish staging start status step stock store stores submit summary support tablet terms test tester testing tests ticket total traveller user users visitor voucher vouchers wallet webshop website welcome window windows world').split(' '));
+const ordinary = (v) => v.toLowerCase().split(/[\s_-]+/).every((w) => ORDINARY.has(w) || WORDS.has(w));
+// an env file's lines; a quoted value may go on over the next ones
+function envPairs(t) {
+  const lines = t.replace(/^\uFEFF/, '').split(/\r?\n/); const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*?)\s*$/.exec(lines[i]); if (!m) continue;
+    const q = /^(['"`])(.*?)\1(?:\s+#.*)?$/.exec(m[2]); if (q) { out.push([m[1], q[2]]); continue; }
+    const open = /^['"`]/.exec(m[2])?.[0]; let end = -1;
+    if (open) for (let k = i + 1; k < lines.length && k < i + 400; k += 1) { if (lines[k].includes(open)) { end = new RegExp(`^[^${open}]*${open}\\s*(?:#.*)?$`).test(lines[k]) ? k : -1; break; } }
+    if (end > 0) { out.push([m[1], [m[2].slice(1), ...lines.slice(i + 1, end), lines[end].slice(0, lines[end].indexOf(open))].join('\n')]); i = end; } else out.push([m[1], m[2].replace(/\s+#.*$/, '').replace(/^['"`]/, '')]);
+  }
+  return out;
+}
+function envSecrets(repo, unread = []) {
+  const files = []; let level = repo ? [repo] : []; let seen = 0;
+  for (let depth = 0; depth <= 6 && level.length; depth += 1) {
+    const next = [];
+    for (const dir of level) {
+      if ((seen += 1) > 4000) break;
+      let list = []; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of list) { if (e.isDirectory()) { if (!SKIP.has(e.name)) next.push(path.join(dir, e.name)); } else if (ENV_FILE.test(e.name) && !ENV_SAMPLE.test(e.name)) files.push(path.join(dir, e.name)); }
     }
-  };
-  if (repo) look(repo, 2);
+    level = next;
+  }
   const out = new Map();
+  const take = (name, value, kind) => { if (value.length < 6 || hollow(value) || ordinary(value) || /^[\d.,:]+$/.test(value) || /^[^\s@]+@[^\s@]+$/.test(value) && kind !== 'pass') return; if (kind === 'pass' || kind === 'open' ? true : randomish(value) && !/_ID$/i.test(name)) if (!out.has(value)) out.set(value, name); };
   for (const f of files) {
-    let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch { continue; }
-    for (const line of t.split(/\r?\n/)) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/.exec(line); if (!m) continue;
-      const q = /^(['"])(.*?)\1(?:\s+#.*)?$/.exec(m[2]); let value = q ? q[2] : m[2].replace(/\s+#.*$/, '');
-      const inUrl = /^[a-z][\w+.-]*:\/\/[^\s/:@]+:([^\s/@]+)@/i.exec(value); if (inUrl) value = inUrl[1]; else if (/^[a-z]+:\/\//i.test(value)) continue;
-      const kind = inUrl ? 'pass' : kindOf(m[1]);
-      if (value.length < 6 || hollow(value) || /^[\d.,:]+$/.test(value) || /^[^\s@]+@[^\s@]+$/.test(value) && kind !== 'pass') continue;
-      if (kind === 'pass' || kind === 'open' ? true : randomish(value) && !/_ID$/i.test(m[1])) if (![...out.values()].includes(value)) out.set(`${m[1]}\n${value}`, value);
+    let t = ''; try { const st = fs.statSync(f); if (!st.isFile()) continue; if (st.size > 2e6) throw new Error('too big'); t = fs.readFileSync(f, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') unread.push(path.relative(repo, f)); continue; }
+    for (const [name, whole] of envPairs(t)) {
+      let value = whole; const inUrl = /^[a-z][\w+.-]*:\/\/[^\s/:@]+:([^\s/@]+)@/i.exec(value); if (inUrl) value = inUrl[1]; else if (/^[a-z]+:\/\//i.test(value)) continue;
+      const kind = inUrl ? 'pass' : kindOf(name); take(name, value, kind);
+      const parts = value.split(/\n|\\n/); if (parts.length > 1) for (const x of parts) if (randomish(x.trim()) && x.trim().length >= 12) take(name, x.trim(), kind); // a key's lines
     }
   }
-  return [...out].map(([k, value]) => ({ name: k.split('\n')[0], value }));
+  return [...out].map(([value, name]) => ({ name, value }));
 }
 
-module.exports = { secretsIn, secretsInFile, envSecrets, TEXT_FILE };
+module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME, TEXT_FILE };
