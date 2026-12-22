@@ -54,7 +54,7 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
 // Steps: a list, or a "steps" / "to reproduce" line with something after it that is not the next heading.
 const hasSteps = (body) => /^\s*(?:\d+[.)]|[-*•])\s+\S/m.test(body) || /(?:\bsteps?\b[^\n:]*|\breproduc\w*\b[^\n:]*)(?::\**|\n)\s*(?!\**(?:expected|actual)\b)\S/i.test(body) || /\b(?:to reproduce|repro(?:duction)?)\b[ ,]+\w+/i.test(body);
 const ABOUT = 0.5;
-const about = (title, j) => { const w = wordsOf(title); const h = j?.handover; return w.length ? share(w, [j?.summary, j?.claim, j?.question, j?.actual, j?.expected, typeof h === 'string' ? h : h?.claim].filter((x) => typeof x === 'string').join(' ')) : 0; };
+const about = (title, j) => { const w = wordsOf(title); return w.length ? share(w, [j?.summary, j?.claim, j?.question, j?.actual, j?.expected].filter((x) => typeof x === 'string').join(' ')) : 0; };
 
 // A text that names a file which does not go with it, or points at its attachments when one of them was refused.
 const FILE = /[\w@-][\w@.-]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html|log|txt|json|csv)\b/gi;
