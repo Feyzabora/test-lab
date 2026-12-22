@@ -11,8 +11,8 @@ module.exports = function startJira() {
   const writes = []; const seen = [];
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // lost.<what>: the write is done but its answer never arrives (the connection is cut)
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0 };
-  const attached = {}; let onWrite = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 };
+  const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; }); req.on('end', async () => {
       const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
@@ -44,7 +44,7 @@ module.exports = function startJira() {
         issues[key] = { key, id: String(n), fields: { summary: f.summary, status: { name: 'To Do' }, issuetype: { name: f.issuetype.name }, parent: f.parent ? { key: f.parent.key } : undefined, labels: f.labels ?? [], updated: '2026-12-14T10:00:00.000+0000', created: '2026-12-14T10:00:00.000+0000', assignee: null, description: f.description } };
         writes.push({ kind: 'issue', key, type: f.issuetype.name, parent: f.parent?.key ?? null, summary: f.summary, labels: f.labels ?? [] }); if (await wrote('issue')) return; return send(201, { key, id: String(n) });
       }
-      if (p === '/rest/api/3/issueLink' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'link', type: b.type.name, from: b.outwardIssue.key, to: b.inwardIssue.key }); return send(201); }
+      if (p === '/rest/api/3/issueLink' && req.method === 'POST') { const b = JSON.parse(body); await onLink?.(); if (fails.link > 0) { fails.link -= 1; return send(503, { errorMessages: ['Jira is busy. Try again.'] }); } writes.push({ kind: 'link', type: b.type.name, from: b.outwardIssue.key, to: b.inwardIssue.key }); if (await wrote('link')) return; return send(201); }
       const at = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)\/attachments$/);
       if (at && req.method === 'POST' && fails.attach > 0) { fails.attach -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (at && req.method === 'POST') { const name = (body.match(/filename="([^"]+)"/) ?? [])[1] ?? '?'; writes.push({ kind: 'attachment', key: at[1], name, token: req.headers['x-atlassian-token'] }); (attached[at[1]] ??= []).push({ filename: name, created: new Date().toISOString() }); if (await wrote('attach')) return; return send(200, [{ filename: name }]); }
@@ -59,7 +59,7 @@ module.exports = function startJira() {
         if (fails.search > 0 && /summary ~|linkedIssues/.test(jql)) { fails.search -= 1; return send(400, { errorMessages: ['The search is not available.'] }); }
         let list = Object.values(issues);
         if (/statusCategory != Done/.test(jql)) list = list.filter((i) => i.fields.status.name !== 'Done');
-        const li = jql.match(/linkedIssues\("([^"]+)"\)/); if (li) list = list.filter((i) => i.fields.parent?.key === li[1] || writes.some((w) => w.kind === 'link' && [w.from, w.to].includes(li[1]) && [w.from, w.to].includes(i.key)));
+        const li = jql.match(/linkedIssues\("([^"]+)"\)/); if (li) list = list.filter((i) => i.key !== li[1]).filter((i) => i.fields.parent?.key === li[1] || writes.some((w) => w.kind === 'link' && [w.from, w.to].includes(li[1]) && [w.from, w.to].includes(i.key)));
         const st = jql.match(/status in \(([^)]*)\)/); if (st) { const names = [...st[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.status.name)); }
         const ty = jql.match(/issuetype in \(([^)]*)\)/); if (ty) { const names = [...ty[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.issuetype.name)); }
         const ty1 = jql.match(/issuetype = "([^"]+)"/); if (ty1) list = list.filter((i) => i.fields.issuetype.name === ty1[1]);
@@ -74,7 +74,7 @@ module.exports = function startJira() {
       const m = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)(\/comment|\/transitions)?$/);
       if (m && issues[m[1]]) {
         const i = issues[m[1]];
-        if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i, fields: { ...i.fields, attachment: attached[m[1]] ?? [] } });
+        if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i, fields: { ...i.fields, attachment: attached[m[1]] ?? [], issuelinks: writes.filter((w) => w.kind === 'link' && [w.from, w.to].includes(m[1])).map((w) => ({ type: { name: w.type }, ...(w.from === m[1] ? { inwardIssue: { key: w.to } } : { outwardIssue: { key: w.from } }) })) } });
         if (m[2] === '/comment' && req.method === 'GET') return send(200, { comments: [...writes.filter((w) => w.kind === 'comment' && w.key === m[1]).map((w) => ({ author: { displayName: 'Test Lab' }, created: w.created ?? '2026-12-01T10:00:00.000Z', body: w.body })), { author: { displayName: 'Dev Person' }, created: '2026-11-30T09:00:00.000Z', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fixed in build 412, please retest the coupon path.' }] }] } }].reverse() });
         if (m[2] === '/comment' && req.method === 'POST' && fails.comment > 0) { fails.comment -= 1; return send(503, { errorMessages: ['Jira is busy. Try again.'] }); }
         if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body, created: new Date().toISOString() }); if (await wrote('comment')) return; return send(201, { id: String(9000 + writes.length) }); }
@@ -85,7 +85,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, fails, lost, attached, during: (fn) => { onWrite = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, fails, lost, attached, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

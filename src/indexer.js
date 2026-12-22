@@ -71,7 +71,8 @@ function parseEnv(text) {
   return out;
 }
 
-const configPath = () => path.join(os.homedir(), '.config', 'test-lab', 'config.json');
+// TEST_LAB_CONFIG: another file (the window checks use their own, so they never read the person's workspace)
+const configPath = () => process.env.TEST_LAB_CONFIG || path.join(os.homedir(), '.config', 'test-lab', 'config.json');
 
 function loadSettings(env = process.env) {
   const file = readJson(configPath()) ?? {};

@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, asTickets, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
@@ -29,7 +29,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -53,9 +53,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
-  // automatic posting carried over from an earlier Test Lab (or a file made to look like it): never without a word
-  for (const p of projects.carried) notify({ kind: 'alone', id: `carried:${p.id}:${Date.now()}`, target: { screen: 'settings' }, title: `${p.name}: Test Lab may post on its own`, body: 'Automatic posting is now four permissions, all on for this project. Change them in Settings → Permissions.' });
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // automatic posting from an earlier Test Lab is off now: said once, by name
+  if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -150,13 +150,20 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on } (or action
-  // 'proposed': the bug switch also covers proposed bugs, after an upgrade). Nothing that waits is sent by it.
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }. Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    if (![...ACTIONS, 'proposed'].includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
+    if (!ACTIONS.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
+  // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on
+  ipcMain.handle('studio-file-as-tickets', safe(async (pid) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const c = asTickets(p, await jiraFor(p).statuses(p.jira.projectKey)); if (!c.ok) return c;
+    const r = projects.save(c.project); if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
@@ -183,7 +190,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
-  ipcMain.handle('studio-on', P((pid, on) => { if (on && !canRun()) return { ok: false, error: whyNot() }; return pipeline.setOn(pid, !!on); }));
+  ipcMain.handle('studio-on', P((pid, on) => {
+    // one switch: where the coordinator works this project's tickets, auto-run is that session's ticket watcher
+    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
+    if (on && !canRun()) return { ok: false, error: whyNot() }; return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
