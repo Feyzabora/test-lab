@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, routineOn, ACTIONS } = require('./projects');
 const { needOf } = require('./device');
-const { createPhones } = require('./phones');
+const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place');
 const { routineAnswer, routineBrief, keptSubject } = require('./routine');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt } = require('./doubts');
@@ -274,6 +274,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // devices: { dir(): the coordination folder with the phones' leases, adb(): the phones adb sees }. onRelease(e): a ticket
   // or a phone was let go; onAutoRun(): a switch changed.
   const released = (e) => { try { onRelease({ at: now(), ...e }); } catch { /* news for the coordinator, never in the way */ } };
+  const places = createPlaces({ root: devices?.places ?? null, adb: devices?.adbBin });
   const phones = createPhones({ ...(devices ?? {}), beatMs: T.beat, graceMs: T.grace, onRelease: ({ udid, project, reason, ticket }) => released({ type: 'device-released', udid, project, reason: `${ticket}: ${reason}` }) });
   const startedAt = Date.now(); // what was proposed before this start is never filed on its own
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
@@ -484,6 +485,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
   // them no longer tracked or stoppable.
   const starting = new Map(); // pid -> key being started
+  const aside = new Set(); // the ticket assistant's places, one per session
   const holder = (key) => { try { return heldElsewhere(key) || null; } catch { return null; } };
   // a ticket the coordinator holds waits in the queue with the reason; it is not failed
   const noteHeld = (pid, key, why) => { const t = load(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { st.tickets[key].error = why; }); };
@@ -513,7 +515,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const outDir = path.join(dir, pid, 'out', runId);
     const env = envOf(project);
     // the phone comes first: without its lease nothing is started and nothing is written down
-    let slot = null; const desk = phones.open({ holder: runId, ticket: key, project: project.name, repo: project.repo, env, auto: () => autoOn(pid), onHeld: (udid) => usesPhone(pid, key, udid), onBlock: (b) => { usesPhone(pid, key, b.udid); if (slot && (b.lost || autoOn(pid))) cutRun(slot, b); } });
+    let slot = null; const place = places.open(runId, { env, adb: phones.on() }); const desk = phones.open({ holder: runId, place, ticket: key, project: project.name, repo: project.repo, env, auto: () => autoOn(pid), onHeld: (udid) => usesPhone(pid, key, udid), onBlock: (b) => { usesPhone(pid, key, b.udid); if (slot && (b.lost || autoOn(pid))) cutRun(slot, b); } });
     const need = phones.on() ? needFor(project, known ?? { key, summary: issue.summary }, stage, env) : null; let phone = null;
     if (need) { const got = await desk.takeAny(need.phones); if (!got.ok) { await desk.letGo(); noteHeld(pid, key, got.reason); return { ok: false, held: true, wait: { cause: got.cause, udid: got.udid, reason: got.reason }, error: got.reason }; } phone = got.phone; }
     const giveUp = async (error) => { live.delete(pid); await desk.letGo('the run could not start'); return { ok: false, error }; };
@@ -572,7 +574,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       const prompt = `${main}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
+      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
     } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
     slot.handle.done.then(async (r) => {
       log.end(); if (closed) return;
@@ -1045,7 +1047,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
 
   // phones an earlier Test Lab on this computer still held when it crashed
   const ownHolders = () => new Set(projects.all().projects.flatMap((p) => Object.values(load(p.id).tickets).flatMap((t) => [...(t.runs ?? []).map((x) => x.id), ...(t.desk ? [t.desk] : [])])));
-  const ready = phones.on() ? phones.leftovers(((mine) => (h) => mine.has(h))(ownHolders())).then((l) => { for (const e of l) released({ type: 'device-released', udid: e.udid, project: null, reason: `${e.ticket ?? e.holder}: Test Lab was closed while it was used` }); }) : Promise.resolve();
+  const swept = places.sweep(); // first what still runs, then its phones
+  const ready = phones.on() ? swept.then(() => phones.leftovers(((mine) => (h) => mine.has(h))(ownHolders()))).then((l) => { for (const e of l) released({ type: 'device-released', udid: e.udid, project: null, reason: `${e.ticket ?? e.holder}: Test Lab was closed while it was used` }); }) : swept;
   const timer = setInterval(tick, T.tick);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
@@ -1151,9 +1154,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     poll, run, tick, propose, leftovers: () => ready, isOn: (pid) => autoOn(pid),
     // The ticket assistant's place at the phones, for as long as one answer takes: the same lease, the same rules.
     desk(pid, key) {
-      const project = projects.get(pid); if (!project || !phones.on()) return { gate: null, letGo: async () => {} }; let desk = null;
-      const open = () => { const id = `${key}-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}-assistant`; update(pid, (st) => { if (st.tickets[key]) st.tickets[key].desk = id; }); return phones.open({ holder: id, ticket: key, project: project.name, repo: project.repo, env: envOf(project) }); };
-      return { gate: (command, x) => (desk ??= open()).gate(command, x), async letGo() { const d = desk; desk = null; await d?.letGo('the assistant answered'); } };
+      const project = projects.get(pid); if (!project) return { gate: null, env: {}, letGo: async () => {}, close: async () => {} }; let desk = null;
+      const place = places.open(`assistant-${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`, { env: envOf(project), adb: phones.on() }); aside.add(place); const close = async () => { aside.delete(place); await place.end(); }; if (!phones.on()) return { gate: null, env: place.env, letGo: async () => {}, close };
+      const open = () => { const id = `${key}-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}-assistant`; update(pid, (st) => { if (st.tickets[key]) st.tickets[key].desk = id; }); return phones.open({ holder: id, place: { hold: place.hold, drop: place.drop, end: async () => {}, endNow() {} }, ticket: key, project: project.name, repo: project.repo, env: envOf(project) }); };
+      return { env: place.env, close, gate: (command, x) => (desk ??= open()).gate(command, x), async letGo() { const d = desk; desk = null; await d?.letGo('the assistant answered'); } };
     },
     // the person's approval; it takes its turn with what is being filed on its own for the same ticket
     post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
@@ -1221,7 +1225,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
     dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; delete t.wait; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.wait; t.tried = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { closed = true; clearInterval(timer); phones.closeNow(); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    close() { closed = true; clearInterval(timer); for (const x of aside) x.endNow(); phones.closeNow(); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
   };
 }
 
