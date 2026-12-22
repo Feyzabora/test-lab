@@ -76,8 +76,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
   // runtime with apiKey.
   function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onCommand = null, grants = [], onEvent, onTurnEnd }) {
     // onCommand(command, { cwd }): asked before every shell command, a subagent's too; { deny } refuses it. grants: calls (by
-    // their sig) the person allowed before the run was set aside: each is good once, for exactly that call.
-    const given = [...grants]; const sigOf = (name, x) => require('node:crypto').createHash('sha256').update(JSON.stringify([name, x])).digest('hex').slice(0, 32);
+    // their sig: for Bash the command itself) the person allowed before the run was set aside: each is good once, for exactly that call.
+    const given = [...grants]; const sigOf = (name, x) => require('node:crypto').createHash('sha256').update(JSON.stringify([name, name === 'Bash' ? String(x?.command ?? '') : x])).digest('hex').slice(0, 32);
     const no = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
     // Compared as real paths (macOS /var is /private/var; a root may be a symlink): a path not there yet is taken from

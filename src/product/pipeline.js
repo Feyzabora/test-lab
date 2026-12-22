@@ -254,7 +254,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
   const RELEASED = { posted: 'posted', rejected: 'you decided not to post it', stopped: 'stopped by you', paused: 'paused by you', failed: 'the run did not finish', interrupted: 'Test Lab was closed while it ran' };
   const update = (pid, fn) => {
-    const st = load(pid); if (closed) return st; // what ends with the app is sorted out at the next start
+    const st = load(pid);
     const had = Object.values(st.tickets).filter(inHandOf).map((t) => t.key); fn(st); save(pid, st);
     for (const key of had) if (!inHandOf(st.tickets[key])) { const t = st.tickets[key]; released({ type: 'ticket-released', key, project: projects.get(pid)?.name ?? null, reason: RELEASED[t?.state] ?? t?.state ?? 'gone' }); }
     return st;
@@ -463,7 +463,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const mask = masker(secretsOf(project));
     const onEvent = (raw) => {
       const ev = maskDeep(mask, raw);
-      if (log.writableEnded) return; // a late word from a session that has ended
+      if (closed || log.writableEnded) return; // a late word from a session that has ended; what ends with the app is sorted out at the next start
       log.write(`${JSON.stringify(ev)}\n`);
       if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });
       if (ev.kind === 'question' && answerRoutine(pid, slot, ev, log)) return;

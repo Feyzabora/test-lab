@@ -151,6 +151,11 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     }
     assert.deepEqual(kinds(since(n)).sort(), ['attachment', 'comment', 'issue', 'issue', 'move', 'pr-comment'], `${what}: ${kinds(since(n))}`); assert.equal(tk(L, b).state, 'posted', what); b.close();
   }
+  // the same with the window going while the writes are still under way: what arrived after that moment is recorded too
+  for (const auto of [true, false]) for (let stop = 0; stop < 6; stop += 1) {
+    const L = lab(auto ? ALL : null, { fail: true }); const n = jira.writes.length; let i = 0; const at = () => { if (i++ === stop) L.pipe.close(); }; if (auto) { jira.during(at); await runs(L).catch(() => {}); } else { await runs(L); jira.during(at); await L.pipe.post(L.pid, KEY, tk(L).draft.sha).catch(() => {}); }
+    await wait(60); jira.during(null); const b = L.open(); if (tk(L, b).state === 'awaiting-approval') await b.post(L.pid, KEY, tk(L, b).draft.sha); assert.deepEqual(kinds(since(n)).sort(), ['attachment', 'comment', 'issue', 'issue', 'move', 'pr-comment'], `closed during write ${stop + 1}, ${auto ? 'alone' : 'approved'}: ${kinds(since(n))}`); b.close();
+  }
   console.log('P4 closed at each of the 6 writes, alone or approved: nothing sent at the next start, and every part exactly once in the end');
 
   // P5 an answer that never came, and refusals: never sent twice
