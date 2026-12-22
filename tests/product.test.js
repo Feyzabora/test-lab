@@ -1412,5 +1412,19 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     assert.deepEqual(det.scenarios.find((x) => x.id === 'TCCK-000301').steps.length, 3, 'the ticket detail carries the steps to the window');
     console.log('20 scenario steps: recorded step/expected annotations first, else derived from step captions (labelled), else not recorded; hooks are no steps');
   }
+  // 21 the fresh-install check installs into a home of its own: Achilles' install script registers its folder in Claude
+  // Code's settings, and that must never be the owner's. A stand-in npm notes the environment it gets and stops there.
+  if (process.platform !== 'win32') {
+    const { spawnSync } = require('node:child_process'); const at = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-npm-')); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
+    fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nif (process.argv[2] === 'config') { console.log(${JSON.stringify(path.join(at, 'cache'))}); process.exit(0); }\nrequire('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: require('os').homedir(), claude: process.env.CLAUDE_CONFIG_DIR ?? null })); process.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
+    const got = JSON.parse(fs.readFileSync(seen, 'utf8')); const real = os.userInfo().homedir; assert.equal(got.args[0], 'ci');
+    const within = (p, root) => { const x = path.relative(root, p); return x === '' || (!x.startsWith('..') && !path.isAbsolute(x)); };
+    assert(/testlab-fresh-/.test(got.home) && !within(got.home, path.join(real, '.claude')) && got.home !== real, `npm ci runs in the home ${got.home}`); assert(got.claude && within(got.claude, got.home), `Claude Code's settings of npm ci: ${got.claude}`);
+    // and it refuses to start when either is the real one, also through a link
+    const { ownHome } = require('./own-home.js'); const base = path.join(at, 'base'); fs.mkdirSync(path.join(base, 'home', '.claude'), { recursive: true }); fs.symlinkSync(real, path.join(base, 'linked')); const good = { HOME: path.join(base, 'home'), CLAUDE_CONFIG_DIR: path.join(base, 'home', '.claude') };
+    assert.doesNotThrow(() => ownHome(good, base)); for (const bad of [{ HOME: real }, { HOME: path.join(base, 'linked') }, { HOME: undefined }, { CLAUDE_CONFIG_DIR: path.join(real, '.claude') }, { CLAUDE_CONFIG_DIR: path.join(base, 'linked', '.claude') }, { CLAUDE_CONFIG_DIR: undefined }]) assert.throws(() => ownHome({ ...good, ...bad }, base), /real home|not set/, JSON.stringify(bad));
+    fs.rmSync(at, { recursive: true, force: true }); console.log('21 the fresh-install check: npm ci gets a home and a Claude Code folder of its own, and it refuses the real ones');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
