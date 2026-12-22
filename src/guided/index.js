@@ -62,7 +62,7 @@ function createGuided(deps) {
   async function recheck(pid) {
     if (!deps.used()) return { ok: false, error: 'The coordinator is switched off (Settings → Coordinator), so this is not offered.' }; if (!deps.project(pid)) return { ok: false, error: 'No such project' };
     if (slot(pid).rec.phase === 'running') return view(pid); const { s, facts } = await look(pid); if (s.rec.phase === 'running') return view(pid);
-    Object.assign(s.rec, { phase: 'plan', steps: [], approval: null, note: null, result: null, current: null }); save(pid); if (canTalk(facts)) readNotes(pid); return view(pid);
+    Object.assign(s.rec, { phase: 'plan', steps: [], approval: null, note: null, result: null, current: null }); save(pid); if (canTalk(facts) && !deps.busy(pid)) readNotes(pid); return view(pid);
   }
   async function open(pid) {
     if (!deps.used() || !deps.project(pid)) return recheck(pid); const s = slot(pid);

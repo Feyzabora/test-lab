@@ -8,7 +8,7 @@ let leases = null; try { leases = require('../device-leases'); } catch { /* no l
 
 function setupGuided({ app, ipcMain, safeStorage, clipboard, harness, product, co, send }) {
   const dataDir = app.getPath('userData'); const dev = !app.isPackaged; const which0 = createWhich({ only: (dev && process.env.TEST_LAB_GUIDED_BIN) || null, harness });
-  const which = (n) => (n === 'adb' && harness && process.env.TEST_LAB_ADB ? process.env.TEST_LAB_ADB : which0(n)); const exec = createExec({ which }); const vault = createVault({ file: path.join(dataDir, 'vault.json'), safeStorage });
+  const which = (n) => (n === 'adb' && harness && process.env.TEST_LAB_ADB ? process.env.TEST_LAB_ADB : which0(n)); const exec = createExec({ which, local: !harness || (dev && !!process.env.TEST_LAB_GUIDED_BIN) }); const vault = createVault({ file: path.join(dataDir, 'vault.json'), safeStorage });
   // the approval is encrypted with the keychain's key; without a keychain it lives only as long as this Test Lab
   const inMemory = new Map(); const seal = { close(t) { if (vault.ready()) return safeStorage.encryptString(t).toString('base64'); const id = `memory:${crypto.randomUUID()}`; inMemory.set(id, t); return id; }, open(s) { if (typeof s !== 'string') return null; return inMemory.get(s) ?? safeStorage.decryptString(Buffer.from(s, 'base64')); } };
   const all = () => product.projects.all().projects ?? []; const project = (pid) => { const p = product.projects.get(String(pid)); return p?.repo ? { id: p.id, name: p.name, repo: p.repo } : null; };

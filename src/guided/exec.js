@@ -20,10 +20,11 @@ function createWhich({ only = null, harness = false, env = process.env, home = o
 function parseDevices(out) { return String(out).split(/\r?\n/).map((l) => /^(\S+)\s+(device|offline|unauthorized|authorizing|recovery|sideload|bootloader)\b/.exec(l)).filter(Boolean).map((m) => ({ udid: m[1], state: m[2] })); }
 
 function endTree(pid, hard) { try { if (WIN) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }); else process.kill(-pid, hard ? 'SIGKILL' : 'SIGTERM'); } catch { /* gone */ } }
-function createExec({ which, env = process.env }) {
+// local: whether a repository's own programs (node_modules/.bin) may start; a test run without stand-ins says no
+function createExec({ which, env = process.env, local = true }) {
   const envFor = (file) => { const e = { ...env, NO_COLOR: '1', GIT_TERMINAL_PROMPT: '0', PATH: [path.dirname(file), env.PATH].filter(Boolean).join(path.delimiter) }; for (const k of ['ELECTRON_RUN_AS_NODE', 'FORCE_COLOR', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']) delete e[k]; return e; };
   function start({ argv, repo, cwd, line, timeoutMs = 0 }) {
-    if (!known(argv)) throw new Error('That is not one of the commands the setup may run'); const [tool, ...args] = argv; const file = LOCAL.includes(tool) ? inDir(path.join(repo, 'node_modules', '.bin'), tool) : which(tool);
+    if (!known(argv)) throw new Error('That is not one of the commands the setup may run'); const [tool, ...args] = argv; const file = LOCAL.includes(tool) ? local && inDir(path.join(repo, 'node_modules', '.bin'), tool) : which(tool);
     if (!file) return { osPid: null, done: Promise.resolve({ code: null, missing: tool }), kill() {} };
     const l = launcher(file); if (l.kind === 'shell') return { osPid: null, done: Promise.resolve({ code: null, missing: `the program behind ${tool}` }), kill() {} };
     const child = spawn(l.file, [...l.pre, ...args], { cwd, env: envFor(file), stdio: ['ignore', 'pipe', 'pipe'], detached: !WIN, windowsHide: true }); let killed = false; let timedOut = false; let hard = null;

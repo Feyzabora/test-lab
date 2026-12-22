@@ -28,4 +28,12 @@ module.exports = ({ test, load }) => {
     const { createWhich } = load('exec'); const none = createWhich({ harness: true }); for (const t of ['npm', 'claude', 'lets-code', 'adb', 'appium', 'node']) assert.equal(none(t), null); const w = createWhich({ env: { PATH: '' }, home: '/nobody', extra: [] }); assert.equal(w('npm'), null); assert.equal(createWhich({ env: { PATH: path.dirname(process.execPath) }, home: '/nobody', extra: [] })('../node'), null, 'a name, not a path');
   });
   test('phones as adb lists them', () => { const { parseDevices } = load('exec'); assert.deepEqual(parseDevices('* daemon started successfully\nList of devices attached\nFAKE123\tdevice usb:1\nemulator-5554\toffline\nX9\tunauthorized\n\n'), [{ udid: 'FAKE123', state: 'device' }, { udid: 'emulator-5554', state: 'offline' }, { udid: 'X9', state: 'unauthorized' }]); assert.deepEqual(parseDevices(''), []); });
+  test('a test run starts nothing from a repository either, unless its stand-ins are named', async () => {
+    const d = T(); program(path.join(d, 'node_modules', '.bin'), 'playwright', "console.log('started')"); const go = (o) => run(load('exec').createExec(o), { argv: ['playwright', 'install', 'chromium'], repo: d, cwd: d }); const which = load('exec').createWhich({ harness: true });
+    const no = await go({ which, local: false }); assert.deepEqual([no.missing, no.lines], ['playwright', []]); assert.deepEqual((await go({ which })).lines, ['started']); fs.rmSync(d, { recursive: true });
+  });
+  test('adb: the phones it lists, and the one question of the trial', async () => {
+    const d = T(); program(path.join(d, 'bin'), 'adb', "const a = process.argv.slice(2).join(' '); console.log(a === 'devices' ? 'List of devices attached\\nFAKE123\\tdevice\\n' : a === '-s FAKE123 shell getprop ro.build.version.release' ? '17' : 'unexpected ' + a);"); const exec = load('exec').createExec({ which: load('exec').createWhich({ only: path.join(d, 'bin') }) });
+    assert.deepEqual(await exec.devices(), [{ udid: 'FAKE123', state: 'device' }]); const r = await run(exec, { argv: load('commands').argvOf('phone-answers', { udid: 'FAKE123' }), repo: d, cwd: d }); assert.deepEqual([r.code, r.lines], [0, ['17']]); fs.rmSync(d, { recursive: true }); assert.deepEqual(await load('exec').createExec({ which: () => null }).devices(), []);
+  });
 };
