@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('lab', {
     achillesAuto: (...a) => ipcRenderer.invoke('studio-achilles-auto', ...a),
     saveQueries: (...a) => ipcRenderer.invoke('studio-save-queries', ...a),
     saveTestEnv: (...a) => ipcRenderer.invoke('studio-save-test-env', ...a),
+    fileAsTickets: (...a) => ipcRenderer.invoke('studio-file-as-tickets', ...a),
     saveMove: (...a) => ipcRenderer.invoke('studio-save-move', ...a),
     savePermission: (...a) => ipcRenderer.invoke('studio-save-permission', ...a),
     engine: (...a) => ipcRenderer.invoke('studio-engine', ...a),

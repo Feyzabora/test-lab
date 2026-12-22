@@ -132,15 +132,14 @@ function permissionsHtml() {
   const on = p.workflow.permissions ?? {};
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
-    ${permRows(on, permSends(p), 'sheet-perm')}
-    ${on.defects && on.proposed === false ? `<div class="s-warn" data-perm-carried>Carried over from automatic posting: bugs the assistant or the coordinator proposes still wait for you. <button type="button" class="btn" id="perm-proposed" data-sheet-perm="proposed">file those too</button></div>` : ''}
+    ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on) => { const alone = permWords(on, true); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
-const leavesHtml = (on) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
+const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions) : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;
@@ -260,10 +259,21 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet-perm]'); if (!b) return;
   const p = sheetProject(); if (!p || sheet.permBusy) return;
   const action = b.dataset.sheetPerm; sheet.permBusy = true;
-  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: action === 'proposed' ? true : b.getAttribute('aria-pressed') !== 'true' });
+  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: b.getAttribute('aria-pressed') !== 'true' });
   sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
   if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-  renderSheet(); if (action === 'proposed') $('#perm-sheet-perm-defects')?.focus({ preventScroll: true });
+  renderSheet();
+  if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
+});
+// "file them as tickets": the project's practice changes, from the next run on
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('#sheet [data-sheet-tickets]'); if (!b) return;
+  const p = sheetProject(); if (!p || sheet.permBusy) return;
+  sheet.permBusy = true; b.disabled = true;
+  const r = await window.lab.studio.fileAsTickets(p.id);
+  sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet(); $('#perm-sheet-perm-defects')?.focus({ preventScroll: true });
   if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
 });
 document.addEventListener('click', async (e) => {

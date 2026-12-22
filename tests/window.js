@@ -141,8 +141,8 @@ function electronBin() {
     if (step === 'permissions') {
       const to = path.join(T, 'userdata-permissions'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— permissions\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
-      // as an earlier Test Lab left it: automatic posting on, a draft waiting, no permissions yet
-      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { delete p.workflow.permissions; p.workflow.posting = 'auto'; p.notes = '[fake:fail] [fake:confirmed]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; p.workflow.posts = { comment: true, defects: true, move: true, pr: false }; p.workflow.onFail = 'Rework'; p.practices.defects = { ...p.practices.defects, mode: 'subtask', issueType: 'Rework' }; } fs.writeFileSync(pf, JSON.stringify(pj));
+      // as an earlier Test Lab left it: automatic posting on, a draft waiting, no permissions yet; the team reports bugs in the comment
+      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { delete p.workflow.permissions; p.workflow.posting = 'auto'; p.notes = '[fake:fail] [fake:confirmed]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; p.workflow.posts = { comment: true, defects: true, move: true, pr: false }; p.workflow.onFail = 'Rework'; p.practices.defects = { ...p.practices.defects, mode: 'comment', issueType: 'Rework' }; } fs.writeFileSync(pf, JSON.stringify(pj));
       const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v));
       extra.permissions = { TEST_LAB_USERDATA: to };
     }

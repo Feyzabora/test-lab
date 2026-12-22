@@ -21,42 +21,44 @@ const cleanPosts = (x, dflt) => ({ comment: x?.comment ?? dflt.comment, defects:
 const POSTS_ALL = { comment: true, defects: true, move: true, pr: false };
 
 // What Test Lab may do on its own, without asking: one switch per action, all off unless the person turned it on.
-//   workflow.permissions = { defects, comment, move, pr: true | false, since: { <action>: when it was turned on },
-//                            proposed: false (only after an upgrade, see below) }
+//   workflow.permissions = { defects, comment, move, pr: true | false, since: { <action>: when it was turned on } }
 // "posts" says WHAT a stage sends; a permission only says whether Test Lab asks first. It never adds to "posts".
 // since: a permission covers what is drafted from then on, never what was already waiting.
-// The old workflow.posting ('confirm' | 'auto') becomes all off | all on. Automatic posting never filed the bugs the
-// ticket assistant or the coordinator proposes, so after an upgrade those still ask (proposed: false) until the person
-// sets the bug switch.
+// The old workflow.posting ('confirm' | 'auto') becomes all off, whatever it said: an upgrade never turns a switch on. A
+// project that posted automatically is named once, so the person can turn on what they want.
 const ACTIONS = ['defects', 'comment', 'move', 'pr'];
 function cleanPermissions(x) {
   const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
   for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
-  if (out.defects && x.proposed === false) out.proposed = false;
   return out;
 }
-const legacyPermissions = (wf, at) => (wf?.posting === 'auto' ? cleanPermissions({ ...Object.fromEntries(ACTIONS.map((a) => [a, true])), since: Object.fromEntries(ACTIONS.map((a) => [a, at])), proposed: false }) : cleanPermissions(null));
 // A change the person made: only the named switches move; one that was already on keeps its date.
 function changePermissions(was, change, at = new Date().toISOString()) {
   const next = cleanPermissions(was);
-  for (const a of ACTIONS) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'defects') delete next.proposed; }
-  // "file those too": the bug switch is on and now covers proposed bugs as well, from here on
-  if (change?.proposed === true && next.defects && next.proposed === false) { delete next.proposed; next.since.defects = at; }
+  for (const a of ACTIONS) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; }
   return next;
 }
-// Whether Test Lab may do this now, on its own, with something made at madeAt. origin 'proposed': a bug the assistant
-// or the coordinator proposed.
-function mayAlone(p, action, madeAt, { proposed = false } = {}) {
+// Whether Test Lab may do this now, on its own, with something made at madeAt.
+function mayAlone(p, action, madeAt) {
   const x = p?.workflow?.permissions;
-  if (x?.[action] !== true || (proposed && x.proposed === false)) return false;
+  if (x?.[action] !== true) return false;
   return Date.parse(madeAt) >= Date.parse(x.since?.[action]);
 }
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
   const x = p?.workflow?.permissions ?? {}; const on = ACTIONS.filter((a) => x[a] === true); const off = ACTIONS.filter((a) => x[a] !== true);
-  const say = (l) => l.map((a) => ACTION_WORDS[a]).join(', ');
-  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${x.defects && x.proposed === false ? ' Bugs the ticket assistant or the coordinator proposes still wait for approval.' : ''} A draft or bug its checks flag always waits.`;
+  const inComment = p?.practices?.defects?.mode === 'comment'; const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the ticket assistant or the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
+  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''} A draft or bug its checks flag always waits.`;
+}
+
+// The project with "report bugs in the comment" changed to tickets, the person's choice: of the type it already names, or
+// of Jira's own bug type. types: the project's issue types, [{ type, subtask }].
+function asTickets(p, types) {
+  const d = p.practices.defects; const at = types.find((t) => t.type === d.issueType) ?? (d.issueType ? null : types.find((t) => !t.subtask && /^(bug|defect)s?$/i.test(t.type)));
+  if (!at) return { ok: false, error: `${d.issueType ? `Jira has no issue type "${d.issueType}" in this project` : 'Jira has no "Bug" issue type in this project'}. Choose the type under "run setup again" → How you work.` };
+  const some = [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.defects); // no stage sends bugs: the main one does from now on
+  return { ok: true, project: { ...p, workflow: some ? p.workflow : { ...p.workflow, posts: { ...p.workflow.posts, defects: true } }, practices: { ...p.practices, defects: { ...d, mode: at.subtask ? 'subtask' : 'issue', issueType: at.type } } } };
 }
 
 function cleanStage(x, i) {
@@ -160,9 +162,6 @@ function problems(p) {
 // seal: where the person's permissions are kept out of reach of anything that can write a file ({ get(id), set(id, text),
 // delete(id) }; the app uses the keychain-backed vault). projects.json shows them too, but a switch counts as on only
 // when both say so: editing the file gives Test Lab no permission. Without a seal the file is taken.
-// What this cannot tell apart is a project from before there
-// were permissions and one made to look like it in both places (its seal removed, posting: 'auto' put back): that one is
-// carried over at the next start, which is why every carry-over is told to the person.
 function createProjects({ file, seal = null }) {
   const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects : [] }; } catch { return { active: null, projects: [] }; } };
   const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
@@ -172,29 +171,28 @@ function createProjects({ file, seal = null }) {
     return sealed.get(id);
   };
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.set(id, cleanPermissions(perms)); };
-  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(ACTIONS.map((k) => [k, a[k] && b[k]])), ...(a.proposed === false || b.proposed === false ? { proposed: false } : {}) });
+  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(ACTIONS.map((k) => [k, a[k] && b[k]])) });
   function permissionsOf(p) {
     const said = cleanPermissions(p.workflow?.permissions);
     if (!seal || !ACTIONS.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
     return both(said, sealOf(p.id) ?? cleanPermissions(null));
   }
   const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) } }; }) }; };
-  const carried = []; // projects this start turned something on for: the person is told
-  // Projects saved before there were permissions, once, when Test Lab starts. One the seal already knows (an older Test
-  // Lab saved it in between, or the file was edited) never gets more than the seal says.
+  const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
+  // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
+  // nothing by it, with or without its seal.
   (function migrate() {
-    const all = raw(); let changed = false; const at = new Date().toISOString();
+    const all = raw(); let changed = false;
     for (const p of all.projects) {
       if (p.workflow?.permissions && typeof p.workflow.permissions === 'object') continue;
-      let perms = legacyPermissions(p.workflow, at);
-      try { if (seal) { const known = sealOf(p.id); if (known) perms = both(perms, known); setSeal(p.id, perms); } }
-      catch { if (ACTIONS.some((a) => perms[a])) continue; } // no keychain now: it asks for everything, and is tried again at the next start
-      const { posting, ...workflow } = p.workflow ?? {}; p.workflow = { ...workflow, permissions: perms }; changed = true; if (ACTIONS.some((a) => perms[a])) carried.push({ id: p.id, name: p.name });
+      const { posting, ...workflow } = p.workflow ?? {}; const perms = cleanPermissions(null);
+      p.workflow = { ...workflow, permissions: perms }; changed = true; if (posting === 'auto') askAgain.push({ id: p.id, name: p.name });
+      try { setSeal(p.id, perms); } catch { /* no keychain now: the file alone holds them off */ }
     }
     if (changed) write(all);
   }());
   return {
-    carried,
+    askAgain,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
@@ -269,4 +267,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };

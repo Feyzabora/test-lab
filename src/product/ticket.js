@@ -141,7 +141,7 @@ async function ticketContext({ key, projects, pipeline, jiraFor, board = null, c
   if (own[0]) { const mask = pipeline.maskFor(own[0].project.id); for (const k of ['jira', 'board', 'coordinator', 'workspaceAchilles']) if (ctx[k]) ctx[k] = maskDeep(mask, ctx[k]); }
   const o = own[0];
   const resumable = o && !o.busy && !['running', 'needs-you', 'posting'].includes(o.t.state) && (o.t.runs ?? []).some((r) => r.sessionId);
-  const reach = o ? { pid: o.project.id, project: o.project.name, summary: o.t.summary ?? null, running: !!o.active, resumable: !!resumable, state: o.t.state, busyWith: o.busy && !o.active ? 'another ticket' : null, hasDraft: o.t.state === 'awaiting-approval', may: Object.fromEntries(ACTIONS.map((a) => [a, o.project.workflow?.permissions?.[a] === true])) } : { pid: null, coordinator: !!coordinator?.running };
+  const reach = o ? { pid: o.project.id, project: o.project.name, summary: o.t.summary ?? null, running: !!o.active, resumable: !!resumable, state: o.t.state, busyWith: o.busy && !o.active ? 'another ticket' : null, hasDraft: o.t.state === 'awaiting-approval', practices: { defects: { mode: o.project.practices?.defects?.mode ?? null } }, may: Object.fromEntries(ACTIONS.map((a) => [a, o.project.workflow?.permissions?.[a] === true])) } : { pid: null, coordinator: !!coordinator?.running };
   return { context: ctx, reach };
 }
 

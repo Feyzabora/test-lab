@@ -196,7 +196,7 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     const twice = outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }] }, posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, key: 'X-9', name: 'a.png' }] } });
     assert.deepEqual(twice.map((f) => [f.name, f.times]), [['a.png', 2]]);
     // a bug names the run's defect it is: proposed (defect) and in the run's own list (id), kept on what is filed
-    assert(started.prompt.includes('"id" (the run\'s defect id'), 'the run is asked to give each bug its defect id');
+    assert(started.prompt.includes('every bug needs its "id": the defect id'), 'the run is asked to give each bug its defect id');
     console.log('4t what went out keeps its files (gone ones said); tested = the run\'s record:', JSON.stringify(t.tested));
   }
   assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
