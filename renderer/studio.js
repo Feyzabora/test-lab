@@ -377,7 +377,7 @@ function permsStep(b) {
 }
 function permsSummary(b) {
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'answered with the default they mark, while auto-run is on; the others wait for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'four fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -725,6 +725,8 @@ function waitingHtml(t) {
   const w = t.wait; const go = w.resume ? 'continues where it stopped' : 'starts by itself'; const on = !!studio.status?.on;
   return `<section class="pin q" id="pin" data-pin="waiting"><div class="pin-h"><span class="what warn">Waiting</span><span class="aside">${w.since ? `since ${esc(ago(w.since))}` : ''}${w.tries > 1 ? ` · tried ${w.tries} times` : ''}</span></div><div>${esc(w.reason ?? t.error ?? '')}</div><div class="faint">${on ? `It ${go} when that is over; other tickets go on.` : `Auto-run is off, so it waits for you: ▶ ${w.resume ? 'continues it' : 'starts it'}.`}</div></section>`;
 }
+// What the last run decided itself instead of asking, while auto-run was on: it wrote these down with its verdict
+function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3>${l.map((x) => `<div class="pw">${esc(x)}</div>`).join('')}</section>` : ''; }
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
   const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
@@ -784,7 +786,7 @@ function overviewHtml(t, active, canRun) {
     : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
   const pin = pinHtml(t, active);
   return `${runRowHtml(t, active, canRun)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${answersHtml(t)}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${answersHtml(t)}${assumedHtml(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
