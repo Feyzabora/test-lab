@@ -17,6 +17,8 @@ module.exports = (tool) => {
   }
   if (tool === 'playwright' && argv[0] === 'install') { say(`Downloading ${argv[1]}`); for (const n of argv[1] === 'webkit' ? ['webkit-2327', 'ffmpeg-1011'] : ['chromium-1232', 'chromium_headless_shell-1232', 'ffmpeg-1011']) put(path.join(env.PLAYWRIGHT_BROWSERS_PATH, n, 'INSTALLATION_COMPLETE'), ''); return; }
   if (tool === 'playwright' && all === 'test --list') { if (has('runner-fails')) { process.stderr.write("Error: Cannot find module './shop-data'\n"); process.exit(1); } say('Listing tests:\n  [chromium] › shop.spec.ts:3:1 › basket\nTotal: 3 tests in 1 file'); return; }
+  if (tool === 'adb' && all === 'devices') { let l = ''; try { l = fs.readFileSync(path.join(box, 'adb-list'), 'utf8'); } catch { /* none */ } say(`List of devices attached\n${l}`); return; }
+  if (tool === 'adb' && all === '-s FAKE123 shell getprop ro.build.version.release') { let l = '{}'; try { l = fs.readFileSync(path.join(process.cwd(), '.testlab', 'coordination', 'device-leases.json'), 'utf8'); } catch { /* none */ } fs.writeFileSync(path.join(box, 'lease-during'), l); say('17'); return; } // who had the phone when it was asked
   if (tool === 'claude' && argv[0] === '--version') { say('2.1.400 (Claude Code)'); return; }
   if (tool === 'claude' && argv[0] === 'auth') { say(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' })); return; }
   if (tool === 'claude' && all === 'plugin marketplace add civitas-cerebrum/achilles') { change(path.join(dir, 'plugins', 'known_marketplaces.json'), (j) => { j.achilles = { source: { source: 'github', repo: 'civitas-cerebrum/achilles' } }; }); return; }

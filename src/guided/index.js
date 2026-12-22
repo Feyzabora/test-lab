@@ -124,7 +124,7 @@ function createGuided(deps) {
     if (!item.commands.every((c) => approved.commands.includes(c))) return fail(step, 'This changed since you approved it. Check again.');
     if (step.id === 'try-phone') {
       if (approved.udid !== item.udid) return fail(step, 'Another phone is connected than the one you approved. Check again.');
-      const got = deps.lease ? await deps.lease.take(item.udid) : { ok: true }; if (!got.ok) return fail(step, got.text ?? 'The phone is in use.');
+      const got = deps.lease ? await deps.lease.take(item.udid) : { ok: true }; step.held = !got.ok; if (!got.ok) return fail(step, got.text ?? 'The phone is in use.');
       try { const r = await command(pid, step, 'phone-answers', { udid: item.udid }, T.phone); if (s.stop) return fail(step, 'You stopped it.'); if (r.code !== 0) return fail(step, reasonOf(r)); Object.assign(step, { state: 'done', reason: `${item.udid} answered.` }); return true; } finally { if (deps.lease) await deps.lease.release(item.udid); }
     }
     const r = await command(pid, step, item.commands[0], {}, T.trial); if (s.stop) return fail(step, 'You stopped it.'); const all = r.lines.join('\n'); const none = /no tests? (files? )?(were )?found/i.test(all);
@@ -146,7 +146,7 @@ function createGuided(deps) {
   }
   function resultOf(rec, plan) {
     const left = plan.todo.map((x) => ({ id: x.id, title: x.title, detail: rec.steps.find((y) => y.id === x.id)?.state === 'left out' ? 'You left this out.' : x.detail, action: 'list' }));
-    left.push(...plan.person); for (const x of rec.steps) if (x.trial && x.state === 'failed') { if (x.id === 'try-phone' && plan.person.some((p) => p.id === 'phone')) continue; left.push({ id: x.id, title: { 'try-coordinator': 'The coordinator did not answer', 'try-runner': 'The test runner did not start', 'try-phone': 'The phone did not answer' }[x.id] ?? x.title, detail: x.reason, action: x.action ?? 'again' }); }
+    left.push(...plan.person); for (const x of rec.steps) if (x.trial && x.state === 'failed') { if (x.id === 'try-phone' && plan.person.some((p) => p.id === 'phone')) continue; left.push({ id: x.id, title: { 'try-coordinator': 'The coordinator did not answer', 'try-runner': 'The test runner did not start', 'try-phone': x.held ? 'The phone is in use' : 'The phone did not answer' }[x.id] ?? x.title, detail: x.reason, action: x.action ?? 'again' }); }
     return { ready: !left.length, left, untried: rec.steps.filter((x) => x.trial && x.state === 'left out').map((x) => x.title), at: new Date().toISOString() };
   }
 

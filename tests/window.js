@@ -113,7 +113,7 @@ function electronBin() {
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
   });
   // the guided setup, on a computer of its own; the second launch goes on where the first one was closed
-  const guided = { ...require('./window/guided-fixture.js').make(T), TEST_LAB_CLAUDE_BIN: tuiBin }; Object.assign(extra, { guided, 'guided-again': { ...guided, TEST_LAB_GUIDED_AGAIN: '1' } });
+  const guided = { ...require('./window/guided-fixture.js').make(T), TEST_LAB_CLAUDE_BIN: tuiBin }; Object.assign(extra, { guided, 'guided-again': { ...guided, TEST_LAB_GUIDED_AGAIN: '1' }, 'guided-phone': { ...require('./window/guided-fixture.js').make(T, { phone: true }), TEST_LAB_CLAUDE_BIN: tuiBin } });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
   const emptyHome = path.join(T, 'home-empty'); fs.mkdirSync(path.join(emptyHome, '.claude', 'jobs'), { recursive: true });
   // the app's own HOME is a throwaway too, so nothing in a check can resolve to the owner's ~/Library or ~/.claude (the real
@@ -124,7 +124,7 @@ function electronBin() {
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   if (only.includes('guided-again') && !only.includes('guided')) only.unshift('guided');
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'instance'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {

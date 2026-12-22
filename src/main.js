@@ -660,7 +660,7 @@ app.whenReady().then(() => {
   // "let the coordinator set this up": offered only while the coordinator is used (kept running, or running)
   const coordUp = async () => { const c = coordination(model).coordinator; return !!c && !!(await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); };
   guided = require('./guided/wire').setupGuided({ app, ipcMain, safeStorage, clipboard, harness: HARNESS, product, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, co: {
-    cwd: coordWorkspace, dir: coordDir, legacyDir: () => legacyCoordDir, config: claudeConfig, up: coordUp,
+    cwd: coordWorkspace, dir: coordDir, leaseDir, legacyDir: () => legacyCoordDir, config: claudeConfig, up: coordUp,
     used: () => { const pr = prefs.read(); return (pr.keepRunning && !pr.stoppedByUser) || !!running?.has(coordination(model).coordinator?.job); },
     send: async (text) => ((await coordUp()) ? sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: coordination(model).coordinator.sessionId, text }) : { ok: false, error: 'The coordinator is not running.' }),
   } });
