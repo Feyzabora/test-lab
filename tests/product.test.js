@@ -41,7 +41,11 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     await dc.myself(); assert.equal((await dc.myself()).name, 'Tess Tester', 'a dropped read is sent again'); assert.deepEqual(seen, ['GET', 'GET', 'GET']);
     await assert.rejects(() => dc.comment('SHOP-1', 'x'), /could not be reached/, 'a dropped write is not sent twice'); assert.deepEqual(seen.slice(3), ['POST']);
     drop.close();
-    console.log('1r a connection the server closes under a call: a read is sent again once, a write never twice');
+    // several kept-alive connections gone stale at once: the read goes past every one of them, not only the first
+    const used = new WeakSet(); let hits = 0; const stale = http.createServer((req, res) => { hits += 1; if (used.has(req.socket)) { req.socket.destroy(); return; } used.add(req.socket); setTimeout(() => { res.setHeader('content-type', 'application/json'); res.end('{"issues":[]}'); }, 40); });
+    await new Promise((r) => stale.listen(0, '127.0.0.1', r)); const sc = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: `http://127.0.0.1:${stale.address().port}` });
+    for (const n of [2, 3, 4]) { await Promise.all(Array.from({ length: n }, () => sc.search('x', 5))); assert(Array.isArray(await sc.search('x', 5)), `a read after ${n} connections went stale`); } assert(hits < 30, `bounded: ${hits}`); stale.close();
+    console.log('1r a connection the server closes under a call: a read is sent again (past every stale connection), a write never twice');
   }
   // a project whose hand-over status is "Ready to deploy" and whose only other done status is "Done"
   const fakeJira = (names) => ({ statuses: async () => [{ type: 'Task', subtask: false, statuses: names.map(([name, category]) => ({ name, category })) }], team: async () => [], search: async () => [], userFields: async () => [], linkTypes: async () => [] });

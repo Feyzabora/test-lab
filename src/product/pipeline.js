@@ -518,7 +518,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     x.error = `${why} What had gone out is listed as done; the rest waits for you${s?.doing || !s ? ', and what may have arrived is checked or set aside' : ''}.`;
   }
   // Whether a write that may have arrived did: read back from Jira (by its text, its name or the status).
-  const flat = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+  const flat = (v) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 2000); // letters and digits only: Jira may lay a comment out its own way
   async function arrived(jira, on, w) {
     const since = Date.parse(w.tried) - 10 * 60e3; const late = (x) => Number.isNaN(since) || !x.created || Date.parse(x.created) >= since;
     if (w.kind === 'comment') { const want = flat(adfText(markdownToAdf(w.text))); return (await jira.comments(on, 50)).some((c) => late(c) && flat(c.text) === want); }
@@ -651,7 +651,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
   async function sendAlone(pid, key, { only = null } = {}) {
     let r;
-    try { r = await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; }
+    try { r = await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval') x.error = `Not sent on its own: ${r.error}`; }); }
     tellAlone(pid, key, r.writes ?? []);
     if (!r.told) tellWaiting(pid, key);
     return r;
