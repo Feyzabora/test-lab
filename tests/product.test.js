@@ -1178,6 +1178,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert.equal(A({ coordinator: { ...mine, watching: true }, up: false }).on, false, 'stopped: off, whatever its last record says');
       assert.equal(A({ coordinator: mine, up: true, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own choice says nothing about an attached loop');
       assert.equal(A({ coordinator: own, up: true, prefs: { keepRunning: true, watcher: true } }).on, true, 'Test Lab\'s own session follows the choice');
+      assert.equal(A({ coordinator: own, up: false, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own session, stopped, tests nothing: not shown as on');
+      { const blind = (o) => A({ coordinator: mine, seeWatcher: false, ...o }); assert.equal(blind({ up: true }).on, false); assert.equal(blind({ up: true, asked: { job: 'a1', on: true, at: 1 } }).on, true, 'a watcher Test Lab cannot see: what was last asked'); assert(/cannot see/.test(blind({ up: true }).note)); assert.equal(blind({ up: false, asked: { job: 'a1', on: true, at: 1 } }).on, false); }
+      { // a session first seen by its name while its start was still returning is still marked as Test Lab's own
+        const { rememberIn, remember } = require('../src/coordination.js'); const mf = path.join(home, 'own-note.json'); rememberIn(mf);
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, false);
+        remember({ job: 'feedf00d', name: 'QA Loop' }, { owned: true }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'the start\'s own mark was dropped');
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'seen again: still its own'); rememberIn(null);
+      }
       const at = 1e12; const ask = { job: 'a1', on: true, at };
       assert.equal(A({ coordinator: mine, up: true, asked: ask, now: at + 1000 }).pending, 'on');
       { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }

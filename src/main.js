@@ -295,6 +295,7 @@ async function ensureNow({ check = true } = {}) {
 // mode's prompt (Claude Code has no way to hand a running session a prompt). One that is not running only has the
 // choice stored; it gets it when it next starts.
 // The coordinator auto-run stands for in a project, or null when Test Lab's own runner tests its tickets.
+const setAsked = (v) => { asked = v; try { prefs.set({ asked: v }); } catch { /* kept in memory */ } };
 let asked = null; // { job, on, at }: what an attached session was last asked to do with its watcher
 let coSeen = { at: 0, c: null }; // read at most once a second: every run event asks
 function coordinatorNow() { if (Date.now() - coSeen.at > 1000) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } coSeen = { at: Date.now(), c }; } return coSeen.c; }
@@ -303,7 +304,7 @@ function autoRunnerFor(project) {
   const c = coordinatorNow(); const ws = loopWorkspace();
   const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
   const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
-  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked });
+  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked, seeWatcher: legacy.present });
 }
 let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
 function tellAuto() {
@@ -316,11 +317,11 @@ function tellAuto() {
 async function askAttached(c, on, list) {
   const who = c.name ?? 'The coordinator';
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in the console first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
-  if (!!c.watching === on) { asked = null; return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
+  if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
   if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
   const r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in the console instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
-  asked = { job: c.job, on, at: Date.now() };
+  setAsked({ job: c.job, on, at: Date.now() });
   return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
 }
 // The sessions Test Lab can attach to: Claude Code background sessions in, above or inside a project's folder.
@@ -332,7 +333,7 @@ async function attachable() {
     .map((x) => ({ job: x.job, name: x.name ?? x.job, cwd: x.cwd, up: live.has(x.job), watching: live.has(x.job) && x.watching, current: x.job === cur?.job, updatedAt: x.updatedAt }))
     .sort((a, b) => Number(b.current) - Number(a.current) || Number(b.up) - Number(a.up) || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))).slice(0, 30);
 }
-const afterSwitch = () => { asked = null; coSeen = { at: 0, c: null }; startProblem = null; ensureFailedAt = 0; ensureKey = null; continueFailed = null; closeConsole(); refresh(true); setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300); };
+const afterSwitch = () => { setAsked(null); coSeen = { at: 0, c: null }; startProblem = null; ensureFailedAt = 0; ensureKey = null; continueFailed = null; closeConsole(); refresh(true); setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300); };
 // Attach: only the note of which session is the coordinator changes. The session itself is not touched.
 async function attachSession(job) {
   if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
@@ -610,6 +611,7 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
+  asked = prefs.read().asked ?? null;
   legacyCoordDir = path.join(app.getPath('userData'), 'coordination');
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
   const heldElsewhere = (key) => {

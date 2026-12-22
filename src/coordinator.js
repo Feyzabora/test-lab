@@ -127,16 +127,21 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
 // A session Test Lab started follows the owner's choice (prefs.watcher). An attached one, started outside Test Lab, is
 // shown as it is: on only while it really runs its watcher.
 const ASK_MS = 5 * 60e3;
-function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, prefs, asked = null, now = Date.now() }) {
+//   seeWatcher  Test Lab knows the watcher's script, so it can see it run; without that an attached session's switch
+//               shows what the owner last asked of it
+function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, prefs, asked = null, seeWatcher = true, now = Date.now() }) {
   const watching = !!coordinator && up && !!coordinator.watching;
   const own = !coordinator || coordinator.owned !== false;
   if (!pipeline && !(serves && (watching || (coordinator && own && prefs?.watcher)))) return null;
   if (!coordinator) return prefs?.keepRunning && !prefs.stoppedByUser ? { by: 'coordinator', name: NAME, job: null, owned: true, up: false, on: !!prefs.watcher, pending: null, note: prefs.watcher ? 'It watches Jira once it has started.' : null } : null;
   const who = coordinator.name ?? 'The coordinator';
-  const on = own ? !!prefs?.watcher || watching : watching;
+  const mine = asked && asked.job === coordinator.job ? asked : null;
+  if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
+  // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
+  const on = up && (own ? !!prefs?.watcher || watching : watching);
   const waits = !own && up && asked && asked.job === coordinator.job && asked.on !== on;
   const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
-  const note = !up ? `${who} is stopped.`
+  const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
     : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
       : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. The console shows what it says.` : null;
   return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };

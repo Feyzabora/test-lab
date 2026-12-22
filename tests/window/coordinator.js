@@ -205,7 +205,7 @@ module.exports = (win, app) => {
         const pressed = () => js("document.querySelector('#autorun')?.getAttribute('aria-pressed')");
         const pid = await until(() => js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)'), 8000, 'a project');
         const status = () => js(`window.lab.studio.status(${JSON.stringify(pid)})`);
-        win.setContentSize(1480, 900);
+        win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
         // b1 Settings → Coordinator lists the sessions in the project's folders; attach changes only which one is used
         await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings → Coordinator');
         await js("document.querySelector('#sheet [data-chat=sessions]').click()");
