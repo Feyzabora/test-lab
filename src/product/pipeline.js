@@ -516,9 +516,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // The run stops here and continues by itself later (w), or when the person has answered (parked).
   function cutRun(slot, w) { if (slot.stopped || slot.wait || !slot.handle) return; slot.stopped = 'wait'; slot.wait = { cause: w.cause, udid: w.udid, reason: w.reason }; slot.handle.stop().catch(() => {}); }
   function parkRun(slot) { if (slot.stopped || slot.wait) return; slot.stopped = 'park'; slot.parked = { at: now(), runId: slot.runId, requests: [...slot.requests.values()].map((x) => ({ ...x, id: `${slot.runId}:${x.id}` })) }; slot.handle.stop().catch(() => {}); }
-  const cutText = (key, w) => (w.cause === 'answered'
+  const cutText = (key, w) => ((w.from ?? w.cause) === 'answered'
     ? `You were waiting for the QA owner while verifying ${key}, and Test Lab went on with other tickets meanwhile. Here is the answer:\n${w.said.join('\n')}\n\nDo not ask it again.`
-    : w.cause === 'closed' ? `Test Lab was closed while you were verifying ${key}, so this conversation stopped part-way.` : `Test Lab stopped you while you were verifying ${key}, for this reason: ${w.reason} That is over now.`);
+    : (w.from ?? w.cause) === 'closed' ? `Test Lab was closed while you were verifying ${key}, so this conversation stopped part-way.` : `Test Lab stopped you while you were verifying ${key}, for this reason: ${w.reason} That is over now.`);
   // A routine question gets the default it marks, when the person allowed that; the answer is kept on the ticket.
   function answerRoutine(pid, slot, ev, log) {
     const p = projects.get(pid); const st = load(pid); if (!st.on || !p || !routineOn(p, ev.at) || slot.stopped || !slot.handle) return false;
