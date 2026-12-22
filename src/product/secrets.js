@@ -23,7 +23,9 @@ const OPENS = /^(?:api|app|access|secret|private|auth|client|encryption|signing|
 const ABOUT = /^(?:type|types|status|state|method|mode|name|names|username|user|users|email|banner|consent|policy|settings|preferences|field|fields|input|label|button|placeholder|text|title|message|error|errors|reset|count|counts|length|size|limit|ttl|timeout|expiry|expires|expired|expiration|expire|url|uri|endpoint|file|path|dir|host|domain|enabled|disabled|required|valid|step|page|flow|provider|version|check|result|id|ids|index|number|at|in|storage|store|refresh|rotation|usage|screen|dialog|form|link|show|visible|strength|rule|rules|format|algorithm|scope|scopes|issuer|audience|duration|age|menu|wait|ms|millis|seconds|minutes|until|states|jar|sheet)$/;
 // what kind of key this is: 'pass' a password (any value counts), 'open' another secret, 'weak' only a value that looks
 // random counts, null not one
-function kindOf(key) {
+const kinds = new Map(); // the same few names come back all through a log; emptied after each text
+function kindOf(key) { let k = kinds.get(key); if (k === undefined) { k = kindOfName(key); kinds.set(key, k); } return k; }
+function kindOfName(key) {
   if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z0-9-]+\.[a-z]{2,6}$/.test(key)) return 'weak'; // a host's or a package's name
   const p = partsOf(key); let kind = null; let at = -1;
   p.forEach((w, i) => {
@@ -98,7 +100,7 @@ function pairs(text, add0, from = 0, to = Infinity) {
     else if (table) { v = line.split('|')[0].trim(); if (!/\d|[^\w\s-]/.test(v)) continue; exact = !/\s/.test(v); }
     else {
       const rest = line.replace(/\s+#\s.*$/, '').trim(); alone = !/\s/.test(rest);
-      if (/cookie|authorization/i.test(m[2]) && m[5] === ':' && !m[3]) { v = rest; } else v = rest.split(/[\s&;,"'<>)\]}|]/)[0];
+      if (/cookie|authorization/i.test(m[2]) && m[5] === ':' && !m[3]) { v = rest; } else { const end = rest.search(/[\s&;,"'<>)\]}|]/); v = end < 0 ? rest : rest.slice(0, end); }
       exact = (m[5] !== ':' && !m[4] && !m[6]) || (partsOf(m[2]).length > 1 && alone) || (m[5] === ':' && !m[6] && !!m[3]);
     }
     if (counts(kind, v, { exact, alone })) found.add(m[2], v);
@@ -113,7 +115,7 @@ function pairs(text, add0, from = 0, to = Infinity) {
   // what people write for a sign-in: "pw: …", "creds: a/…", "login a / …", "a@b.c:…", "log in as a with …"
   for (const m of all(SHORT)) { const v = m[2].split('/').at(-1); if (typed(v)) found.add(m[1], v); }
   for (const m of all(SIGN_IN)) if (typed(m[2])) found.add('a sign-in', m[2]);
-  for (const m of all(MAIL_AND)) if (typed(m[2], !!m[1])) found.add('a sign-in', m[2]);
+  if (text.includes('@')) for (const m of all(MAIL_AND)) if (typed(m[2], !!m[1])) found.add('a sign-in', m[2]);
   for (const m of all(CARD)) if (luhn(m[0]) && CARD_CODE.test(text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 120))) found.add('\0a card number with its code', m[0]);
   // a page: a filled-in field, a cell after its name, a column under its name
   if (text.includes('<')) {
@@ -149,7 +151,8 @@ function knownFinds(raw, known, hit) {
 // What is in one piece of text; hit(what, value) per find. from, to: as in pairs.
 function finds(raw, known, hit, from, to) {
   knownFinds(raw, known, hit);
-  for (const [re, what] of SHAPES) { const m = re.exec(raw); if (m) hit(what, m[0]); }
+  const url = raw.includes('://');
+  for (const [re, what] of SHAPES) { if (what === 'a sign-in inside a URL' && !url) continue; const m = re.exec(raw); if (m) hit(what, m[0]); }
   for (const m of raw.matchAll(/\bbearer\s{1,99}([\w.~+/-]{8,4000}=*)/gi)) if (randomish(m[1])) { hit('a bearer token', m[1]); break; }
   for (const m of raw.matchAll(/\bbasic\s{1,99}([A-Za-z0-9+/]{8,4000}={0,2})/gi)) if (/^[\x20-\x7e]+:[\x20-\x7e]+$/.test(Buffer.from(m[1], 'base64').toString('latin1'))) { hit('a basic sign-in', m[1]); break; }
   const bare = (t) => t.replace(/\*\*|`/g, ''); const plain = bare(raw).replace(/\uff1a/g, ':'); const moved = (n) => (n && n !== Infinity ? bare(raw.slice(0, n)).length : n);
@@ -161,17 +164,17 @@ function finds(raw, known, hit, from, to) {
   if (/\\"\s{0,9}:\s{0,9}(?:\\r)?\\n/.test(plain)) pairs(plain.replace(/\\r/g, '').replace(/\\n/g, '\n').replace(/\\"/g, '"'), say); // JSON kept as a string, its value on the next line
 }
 const PIECE = 32_000; const BEFORE = 200; const AFTER = 4200; const LATE = 'it could not be checked for secrets in time';
-// known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find.
-function secretsIn(text, known = [], { until = Infinity } = {}) {
+// known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find (now: the clock).
+function secretsIn(text, known = [], { until = Infinity, now = Date.now } = {}) {
   const raw = String(text ?? '').replace(INVISIBLE, ''); if (!raw) return [];
   const out = new Set(); const hit = (what) => { out.add(what); };
   if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity);
   else for (let i = 0; i < raw.length && out.size < 10; i += PIECE) {
-    if (Date.now() > until) { out.add(LATE); break; }
+    if (now() > until) { out.add(LATE); break; }
     const at = Math.max(0, i - BEFORE);
     finds(raw.slice(at, i + PIECE + AFTER), known, hit, i - at, i - at + PIECE);
   }
-  return [...out].slice(0, 10);
+  kinds.clear(); return [...out].slice(0, 10);
 }
 // a "key" that is itself a token (a long random run before "=") is not repeated
 const secretsNamed = (name) => name.length > 40 && randomish(name);
@@ -184,14 +187,14 @@ function hideSecrets(text, known = []) {
 
 const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
 const IN_TIME = 2000; // ms for a file, or for all of a draft's
-function secretsInFile(file, known = [], { until = Date.now() + IN_TIME } = {}) {
+function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TIME } = {}) {
   if (!TEXT_FILE.test(file)) return [];
   let b; try { b = fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; }
-  if (Date.now() > until || b.length > 200e6) return [LATE];
+  if (now() > until || b.length > 200e6) return [LATE];
   if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
   let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); if (t.includes('\0')) t = t.replace(/\0/g, '');
   if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&(quot|#34|#x22|#39|#x27|apos|lt|gt|nbsp|amp);/gi, (x, n) => (/^(?:lt|gt)$/i.test(n) ? x : HTML[n.toLowerCase()])); // < and > stay as they are: the page's own tags are told by them
-  const out = secretsIn(t, known, { until });
+  const out = secretsIn(t, known, { until, now });
   if (/\.(?:csv|tsv)$/i.test(file)) { // a column of secrets: the key is the heading
     const rows = t.split(/\r?\n/).filter(Boolean); const by = ['\t', ';', ','].find((x) => rows[0]?.includes(x)) ?? ','; const cells = (r) => r.split(by).map((x) => x.trim().replace(/^"|"$/g, ''));
     cells(rows[0] ?? '').forEach((h, i) => { const k = kindOf(h); if (k && rows.slice(1).some((r) => counts(k, cells(r)[i] ?? '', { exact: true }))) out.push(`a value for ${h}`); });
@@ -233,7 +236,7 @@ function envSecrets(repo, unread = []) {
   const out = new Map();
   const take = (name, value, kind) => { if (value.length < 6 || hollow(value) || ordinary(value) || /^[\d.,:]+$/.test(value) || /^[^\s@]+@[^\s@]+$/.test(value) && kind !== 'pass') return; if (kind === 'pass' || kind === 'open' ? true : randomish(value) && !/_ID$/i.test(name)) if (!out.has(value)) out.set(value, name); };
   for (const f of files) {
-    let t = ''; try { const st = fs.statSync(f); if (!st.isFile()) continue; if (st.size > 2e6) throw new Error('too big'); t = fs.readFileSync(f, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') unread.push(path.relative(repo, f)); continue; }
+    let t = ''; try { const st = fs.statSync(f); if (!st.isFile()) continue; if (st.size > 2e6) throw new Error('too big'); t = fs.readFileSync(f, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
     for (const [name, whole] of envPairs(t)) {
       let value = whole; const inUrl = /^[a-z][\w+.-]*:\/\/[^\s/:@]+:([^\s/@]+)@/i.exec(value); if (inUrl) value = inUrl[1]; else if (/^[a-z]+:\/\//i.test(value)) continue;
       const kind = inUrl ? 'pass' : kindOf(name); take(name, value, kind);
