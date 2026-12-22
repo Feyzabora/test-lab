@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
-const { tokenName, allStages, stageJql } = require('./projects');
+const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
+const { adfText, markdownToAdf } = require('./jira');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -40,7 +41,7 @@ function practicesBrief(project) {
   if (cr.source === 'other') out.push(`Credentials: ${cr.note || 'ask the person where the test accounts are kept'}. Never print, log or copy their values.`);
   const d = pr.defects;
   out.push(d.mode === 'comment' ? 'Defects: the team reports them in the ticket comment. Describe each one in the comment and also list it under "bugs".'
-    : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. Test Lab files them after the person approves; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
+    : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. ${project.workflow?.permissions?.defects ? 'Test Lab files them, without the person reading them first while its bug permission is on, so each must stand on its own' : 'Test Lab files them after the person approves'}; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
   if (d.template) out.push(`A defect body follows this format:\n${d.template}`);
   const c = pr.comments;
   if (c.maxWords) out.push(`The comment is at most ${c.maxWords} words: the verdict, what failed, and what is asked. Detail belongs in defects and attachments.`);
@@ -86,7 +87,7 @@ Do this:
    It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; "id" (the run's defect id for it, e.g. "D3", when the run recorded one); "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
-Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. The person approves in Test Lab and Test Lab posts it.`;
+Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. Only Test Lab posts, from the verdict file. As the person had it set when this run started: ${permissionText(project)}`;
 }
 
 const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop QA tool. You verify exactly one ticket, at one stage of the team's workflow, by delegating to the Achilles orchestrator through the delegate_qa tool, and you report through a verdict file. You never post to Jira, GitHub or any other outside service, and you never push. Passwords are in environment variables: use them through the variable, and never print them or write them into a file.
@@ -127,7 +128,7 @@ function testedOf(project, t) {
 // bugs' attachments, each once. gone: the file is no longer on disk. null when nothing was attached.
 function outFiles(t) {
   const d = t?.draft ?? {};
-  const known = [...(d.attachments ?? []), ...(d.defects ?? []).flatMap((x) => x.attachments ?? []), ...(d.filed ?? []).flatMap((x) => x.attachments ?? [])].filter((a) => a?.name);
+  const known = [...(d.attachments ?? []), ...(d.defects ?? []).flatMap((x) => x.attachments ?? []), ...(t?.posted ? d.filed ?? [] : []).flatMap((x) => x.attachments ?? [])].filter((a) => a?.name);
   const there = (p) => { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } };
   let list;
   if (t?.posted) list = (t.posted.writes ?? []).filter((w) => w.kind === 'attachment' && w.ok).map((w) => ({ name: w.name, path: w.path ?? known.find((a) => a.name === w.name)?.path ?? null }));
@@ -197,10 +198,27 @@ const ATTACH_EXT = /\.(png|jpe?g|gif|webp|mp4|webm|mov|zip|html?|pdf|txt|json|lo
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 // a path's real form when only part of it exists: its nearest existing folder, real, and the rest as written
 const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { const r = real(at); if (r) return path.join(r, ...rest); const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } };
+// What a write done without approval says about itself, on the ticket's record.
+const ALONE = { defects: 'filed without approval: bug permission is on', comment: 'posted without approval: comment permission is on', move: 'moved without approval: move permission is on', pr: 'posted without approval: pull-request permission is on', evidence: 'attached without approval: comment permission is on', bugEvidence: 'attached without approval: bug permission is on' };
+const MAYBE = 'It may have arrived all the same: look there before it is sent again.';
+const saidError = (err) => (err.unsure ? `${err.message}. ${MAYBE}` : err.message);
+const partsLeft = (d) => !!(d.text != null || d.defects?.length || d.attachments?.length || d.move || d.pr);
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// Why a part that Test Lab may send on its own still waits, in words for the approval box.
+function holdOf(project, t) {
+  const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
+  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; const out = [];
+  if (d.warnings?.length) return ACTIONS.some(may) ? ['The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : [];
+  if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
+  if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
+  if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
+  return out;
+}
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null }) {
+function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, protect = [] }) {
+  const startedAt = Date.now(); // what was proposed before this start is never filed on its own
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -324,15 +342,17 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const warnings = text ? commentWarnings(text, pr, v.verdict) : [];
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
+      for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
       t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
     });
     live.delete(pid);
     const t = load(pid).tickets[key];
     if (t?.state === 'awaiting-approval') {
-      const nothing = !t.draft.text && !t.draft.defects.length && !t.draft.move && !t.draft.pr;
-      if (project?.workflow.posting === 'auto' && !t.draft.warnings.length && !nothing) post(pid, key, t.draft.sha, { auto: true }).catch(() => {});
-      else notify({ kind: 'approval', id: `${pid}:${key}:${t.draft.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${t.draft.verdict}, ${t.draft.warnings.length ? 'the draft needs a look' : 'ready for your approval'}`, body: t.draft.warnings[0] ?? t.draft.summary });
+      // what the person allowed goes out now, once, from the draft just made; the rest waits in the approval box
+      if (!t.draft.warnings.length && aloneNow(pid, t.draft).length) inLine(`${pid}:${key}`, () => sendAlone(pid, key));
+      else tellWaiting(pid, key);
     } else if (t?.state === 'failed') notify({ kind: 'unfinished', id: `${pid}:${key}:${runId}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not finish`, body: t?.error ?? '' });
     setTimeout(() => tick(), 500);
   }
@@ -374,7 +394,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
     const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0 };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
     const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
     const mask = masker(secretsOf(project));
@@ -398,48 +418,138 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
     try {
       const prompt = before && note
-        ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. A follow-up adds to the verify-change workflow and never replaces it: pass its instructions on to the orchestrator as additions to the steps they belong to (a build to use, extra checks, videos, limits), and say that every step of the workflow still runs. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, which the owner reads and approves before Test Lab sends it; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
+        ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. A follow-up adds to the verify-change workflow and never replaces it: pass its instructions on to the orchestrator as additions to the steps they belong to (a build to use, extra checks, videos, limits), and say that every step of the workflow still runs. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, from which Test Lab sends what the owner approved or allowed it to send on its own; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
         : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
+      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, protect, onEvent, onTurnEnd });
     } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
     slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause'); });
     return { ok: true, runId };
   }
 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
-  // refused the issue.
-  async function fileOne(jira, project, key, x, writes) {
+  // refused the issue. doing(w): what is about to be sent, kept on disk before it is.
+  async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false) {
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
     const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
+      doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
+      writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}) });
+      doing(x.link && made.key ? { kind: 'link', key: made.key } : null);
       if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ kind: 'link', ok: false, key: made.key, error: err.message }));
-      writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by });
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
-        try { await attachChecked(jira, project, made.key, a.path); writes.push({ kind: 'attachment', ok: true, key: made.key, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, key: made.key, name: a.name, path: a.path, retry: true, error: err.message }); }
+        const w = { kind: 'attachment', key: made.key, name: a.name, path: a.path, ...(auto ? { auto: ALONE.bugEvidence } : {}) }; const tried = now(); doing({ ...w });
+        try { await attachChecked(jira, project, made.key, a.path); writes.push({ ...w, ok: true }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }); }
       }
+      doing(null);
       return true;
-    } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, error: err.message, ...by }); return false; }
+    } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, ...(err.unsure ? { unsure: true } : {}), error: saidError(err), ...by }); doing(null); return false; }
   }
-  // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved)
-  const withBugKeys = (text, writes) => { const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key); return made.length ? `${text}\n\nBugs filed: ${made.map((w) => `${w.key} (${w.title})`).join(', ')}` : text; };
+  // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved); bugs filed
+  // ahead of the comment are in its last line already, and later ones join them there
+  const withBugKeys = (text, writes) => {
+    const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key && !new RegExp(`\\b${w.key}\\b`).test(text)); if (!made.length) return text;
+    const list = made.map((w) => `${w.key} (${w.title})`).join(', ');
+    return /\n\nBugs filed: [^\n]+$/.test(text) ? `${text}, ${list}` : `${text}\n\nBugs filed: ${list}`;
+  };
   const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
+  // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
+  const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+  const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
+  const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); };
+  const earlyWrites = (d) => [...(d?.filed ?? []).flatMap((f) => f.writes ?? []), ...(d?.done ?? [])];
+
+  // The parts that went out leave the draft (it holds only what still waits) and are listed on it as done: bugs in
+  // "filed", the rest in "done", with their content in "kept" for the record.
+  function fold(x, writes) {
+    const d = x.draft; const own = (k) => writes.filter((w) => w.key === k && w.kind !== 'defect');
+    remember(x, writes);
+    for (const w of writes.filter((y) => y.ok)) {
+      if (w.kind === 'defect') {
+        const i = (d.defects ?? []).findIndex((y) => y.summary === w.title); const y = i >= 0 ? d.defects.splice(i, 1)[0] : { summary: w.title };
+        (d.filed ??= []).push({ ...y, key: w.key, url: w.url, ...(w.auto ? { auto: w.auto } : {}), writes: [w, ...own(w.key)] });
+      } else if (w.key) continue; // a bug's own evidence: with its bug
+      else {
+        (d.done ??= []).push(w); d.kept ??= {};
+        if (w.kind === 'comment') { d.kept.text = d.text; d.text = null; }
+        if (w.kind === 'attachment') { const i = (d.attachments ?? []).findIndex((a) => a.path === w.path); if (i >= 0) (d.kept.attachments ??= []).push(...d.attachments.splice(i, 1)); }
+        if (w.kind === 'move') { d.kept.move = d.move; d.move = null; }
+        if (w.kind === 'pr-comment') { d.kept.pr = d.pr; d.pr = null; }
+      }
+    }
+    for (const w of writes.filter((y) => !y.ok && y.unsure)) maybeSent(d, w);
+    if (d.text != null) d.text = withBugKeys(d.text, writes);
+    d.sha = draftSha(d);
+  }
+  // A write that may have arrived although no answer came. A bug or a pull-request comment is set aside: only the person
+  // can tell. A comment, a file or a move is looked for in Jira before it is sent again ("tried").
+  function maybeSent(d, w) {
+    const at = w.tried ?? w.at ?? now(); d.tried ??= {};
+    if (w.kind === 'defect') { const i = (d.defects ?? []).findIndex((y) => y.summary === w.title); if (i >= 0) (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i, unsure: true }); }
+    else if (w.kind === 'comment') d.tried.comment = { at, text: w.text ?? d.text };
+    else if (w.kind === 'attachment' && !w.key) (d.tried.files ??= {})[w.path] = at;
+    else if (w.kind === 'move') d.tried.move = at;
+    else if (w.kind === 'pr-comment' && d.pr) { (d.kept ??= {}).pr = d.pr; d.pr = null; d.notes = [...(d.notes ?? []), `The comment on ${d.kept.pr.url} may have arrived although no answer came. It is not sent again; look at the pull request.`]; }
+  }
+  const allGone = (d) => !partsLeft(d) && !(d.dropped ?? []).some((y) => y.unsure);
+  // posting that stopped half-way (Test Lab closed, or an error nobody expected)
+  function cutOff(x, why) {
+    const s = x.sending; delete x.sending; const d = x.draft;
+    if (!d) { x.state = 'failed'; x.error = why; return; }
+    if (s) {
+      const writes = s.writes ?? []; const was = s.doing;
+      if (was?.kind === 'attachment' && was.key) writes.push({ ...was, ok: false, retry: true, unsure: true, tried: was.at, error: `${why} ${MAYBE}` });
+      if (was?.kind === 'link') writes.push({ kind: 'link', ok: false, key: was.key, error: why });
+      // a filed bug's evidence that was not reached can still go, with Retry posting
+      for (const w of writes.filter((y) => y.kind === 'defect' && y.ok)) for (const a of (d.defects ?? []).find((y) => y.summary === w.title)?.attachments ?? []) if (!writes.some((y) => y.kind === 'attachment' && y.key === w.key && y.path === a.path)) writes.push({ kind: 'attachment', ok: false, retry: true, key: w.key, name: a.name, path: a.path, error: why });
+      fold(x, writes);
+      if (was && !was.key && was.kind !== 'link') maybeSent(d, was);
+    } else { // an earlier Test Lab kept no record of how far it got: any of it may have arrived
+      for (const y of [...(d.defects ?? [])]) maybeSent(d, { kind: 'defect', title: y.summary });
+      const at = d.at;
+      if (d.text != null) maybeSent(d, { kind: 'comment', at }); for (const a of d.attachments ?? []) maybeSent(d, { kind: 'attachment', path: a.path, at }); if (d.move) maybeSent(d, { kind: 'move', at }); if (d.pr) maybeSent(d, { kind: 'pr-comment', at });
+    }
+    d.sha = draftSha(d);
+    if (allGone(d)) { closeDraft(x, { state: 'posted', sha: s?.sha ?? d.sha, note: null }); return; }
+    x.state = 'awaiting-approval';
+    x.error = `${why} What had gone out is listed as done; the rest waits for you${s?.doing || !s ? ', and what may have arrived is checked or set aside' : ''}.`;
+  }
+  // Whether a write that may have arrived did: read back from Jira (by its text, its name or the status).
+  const flat = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+  async function arrived(jira, on, w) {
+    const since = Date.parse(w.tried) - 10 * 60e3; const late = (x) => Number.isNaN(since) || !x.created || Date.parse(x.created) >= since;
+    if (w.kind === 'comment') { const want = flat(adfText(markdownToAdf(w.text))); return (await jira.comments(on, 50)).some((c) => late(c) && flat(c.text) === want); }
+    if (w.kind === 'attachment') return (await jira.attachments(on)).some((a) => a.name === path.basename(real(w.path) ?? w.path) && late(a));
+    if (w.kind === 'move') return (await jira.issue(on)).status === w.to;
+    return false;
+  }
+
   // The draft is done with (sent, said no to, or every part of it filed alone): the bugs already filed from it stay in
   // the ticket's record, and an assistant's draft gives the ticket back its earlier state.
   function closeDraft(x, { state, writes = [], sha: approved = null, url = null, moved = null, auto = false, status = null, note = null }) {
-    const early = (x.draft?.filed ?? []).flatMap((f) => f.writes);
+    const early = earlyWrites(x.draft); const all = [...early, ...writes]; remember(x, all);
+    const link = url ?? early.find((w) => w.kind === 'comment')?.url ?? null; const to = moved ?? early.find((w) => w.kind === 'move')?.to ?? null;
     if (x.draft?.by === 'assistant' && x.draft.prior) {
       const was = x.posted; const prior = x.draft.prior;
       x.state = prior.state; x.draft = prior.draft ?? null; x.error = note ?? prior.error ?? null;
-      if (early.length || writes.length) x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approved, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? status ?? x.status, writes: [...(was?.writes ?? []), ...early, ...writes] };
+      if (all.length) x.posted = { url: was?.url ?? link, at: was?.at ?? now(), sha: was?.sha ?? approved, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? status ?? x.status, writes: [...(was?.writes ?? []), ...all] };
       return;
     }
+    // the record shows the whole draft again: what went ahead of the rest is put back where it was
+    if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
     x.state = state; x.error = note;
-    if (moved) x.status = moved; // what Jira now says, from the post result (the ticket may have left the pickup query)
-    if (state === 'posted' || early.length) x.posted = { url, at: now(), sha: approved, movedTo: moved, auto, status: moved || status || x.status, writes: [...early, ...writes] };
+    if (to) x.status = to; // what Jira now says, from the post result (the ticket may have left the pickup query)
+    if (state === 'posted' || early.length) x.posted = { url: link, at: now(), sha: approved, movedTo: to, auto: auto || (all.some((w) => w.ok) && all.every((w) => !w.ok || w.auto)), status: to || status || x.status, writes: all };
+  }
+  // a new run replaces the draft: what had gone out from it stays in the ticket's record
+  function keepEarly(x) {
+    const id = (w) => [w.kind, w.key, w.path, w.url, w.to].join('|'); const known = new Set((x.posted?.writes ?? []).map(id));
+    const early = earlyWrites(x.draft).filter((w) => !known.has(id(w))); if (!early.length) return;
+    remember(x, early); const was = x.posted; const c = early.find((w) => w.kind === 'comment'); const m = early.find((w) => w.kind === 'move');
+    x.posted = { url: c?.url ?? was?.url ?? null, at: was?.at ?? now(), sha: was?.sha ?? null, movedTo: m?.to ?? was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? x.status, writes: [...(was?.writes ?? []), ...early] };
   }
 
   // A run that did not finish: can it be continued in its own session, and the last plain step it reached
@@ -474,97 +584,178 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
       if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
       if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return { ok: false, error: `Not sent: ${key} has the label "${pr.moves.skipLabel}".` };
-      const done = new Map();
+      let sent = 0;
+      // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
+      // in Jira the next time instead of sent again
+      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) x.posted.writes[i] = w; });
       for (const [w, i] of failed) {
-        const out = [];
-        if (w.kind === 'comment') { if (!w.text) continue; try { const c = await jira.comment(key, w.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
-        else if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await attachChecked(jira, project, on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
-        else if (w.kind === 'move') {
-          if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
-          try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
-        } else if (w.kind === 'pr-comment') {
-          const gh = githubFor(); if (!gh || !d.pr?.text) continue;
-          try { const c = await gh.comment(d.pr.url, d.pr.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); }
-        }
-        if (out.length) done.set(i, out);
+        const gh = w.kind === 'pr-comment' ? githubFor() : null;
+        if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : true) continue;
+        const on = w.key ?? key; const { error: was, unsure, tried, auto, ...clean } = w; let out;
+        const good = (more = {}) => { sent += 1; return { ...clean, ok: true, ...more, retried: now() }; };
+        try {
+          if (unsure && await arrived(jira, on, w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
+          else {
+            const go = () => put(i, { ...w, unsure: true, tried: now() });
+            if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
+            else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
+            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
+            else { go(); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
+          }
+        } catch (err) { out = { ...clean, error: saidError(err), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false } : { unsure: true, tried: now() }) : {}) }; }
+        put(i, out);
       }
-      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; x.posted.writes = x.posted.writes.flatMap((w, i) => done.get(i) ?? [w]); if (done.size && x.posted.writes.some((w) => w.kind === 'move' && w.ok)) { x.posted.movedTo = x.posted.writes.find((w) => w.kind === 'move' && w.ok).to; x.status = x.posted.movedTo; } x.error = failNote(x.posted.writes); });
+      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; const m = x.posted.writes.find((w) => w.kind === 'move' && w.ok); if (sent && m) { x.posted.movedTo = m.to; x.status = m.to; } x.error = failNote(x.posted.writes); });
       const left = load(pid).tickets[key].posted.writes.filter((w) => !w.ok).length;
-      return { ok: true, sent: [...done.values()].flat().filter((w) => w.ok).length, left };
+      return { ok: true, sent, left };
     } finally { retrying.delete(slot); }
   }
 
   // a post that reached Jira or GitHub and failed, all or in part: the draft waits again
   let postFails = 0;
   const postFailed = (pid, key, error) => notify({ kind: 'post-failed', id: `${pid}:${key}:${Date.now()}:${(postFails += 1)}`, target: { screen: 'ticket', pid, key }, title: `${key}: posting failed`, body: String(error ?? '') });
-  async function post(pid, key, approvedSha, { auto = false } = {}) {
+  // The parts of a draft Test Lab may send on its own right now, in the order they go: its bugs, the comment (with the
+  // ticket's evidence), the move, the pull-request comment. Everything after a bug that waits, waits; the move also waits
+  // for the comment. only: one proposed bug, alone.
+  const bugMayGo = (p, d, x, only) => !x.hold && (only ? x.summary === only : x.by !== 'assistant') && mayAlone(p, 'defects', x.at ?? d.at, { proposed: x.by === 'assistant' });
+  function aloneNow(pid, d, { only = null, sent = [] } = {}) {
+    const p = projects.get(pid); const did = (k) => sent.some((w) => w.kind === k && w.ok);
+    const mine = (x) => bugMayGo(p, d, x, only);
+    const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
+    const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
+    const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
+    const out = bugs.length ? ['defects'] : []; if (only) return out;
+    const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length; if (!free) return out;
+    const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
+    if (comment && !tried && may('comment')) out.push('comment');
+    if ((d.attachments ?? []).length && (d.text != null ? did('comment') && may('comment') : may('defects'))) out.push('evidence');
+    if (d.move && !did('move') && may('move') && (!comment || out.includes('comment'))) out.push('move');
+    if (d.pr && !did('pr-comment') && may('pr')) out.push('pr');
+    return out;
+  }
+  const inHand = new Map(); // `${pid}:${key}` -> the last thing in line: a run's own sends and proposed bugs take turns
+  function inLine(slot, fn) { const p = (inHand.get(slot) ?? Promise.resolve()).then(fn); const quiet = p.catch(() => {}); inHand.set(slot, quiet); quiet.then(() => { if (inHand.get(slot) === quiet) inHand.delete(slot); }); return p; }
+
+  function tellWaiting(pid, key) {
+    const t = load(pid).tickets[key]; const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d) return;
+    const some = d.done?.length || d.filed?.length;
+    notify({ kind: 'approval', id: `${pid}:${key}:${d.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${d.verdict ? `${d.verdict}, ` : ''}${d.warnings.length ? 'the draft needs a look' : some ? 'the rest waits for your approval' : 'ready for your approval'}`, body: d.warnings[0] ?? (holdOf(projects.get(pid), t).join(' ') || d.summary) });
+  }
+  // what Test Lab did on its own, told once
+  function tellAlone(pid, key, writes) {
+    const ok = writes.filter((w) => w.ok && w.auto); if (!ok.length) return;
+    const bugs = ok.filter((w) => w.kind === 'defect'); const did = [bugs.length ? `filed ${bugs.map((w) => w.key).join(', ')}` : null, ok.some((w) => w.kind === 'comment') ? 'posted the comment' : null, ok.some((w) => w.kind === 'move') ? `moved to ${ok.find((w) => w.kind === 'move').to}` : null, ok.some((w) => w.kind === 'pr-comment') ? 'commented on the pull request' : null].filter(Boolean);
+    if (did.length) notify({ kind: 'alone', id: `${pid}:${key}:${ok.map((w) => w.key ?? w.url ?? w.to ?? '').join('|')}:${now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${did.join(', ')}`, body: `Without approval, as you allowed in Settings → Permissions.${bugs.length ? ` ${bugs.map((w) => w.title).join(' · ')}` : ''}` });
+  }
+  async function sendAlone(pid, key, { only = null } = {}) {
+    let r;
+    try { r = await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; }
+    tellAlone(pid, key, r.writes ?? []);
+    if (!r.told) tellWaiting(pid, key);
+    return r;
+  }
+
+  // auto: without the person, only the parts aloneNow gives, asked again before every write (a switch turned off holds
+  // whatever has not gone). Otherwise the person approved exactly this draft and all of it goes.
+  async function post(pid, key, approvedSha, { auto = false, only = null } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
     if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     const d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
-    const jira = jiraFor(project); const pr = project.practices;
-    const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+    const jira = jiraFor(project);
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
     let claimed = false;
-    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; claimed = true; } });
+    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; x.sending = { at: now(), auto, sha: approvedSha, writes: [], doing: null }; claimed = true; } });
     if (!claimed) return { ok: false, error: 'This draft is already being posted' };
-    const giveBack = (error) => { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = error; }); postFailed(pid, key, error); return { ok: false, error }; };
+    try { return await sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only }); }
+    catch (err) { // nobody expected it: nothing is lost track of
+      update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'posting') cutOff(x, `Posting stopped: ${err?.message ?? err}.`); });
+      postFailed(pid, key, err?.message ?? err); return { ok: false, told: true, error: String(err?.message ?? err) };
+    }
+  }
+  async function sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only }) {
+    const pr = project.practices; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+    const writes = []; let url = null;
+    const doing = (w) => update(pid, (st) => { const s = st.tickets[key]?.sending; if (s) { s.writes = writes; s.doing = w ? { ...w, at: now() } : null; } });
+    const goes = (part) => !auto || aloneNow(pid, d, { only, sent: writes }).includes(part);
+    const mark = (part) => (auto ? { auto: ALONE[part] } : {});
+    const giveBack = (error) => { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; x.state = 'awaiting-approval'; x.error = error; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
-    const writes = []; let url = null;
+    // one write that an earlier try may have done already is looked for first: found, it counts as sent
+    const once = async (w, tried, send) => { if (tried && await arrived(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; doing(w); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
-    for (const x of d.defects ?? []) if (!(await fileOne(jira, project, key, x, writes))) unfiled.push(x.summary);
-    if (d.text) {
-      const text = withBugKeys(d.text, writes);
-      try { const c = await jira.comment(key, text); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url }); }
+    for (const x of d.defects ?? []) {
+      if (auto && !bugMayGo(projects.get(pid), d, x, only)) continue;
+      if (!(await fileOne(jira, project, key, x, writes, doing, auto))) unfiled.push(x.summary);
+    }
+    if (d.text && goes('comment')) {
+      const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
+      try { const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...mark('comment') }); }
       catch (err) {
+        const lost = err.unsure ? { unsure: true, tried: now() } : {};
         // nothing went yet: the draft goes back as it was; bugs already filed: the comment waits for Retry posting
-        if (!writes.some((w) => w.ok)) { update(pid, (st) => { st.tickets[key].state = 'awaiting-approval'; st.tickets[key].error = `Not posted: ${err.message}`; }); postFailed(pid, key, `Not posted: ${err.message}`); return { ok: false, error: err.message }; }
-        writes.unshift({ kind: 'comment', ok: false, retry: true, text, error: err.message });
+        if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, at: now() }); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
+        writes.unshift({ kind: 'comment', ok: false, retry: true, text, ...lost, error: saidError(err) });
       }
+      doing(null);
     }
     for (const a of d.attachments ?? []) {
-      try { await attachChecked(jira, project, key, a.path); writes.push({ kind: 'attachment', ok: true, name: a.name, path: a.path }); } catch (err) { writes.push({ kind: 'attachment', ok: false, name: a.name, path: a.path, retry: true, error: err.message }); }
+      if (!goes('evidence')) break;
+      const w = { kind: 'attachment', name: a.name, path: a.path };
+      try { await once(w, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
+      doing(null);
     }
     let moved = null;
-    if (d.move) {
+    if (d.move && goes('move')) {
       if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
       else {
         try {
-          const tr = (await jira.transitions(key)).find((x) => x.to === d.move);
-          if (tr) { await jira.transition(key, tr.id); moved = d.move; writes.push({ kind: 'move', ok: true, to: d.move }); } else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
-        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: err.message }); }
+          const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
+          if (tr) { if (goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; } } else if (there) moved = d.move;
+          else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
+          if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...mark('move') });
+        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
       }
+      doing(null);
     }
-    if (d.pr) {
+    if (d.pr && goes('pr')) {
       const gh = githubFor();
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: false, error: 'No GitHub token is saved' });
-      else { try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: err.message }); } }
+      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...mark('pr') }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err) }); } }
     }
     const note = failNote(writes);
     update(pid, (st) => {
-      const x = st.tickets[key];
+      const x = st.tickets[key]; delete x.sending;
+      if (auto) {
+        // what went is done; what was refused, what is not allowed and what depends on either waits for the person
+        fold(x, writes); if (moved) x.status = moved;
+        if (allGone(x.draft)) closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote(earlyWrites(x.draft)) });
+        else { x.state = 'awaiting-approval'; x.error = note; }
+        return;
+      }
       if (x.draft?.by === 'assistant' && x.draft.prior) {
         // the assistant's bugs went out: the ticket goes back to where it was, its earlier post kept beside the new writes
+        for (const w of writes) if (!w.ok && w.unsure && w.kind === 'defect') maybeSent(x.draft, w);
         const left = (x.draft.defects ?? []).filter((y) => unfiled.includes(y.summary));
-        if (left.length) {
+        if (left.length || (x.draft.dropped ?? []).some((y) => y.unsure && unfiled.includes(y.summary))) {
           // the filed ones join the record; the refused ones keep waiting
-          const was = x.posted;
-          x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approvedSha, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? now_.status ?? x.status, writes: [...(was?.writes ?? []), ...(x.draft.filed ?? []).flatMap((f) => f.writes), ...writes] };
-          x.draft.filed = []; x.draft.defects = left; x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not filed, still waiting: ${note}`;
+          const was = x.posted; remember(x, writes);
+          x.posted = { url: was?.url ?? url, at: was?.at ?? now(), sha: was?.sha ?? approvedSha, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? now_.status ?? x.status, writes: [...(was?.writes ?? []), ...earlyWrites(x.draft), ...writes] };
+          x.draft.filed = []; x.draft.done = []; x.draft.defects = left; x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not filed, still waiting: ${note}`;
         } else closeDraft(x, { writes, sha: approvedSha, url, status: now_.status, note });
         return;
       }
-      closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, auto, status: now_.status, note });
+      closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, status: now_.status, note });
     });
     if (note) postFailed(pid, key, note);
-    return { ok: true, url, movedTo: moved, note, writes };
+    return { ok: true, told: !!note, url, movedTo: moved, note, writes };
   }
 
   function tick() {
@@ -578,6 +769,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (next) run(p.id, next.key).catch(() => {});
     }
   }
+  // Posting that was cut off: what had gone out is recorded as sent, the write under way may have arrived, and all the
+  // rest waits for the person. Nothing is sent from here, whatever the permissions say.
+  for (const p of projects.all().projects) {
+    const cut = [];
+    if (Object.values(load(p.id).tickets).some((t) => t.state === 'posting')) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'posting') { cutOff(t, 'Test Lab was closed while it was posting.'); if (t.state === 'awaiting-approval') cut.push(t); } });
+    for (const t of cut) notify({ kind: 'approval', id: `${p.id}:${t.key}:${t.draft.sha}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, the rest waits for you`, body: t.error });
+  }
+
   const timer = setInterval(tick, 30_000);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
@@ -593,10 +792,26 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
   }
 
-  // A bug the ticket assistant proposes. It only joins the ticket's approval queue, filed the team's way: Test Lab
-  // posts it after the owner approves, like everything else. Nothing here reaches Jira, and automatic posting does not
-  // apply to it. A run that is working on the ticket would replace the draft, so a proposal waits for the run to end.
-  function propose(pid, key, input = {}) {
+  // A bug the ticket assistant or the coordinator proposes, one at a time per ticket. It joins the ticket's approval
+  // queue, filed the team's way. With the bug permission on it is then filed from there at once, through the same post
+  // and the same checks; otherwise nothing reaches Jira until the owner approves. madeAt: when it was written down, for
+  // one that comes from a file: written before this start, or before the permission, it waits for the owner.
+  function propose(pid, key, input = {}, { madeAt = null } = {}) {
+    return inLine(`${pid}:${key}`, async () => {
+      const r = queueBug(pid, key, input, madeAt);
+      if (!r.ok || r.already) return r;
+      const fresh = !madeAt || Date.parse(madeAt) >= startedAt; const d = load(pid).tickets[key]?.draft;
+      if (fresh && d && aloneNow(pid, d, { only: r.summary }).length) {
+        const s = await sendAlone(pid, key, { only: r.summary }); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
+        if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
+        return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
+      }
+      const x = d?.defects?.find((y) => y.summary === r.summary);
+      notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: r.summary });
+      return { ...r, note: `It waits for the owner's approval in Test Lab.${x?.hold ? ` ${x.hold}` : ''}` };
+    });
+  }
+  function queueBug(pid, key, input, madeAt) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const t0 = load(pid).tickets[key];
@@ -608,7 +823,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
-    const filedAs = (sm) => [...(t0.posted?.writes ?? []), ...(t0.state === 'awaiting-approval' ? (t0.draft?.filed ?? []).flatMap((f) => f.writes) : [])].find((w) => w.kind === 'defect' && w.ok && String(w.title ?? '').toLowerCase() === sm.toLowerCase());
+    const filedAs = (sm) => (t0.state === 'awaiting-approval' ? (t0.draft?.filed ?? []).flatMap((f) => f.writes) : []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, sm)) ?? filedBefore(t0, sm);
     // Nothing is cut: a field over its limit is refused, naming the field, so the assistant can shorten it itself.
     const over = [];
     const s = (name, v, n) => { const t = typeof v === 'string' ? v.trim() : ''; if (t.length > n) over.push(`${name} has ${t.length} characters; the limit is ${n}`); return mask(t); };
@@ -635,13 +850,17 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (body.length > BODY_MAX) return { ok: false, error: `The bug's body would have ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was cut: shorten the longest fields and propose it again.` };
     if (LOCAL_PATH.test(`${summary}\n${body}`)) return { ok: false, error: 'The bug has a local file path in its text, which nobody else can open. Name evidence in "evidence" (it is attached) and keep paths out of the text.' };
     const { out: attachments, refused } = dp.attach ? vetAttachments(evidence, project, path.join(dir, pid, 'out')) : { out: [], refused: evidence.map((x) => ({ name: clip(path.basename(x), 200), why: 'the project does not attach evidence' })) };
-    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, ...(defectId ? { defect: defectId } : {}), attachments, at: now() };
+    const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, ...(defectId ? { defect: defectId } : {}), attachments, at: madeAt ?? now() };
+    // with the bug permission on, these still make it wait for a person
+    const twin = defectId ? (t0.filedBugs ?? []).find((b) => b.defect === defectId) : null;
+    const hold = twin ? `The run's ${defectId} was already filed as ${twin.key}.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : null;
+    if (hold) defect.hold = hold;
     let out = null;
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t) { out = { ok: false, error: `${key} is gone` }; return; }
       if (t.state === 'awaiting-approval' && t.draft) {
-        const same = (t.draft.defects ?? []).find((x) => x.summary.toLowerCase() === summary.toLowerCase());
+        const same = (t.draft.defects ?? []).find((x) => x.summary.toLowerCase() === summary.toLowerCase()) ?? (t.draft.dropped ?? []).find((x) => x.unsure && sameTitle(x.summary, summary));
         if (same) { out = { ok: true, already: true }; return; }
         if ((t.draft.defects ?? []).length >= 20) { out = { ok: false, error: 'The draft already holds 20 bugs; the owner reviews those first.' }; return; }
         (t.draft.defects ??= []).push(defect);
@@ -655,12 +874,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     });
     if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: load(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
     if (!out?.ok) return out ?? { ok: false, error: 'Not proposed' };
-    notify({ kind: 'approval', id: `${pid}:${key}:bug:${summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: summary });
     return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused: refused.map((x) => `${x.name} (${x.why})`), waiting: load(pid).tickets[key].draft.defects.length };
   }
 
   return {
-    poll, run, post, tick, propose,
+    poll, run, tick, propose,
+    // the person's approval; it takes its turn with what is being filed on its own for the same ticket
+    post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
     resume: (pid, key) => run(pid, key, { resume: true }),
     // a message from the owner for a finished run: the run's own session continues with it and ends with a new draft
     followUp: (pid, key, note) => { const body = String(note ?? '').trim(); if (!body) return Promise.resolve({ ok: false, error: 'The message is empty' }); return run(pid, key, { resume: true, note: body }); },
@@ -671,7 +891,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       return { on: st.on, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdOf(project, t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },

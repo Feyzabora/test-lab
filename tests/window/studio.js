@@ -102,11 +102,11 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=next]'); await wait(300); log('6 review:', await js(`document.querySelector('.s-note').innerText.replace(/\\n/g, ' ').slice(0, 900)`)); await shot('6-review');
       if (!(await js(`/Before merge/.test(document.querySelector('.s-note').innerText) && /sub-task/.test(document.querySelector('.s-note').innerText)`))) throw new Error('the review does not list the stages and their writes');
       const warnOff = await js(`document.querySelectorAll('.s-warn').length`);
-      await js(`(() => { studio.builder.wf.posting = 'auto'; renderStudio(); })()`); await wait(150);
+      await js(`(() => { studio.builder.perms.comment = true; renderStudio(); })()`); await wait(150);
       const warnAuto = await js(`[...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ')`); await shot('6b-review-warning');
-      await js(`(() => { studio.builder.wf.posting = 'confirm'; renderStudio(); })()`); await wait(150);
-      log('6b review warns about automatic posting:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
-      if (!/Automatic posting is on/.test(warnAuto)) throw new Error('the review does not warn about automatic posting');
+      await js(`(() => { studio.builder.perms.comment = false; renderStudio(); })()`); await wait(150);
+      log('6b review warns about what goes without asking:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
+      if (!/Test Lab will post comments on tickets without your approval/.test(warnAuto)) throw new Error('the review does not warn about what goes without asking');
       if (/defect/i.test(warnAuto)) throw new Error(`the review warning uses the old word: ${warnAuto}`);
       if (warnOff !== 0) throw new Error('the review warns although nothing is risky');
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`);

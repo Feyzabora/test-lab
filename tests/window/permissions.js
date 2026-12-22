@@ -1,0 +1,62 @@
+// Driven by tests/window.js; fictional data only. What Test Lab may do on its own, as the person sees it: Settings →
+// Permissions, a run's draft with part of it done, "run setup again". The project comes from an earlier Test Lab that
+// posted automatically (tests/window.js seeds it), so the upgrade is seen here too.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app, product) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const log = (...a) => console.log('[h]', ...a);
+  const shot = async (name) => { await win.webContents.capturePage(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `permissions-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  const until = async (code, ms = 10_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(100); } throw new Error(`timed out: ${code.slice(0, 100)}`); };
+  const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+  const text = (sel) => js(`(document.querySelector(${JSON.stringify(sel)})?.innerText ?? '').replace(/\\s+/g, ' ').trim()`);
+  const writes = async () => (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
+  const key = async (k) => { win.webContents.focus(); for (const type of ['keyDown', ...(k === 'Space' ? ['char'] : []), 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: k === 'Space' && type === 'char' ? ' ' : k }); await wait(150); };
+  const shown = () => js(`JSON.stringify(Object.fromEntries([...document.querySelectorAll('#sheet [data-sheet-perm][aria-pressed]')].map((b) => [b.dataset.sheetPerm, b.getAttribute('aria-pressed')])))`).then(JSON.parse);
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      const w0 = (await writes()).length;
+      await wait(1500); await until(`!!studio.data?.projects?.length`); const pid = await js(`studio.pid`); const stored = () => { const p = product().projects.get(pid).workflow.permissions; return Object.fromEntries(['defects', 'comment', 'move', 'pr'].map((a) => [a, String(p[a])])); };
+      // 1 the upgrade: all four on, proposed bugs still ask, and nothing was sent by starting
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=permissions]')`); await js(`document.querySelector('#sheet [data-group=permissions]').scrollIntoView()`); await wait(200);
+      const up = await shown(); const carried = await text('[data-perm-carried]'); await shot('1-upgraded'); log('1 after the upgrade:', JSON.stringify(up), '|', carried);
+      check(Object.values(up).every((x) => x === 'true') && /still wait for you/.test(carried), 'automatic posting did not become four permissions, with proposed bugs still asking'); check((await writes()).length === w0, 'starting after the upgrade sent something');
+      const lines = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet .perm')].map((r) => r.innerText.replace(/\\s+/g, ' ')))`)); log('1b', lines.join(' | ')); check(lines.length === 4 && /sends none/.test(lines[3]) && !/sends none/.test(lines[0]), 'the pull-request switch does not say that this project sends none');
+      await click('#perm-proposed'); await until(`!document.querySelector('[data-perm-carried]')`); check(product().projects.get(pid).workflow.permissions.proposed !== false, '"file those too" was not kept');
+      // 2 by keyboard: Tab from switch to switch, Space presses; the focus stays on it, and it is saved for this project
+      await js(`document.querySelector('#perm-sheet-perm-defects').focus()`); await key('Tab'); const next = await js(`document.activeElement.id`);
+      await key('Space'); await until(`document.querySelector('#perm-sheet-perm-comment').getAttribute('aria-pressed') === 'false'`); await wait(200); const kept = await js(`document.activeElement.id`);
+      log('2 Tab →', next, '| Space turned it off, focus on', kept, '| saved:', JSON.stringify(stored())); check(next === 'perm-sheet-perm-comment' && kept === next && stored().comment === 'false' && stored().defects === 'true', 'the switches do not work from the keyboard');
+      await click('#perm-sheet-perm-move'); await until(`document.querySelector('#perm-sheet-perm-move').getAttribute('aria-pressed') === 'false'`); await click('#perm-sheet-perm-pr'); await until(`document.querySelector('#perm-sheet-perm-pr').getAttribute('aria-pressed') === 'false'`);
+      await click('#sheet [data-sheet=leaves]'); await wait(150); const leaves = await text('#sheet .leaves'); check(/without asking what you allowed: create bug tickets\./.test(leaves), `Privacy does not follow the permissions: ${leaves}`); await shot('2-settings');
+      await js(`closeSheet()`); await js(`openStudio()`); await until(`!!studio.status?.tickets?.length`);
+      // 3 a failing run with only the bug switch on: the bugs are filed, the box says so and what waits, the comment has the keys
+      const K = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-102')?.key ?? studio.status.tickets[0].key`); const pipe = product().pipeline; const at = Date.now();
+      pipe.requeue(pid, K); const r = await pipe.run(pid, K); check(r.ok, `the run did not start: ${JSON.stringify(r)}`);
+      for (;;) { const s = pipe.status(pid); for (const q of s.active?.requests ?? []) pipe.answer(pid, q.id, { x: 'staging' }); const t = s.tickets.find((x) => x.key === K); if (['awaiting-approval', 'posted'].includes(t.state) && t.draft?.filed?.length) break; if (Date.now() - at > 20_000) throw new Error(`the run did not end with filed bugs: ${t.state} ${t.error}`); await wait(60); }
+      await js(`(async () => { studio.sel = '${K}'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('#pin [data-done]')`);
+      const box = JSON.parse(await js(`JSON.stringify({ head: document.querySelector('#pin .pin-h').innerText, done: document.querySelector('#pin [data-done]').innerText.replace(/\\s+/g, ' '), hold: [...document.querySelectorAll('#pin [data-hold]')].map((x) => x.innerText), draft: document.querySelector('#pin [data-draft]').value, button: document.querySelector('#pin [data-s=approve]').textContent.trim() })`)); await shot('3-partly-done');
+      const filed = (await writes()).slice(w0); log('3 the box:', JSON.stringify(box), '| Jira:', filed.map((x) => x.kind).join()); const keys = filed.filter((x) => x.kind === 'issue');
+      check(keys.length === 2 && filed.length === 2, `not only the two bugs were sent: ${JSON.stringify(filed)}`); check(/Partly done/.test(box.head) && /Already done · 2/i.test(box.done) && /filed without approval: bug permission is on/.test(box.done), 'the box does not say what was done'); check(!/reported in the comment/.test(await text('#pin')), 'a filed bug is also listed as only in the comment'); check(/Bugs filed: SHOP-\d+ \(.*SHOP-\d+ \(/.test(box.draft), 'the waiting comment does not name the bugs'); check(box.button === 'Post comment, move to Rework', `the button: ${box.button}`);
+      { const ns = (global.testLabNotifications ?? []).map((n) => n.title); log('3b notified:', ns.join(' / ')); check(ns.some((x) => new RegExp(`^${K}: filed SHOP-`).test(x)) && ns.some((x) => /the rest waits for your approval/.test(x)), `not notified: ${ns}`); }
+      // the board's ticket page says the same
+      const board = await js(`(async () => { const was = state.ticket; state.ticket = '${K}'; await refreshRunCtl('${K}'); const b = document.createElement('div'); b.innerHTML = verdictHtml(); state.ticket = was; state.runCtl = null; return b.textContent.replace(/\\s+/g, ' '); })()`); check(/Partly done: filed SHOP-\d+, filed SHOP-\d+\. The rest waits for you\./.test(board) && !/nothing is posted yet/.test(board), `the board: ${board}`);
+      // 4 a switch turned on now sends nothing of it; Post sends the rest once; the record says which was which
+      await js(`window.lab.studio.savePermission({ pid: '${pid}', action: 'comment', on: true })`); await wait(400); check((await writes()).length === w0 + 2, 'turning a switch on sent what was waiting');
+      await click('#pin [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`); await click('#overlay [data-dlg=post]'); await until(`!!document.querySelector('#pin[data-pin=posted]')`);
+      const all = (await writes()).slice(w0); log('4 after Post:', all.map((x) => x.kind).join()); check(all.map((x) => x.kind).join() === 'issue,issue,comment,attachment,move', 'the rest was not sent once'); await js(`document.querySelector('#pin details.posted-fold').open = true`); await wait(150); const rec = await text('#pin'); await shot('4-posted'); log('4b record:', rec.slice(0, 260)); check(/some of it approved by you, some done without approval/.test(rec) && (rec.match(/filed without approval: bug permission is on/g) ?? []).length === 2, 'the record does not say what was done without approval');
+      // 5 run setup again: the switches come prefilled; one changed there is saved with it, the others keep theirs
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-sheet=setup], #sheet [data-sheet=rerun]') || [...document.querySelectorAll('#sheet button')].some((b) => /run setup again/i.test(b.textContent))`);
+      await js(`[...document.querySelectorAll('#sheet button')].find((b) => /run setup again/i.test(b.textContent)).click()`); await until(`!!studio.builder`); await until(`!!studio.builder.disc`);
+      for (let i = 0; i < 4 && !(await js(`!!document.querySelector('#s-perms')`)); i++) { await click('[data-s=next]'); await wait(300); } await until(`!!document.querySelector('#s-perms')`);
+      const pre = await js(`JSON.stringify([...document.querySelectorAll('#s-perms [data-perm]')].map((b) => b.getAttribute('aria-pressed')))`); check(pre === '["true","true","false","false"]', `the setup is not prefilled: ${pre}`);
+      await js(`document.querySelector('#perm-perm-comment').focus()`); await key('Space'); await wait(150); check((await js(`document.activeElement.id + document.activeElement.getAttribute('aria-pressed')`)) === 'perm-perm-commentfalse', 'the setup switch does not work from the keyboard'); await js(`document.querySelector('#s-perms').scrollIntoView()`); await shot('5-setup');
+      await click('[data-s=next]'); await until(`!!document.querySelector('[data-perms]')`); const say = await js(`[...document.querySelectorAll('[data-perms]')].map((l) => l.innerText).join(' | ')`); await shot('5b-review'); log('5 setup again, prefilled:', pre, '| review:', say);
+      check(/Without asking you: create bug tickets\. .*Only after you approve: post comments on tickets, move tickets and comment on pull requests\./.test(say), 'the review does not follow the switches'); const was = product().projects.get(pid).workflow.permissions.since.defects;
+      await click('[data-s=create]'); await until(`!studio.builder`, 15_000); log('5b saved:', JSON.stringify(stored())); check(JSON.stringify(stored()) === JSON.stringify({ defects: 'true', comment: 'false', move: 'false', pr: 'false' }) && product().projects.get(pid).workflow.permissions.since.defects === was, 'the setup did not keep the permissions');
+    } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
+    app.quit();
+  });
+};

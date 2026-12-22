@@ -12,7 +12,7 @@
 ![Jira Cloud](https://img.shields.io/badge/Jira-Cloud-2684ff)
 ![Powered by Claude and Achilles](https://img.shields.io/badge/powered%20by-Claude%20%2B%20Achilles-cc785c)
 
-Test Lab is a desktop app for autonomous, agentic QA. It picks up the tickets your team marks ready for testing, has Claude drive the [Achilles](https://github.com/civitas-cerebrum/achilles) testing method against your application, and hands you a verdict with test scenarios, screenshots, videos and a drafted Jira comment. Nothing reaches Jira until you approve it.
+Test Lab is a desktop app for autonomous, agentic QA. It picks up the tickets your team marks ready for testing, has Claude drive the [Achilles](https://github.com/civitas-cerebrum/achilles) testing method against your application, and hands you a verdict with test scenarios, screenshots, videos and a drafted Jira comment. Nothing reaches Jira until you approve it, unless you turn on a permission for it.
 
 **Website:** https://civitas-cerebrum.github.io/test-lab/ · **Download:** [Releases](https://github.com/civitas-cerebrum/test-lab/releases) (macOS `.dmg`) · **Or:** `npx @civitas-cerebrum/test-lab`
 
@@ -86,7 +86,7 @@ Runs go through Claude Code on your computer (your Claude Code sign-in) or an An
 2. **Brief.** The run gets the ticket, the stage's purpose (plan, pre-merge, test, confirm fixes, sign off, or your own instructions), the environments, test accounts by environment variable name, integration properties by name and description, earlier stages' verdicts and defects, and how your team works.
 3. **Testing.** Claude calls the Achilles orchestrator once through `delegate_qa`, answers its questions from the brief or asks you, and writes a verdict file: pass, fail or blocked, a summary, the comment, defects and the evidence worth attaching.
 4. **Draft.** Test Lab masks secrets, checks the comment against your rules, vets attachments, and fingerprints everything one approval would send.
-5. **Post.** After you approve (or at once, if you chose automatic posting) Test Lab re-reads the ticket, checks the never-touch rules again, and posts. Only Test Lab writes to Jira or GitHub.
+5. **Post.** After you approve (or at once, for each action you turned on under Permissions) Test Lab re-reads the ticket, checks the never-touch rules again, and posts. Only Test Lab writes to Jira or GitHub.
 
 ## Quick start
 
@@ -132,7 +132,7 @@ Seven short steps:
    - **Ticket moves**: statuses Test Lab never picks up, comments on or moves into, and a skip label that keeps any ticket out.
    - **Test data**: use what exists, create and clean up, create with a prefix and keep, or seed with the team's command.
    - **Credentials**: the test accounts from the Application step (keychain), the repository's own env files per environment, or somewhere you describe.
-   - **Comments**: a word limit, a house style and an optional closing line. A draft over the limit, with a local file path, or mentioning a tool or AI (without a closing line that does) is flagged before you approve it, and never posted automatically.
+   - **Comments**: a word limit, a house style and an optional closing line. A draft over the limit, with a local file path, or mentioning a tool or AI (without a closing line that does) is flagged before you approve it, and never posted without you.
    - **Pull-request comments**: pre-merge stages may comment on the GitHub pull request Jira links to the ticket, with a GitHub token kept in the keychain.
 7. **Review** states in a few sentences what will happen.
 
@@ -151,9 +151,11 @@ The projects header shows the Achilles version in use and an **auto-update** swi
 | To | What |
 |---|---|
 | Claude (through Claude Code: your sign-in, or your API key) | Ticket text, what the agent reads while testing (files, pages, command output) and its own notes. With an API key, billed to the key's organization. If a command prints a secret, that output is sent too: the agent is told not to print them, and Test Lab masks known secrets in what it stores, shows and posts, but cannot recall what was already sent. |
-| Your Jira site | Reads of the project and tickets. After approval (or at once, if you chose automatic posting): one comment, the defects filed the team's way, evidence attachments and one status move per ticket. |
-| GitHub | Only when a stage may comment on pull requests and a GitHub token is saved: one comment per approved draft, on the pull request Jira links to the ticket. |
+| Your Jira site | Reads of the project and tickets. After approval (or at once, for each action you turned on under Permissions): one comment, the defects filed the team's way, evidence attachments and one status move per ticket. |
+| GitHub | Only when a stage may comment on pull requests and a GitHub token is saved: one comment per draft, approved by you or sent under the pull-request permission, on the pull request Jira links to the ticket. |
 | registry.npmjs.org | At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with "auto-update" in the projects header. |
+
+**Permissions.** Four switches per project, all off unless you turn them on in the setup or in **Settings → Permissions**: create bug tickets, post comments on tickets, move tickets, comment on pull requests. When a run ends, Test Lab sends what is switched on and leaves the rest in the approval box, which lists what is already done. Bugs go first, because the comment names their keys: while a bug waits for you, the comment, the move and the pull-request comment wait too, and the move also waits for a waiting comment. A switch counts for what is drafted after you turned it on, never for what already waits, and a draft its checks flag always waits. A switch does not add to what a stage posts, and the never-touch statuses, the skip label and the allowed moves still apply. An agent cannot turn a switch on: the setting is sealed in the keychain-backed vault, and a change made to the project file alone counts as off. A project that posted automatically before this version starts with all four on, except that bugs proposed by the assistant or the coordinator still wait until you say otherwise.
 
 **The approval gate.** Everything one approval sends (the comment, the defects, the attachments, the status move and the pull-request comment) is fingerprinted together. Approving checks the fingerprint: if the draft changed after you read it, nothing is posted. The draft is claimed in one step, so a second approval finds it taken and posts nothing. Right before posting Test Lab re-reads the ticket: if it is now in a never-touch status or carries the skip label, nothing is posted. A move is made only if it is one the stage may make. Attachments must be evidence files inside the project or the run's folder (at most ten, 25 MB each).
 
@@ -228,7 +230,7 @@ Lanes are the pipeline's stages: 0 Pre-work, 1 Draft PR, 3-pr Fix on PR, 2 Trunk
   - open pull requests only after a live test, and never merge one;
   - install a tested Test Lab update only when you say go, and never restart Test Lab while one of its project runs is in progress.
 
-  It never writes to Jira or GitHub itself. It proposes bugs by writing them to `coordination/proposals/` in Test Lab's data folder, and Test Lab puts each one in its ticket's approval queue. This needs the ticket assistant's propose-bugs change; without it, the proposal is answered with why. The status reads `● coordinator ready`, not a warning.
+  It never writes to Jira or GitHub itself. It proposes bugs by writing them to `coordination/proposals/` in Test Lab's data folder, and Test Lab puts each one in its ticket's approval queue, or files it at once when the bug permission is on. This needs the ticket assistant's propose-bugs change; without it, the proposal is answered with why. The status reads `● coordinator ready`, not a warning.
 - **Watching**: switch **ticket watcher** on in the console header, or ask the coordinator in the console. The coordinator then also runs the project's ticket watcher ("start the QA pipeline") and works the tickets it hands over. Claude Code cannot give a running session a new prompt, so switching stops the coordinator and continues the same conversation with the other mode's prompt. Switching is refused while the coordinator holds a ticket, so a ticket in flight is not interrupted.
 - **Off switch**: **keep running** in the console header. With it off, Test Lab starts the coordinator only when you press start. Stopping the coordinator from Test Lab also counts: it stays stopped until you start it again (or switch keep running off and on), and the status says `○ coordinator stopped`.
 - **No double work.** A project run (the Projects view) does not start on a ticket the coordinator holds, meaning the QA pipeline's claim in `.achilles/pipeline/current.json`, or a ticket the coordinator lists as its own in `coordination/held-by-coordinator.json` (it is told to keep that list). "Run" says which coordinator holds it, and the queue skips it with that reason. The other way round, Test Lab writes the tickets its project runs hold to `coordination/held-by-projects.json` in its data folder, and the coordinator is told to read that file before it claims or tests any ticket. That direction is an instruction to the coordinator, not a lock.

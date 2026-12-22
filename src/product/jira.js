@@ -68,6 +68,12 @@ function markdownToAdf(md) {
   return { type: 'doc', version: 1, content: content.length ? content : [{ type: 'paragraph', content: [{ type: 'text', text: ' ' }] }] };
 }
 
+// A write whose answer never came may still have been done: the error says so (unsure), and nobody sends it again
+// without looking first. A connection that was never made cannot have done anything.
+const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
+const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
+const unsureError = (message, unsure) => Object.assign(new Error(message), unsure ? { unsure: true } : {});
+
 function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 15000 }) {
   const base = baseFor(site, baseUrl);
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
@@ -79,10 +85,10 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       res = await fetch(`${base}${path}`, { method, headers: { authorization: auth, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') return call(method, path, body, false);
-      throw new Error(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached'); }
+      throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err)); }
     if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
     if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw new Error(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`); }
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && [502, 504].includes(res.status)); }
     if (res.status === 204) return null;
     try { return await res.json(); } catch { return null; }
   }
@@ -142,10 +148,12 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       const form = new FormData(); form.append('file', new Blob([fs.readFileSync(file)]), path.basename(file));
       let res;
       try { res = await fetch(`${base}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, { method: 'POST', headers: { authorization: auth, accept: 'application/json', 'X-Atlassian-Token': 'no-check' }, body: form, signal: AbortSignal.timeout(120000) }); }
-      catch { throw new Error('Jira could not be reached'); }
-      if (!res.ok) throw new Error(`Jira refused the attachment ${path.basename(file)} (${res.status})`);
+      catch (err) { throw unsureError('Jira could not be reached', lostAnswer(err)); }
+      if (!res.ok) throw unsureError(`Jira refused the attachment ${path.basename(file)} (${res.status})`, [502, 504].includes(res.status));
       return true;
     },
+    // What a ticket has attached, to look before an upload whose answer was lost is sent again.
+    attachments: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`))?.fields?.attachment ?? []).map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
     // The pull requests Jira's development panel shows for a ticket (read-only; empty where nothing is connected).
     pullRequests: async (issueId) => {
       if (!issueId) return [];
@@ -160,4 +168,4 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
   };
 }
 
-module.exports = { createJiraClient, adfText, markdownToAdf, baseFor };
+module.exports = { createJiraClient, adfText, markdownToAdf, baseFor, lostAnswer, unsureError };

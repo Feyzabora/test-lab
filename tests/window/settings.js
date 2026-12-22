@@ -12,13 +12,13 @@ module.exports = (win, app) => {
     try {
       await wait(1500); await until(`!!studio.data`); await js(`document.querySelector('#gear').click()`); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=jira]')`);
       const pid = await js(`studio.pid`);
-      // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Posting, Coordinator, App
+      // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Permissions, Notifications, Coordinator, App
       const page = JSON.parse(await js(`(() => { const s = document.querySelector('#sheet'); const r = s.getBoundingClientRect(); const top = document.querySelector('#top').getBoundingClientRect();
         return JSON.stringify({ left: Math.round(r.left), width: Math.round(r.width), under: Math.round(r.top - top.bottom), title: s.querySelector('h2')?.textContent, groups: [...s.querySelectorAll('section.sgroup > h3')].filter((h) => h.checkVisibility()).map((h) => h.textContent.trim()), text: s.innerText.replace(/\\s+/g, ' '), setupEntries: [...s.querySelectorAll('button, a')].filter((b) => b.offsetParent && /run setup|onboarding/i.test(b.textContent)).length,
           wraps: [...s.querySelectorAll('.kvrow > :first-child')].filter((l) => l.offsetParent && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5).map((l) => l.textContent) }); })()`));
       log('1 Settings page:', JSON.stringify({ ...page, text: undefined })); await shot('1-settings');
       check(page.left === 0 && page.width >= 1000 && page.under >= -1 && page.title === 'Settings', `Settings is not a page under the header: ${JSON.stringify({ ...page, text: undefined })}`);
-      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Posting', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
+      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Permissions', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
       check(!/run onboarding|tabs on (its|the) board|This machine/.test(page.text) && page.setupEntries === 1, `old Settings text, or more than one setup entry: ${page.setupEntries} ${page.text.match(/run onboarding|tabs on (its|the) board|This machine/)?.[0]}`);
       check(!page.wraps.length, `labels wrap: ${page.wraps}`);
       // 2 Jira: the site and account, the pickup query in place (no "edit" first), saved filters and "+ filter"
@@ -54,11 +54,9 @@ module.exports = (win, app) => {
       const back = await js(`studio.status?.project?.workflow?.onPass ?? 'Tested'`);
       await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
-      // 6 Posting: ask every time / post automatically, with the warning, saved either way
-      await js(`document.querySelector('#sheet [data-sheet-posting=auto]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'auto'`);
-      const autoWarn = await text('#sheet [data-group=posting]'); log('6 posting automatic:', autoWarn);
-      check(/Automatic posting is on/.test(autoWarn), 'no warning for automatic posting');
-      await js(`document.querySelector('#sheet [data-sheet-posting=confirm]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'confirm'`);
+      // 6 Permissions: four switches, all off, each with its line (tests/window/permissions.js covers what they do)
+      const perms = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet [data-group=permissions] .perm')].map((r) => [r.dataset.permRow, r.querySelector('button').getAttribute('aria-pressed'), r.querySelector('.dim').innerText.length > 20]))`)); log('6 permissions:', JSON.stringify(perms));
+      check(JSON.stringify(perms) === JSON.stringify([['defects', 'false', true], ['comment', 'false', true], ['move', 'false', true], ['pr', 'false', true]]), `the permissions of a project nobody changed: ${JSON.stringify(perms)}`);
       // 7 App: the version, and Achilles auto-update switched off and on again; Privacy: what leaves, run setup again
       const flip = async () => { const was = await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').click()`); await until(`document.querySelector('#sheet [data-group=app] [aria-pressed]')?.getAttribute('aria-pressed') !== ${JSON.stringify(was)}`); return js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); };
       const first = await flip(); const second = await flip();
