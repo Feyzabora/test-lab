@@ -175,6 +175,9 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     const was = jira.issues[KEY].fields.labels; await held({}, late(() => { jira.issues[KEY].fields.labels = ['no-qa']; }), 'the skip label', /has the label "no-qa"/); jira.issues[KEY].fields.labels = was;
     // a second run of the ticket finds the same bug: it is not filed again without a person
     const L = lab(ALL, { fail: true }); await runs(L); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), [], 'the same titles again'); assert(tk(L).draft.defects.every((x) => /already filed from this ticket as SHOP-\d+/.test(x.hold))); L.pipe.close();
+    // a new run over a partly sent draft: what the first one had sent stays in the record, before and after the new post
+    const R = lab({ defects: true }, { fail: true }); await runs(R); const ks = tk(R).draft.filed.map((x) => x.key); const m = jira.writes.length; await runs(R); assert.equal(jira.writes.length, m, 'its bugs are not filed again'); const has = () => ks.every((k) => tk(R).posted.writes.some((w) => w.key === k && w.auto)); assert(has());
+    for (let i = tk(R).draft.defects.length; i > 0; i--) R.pipe.dropDefect(R.pid, KEY, i - 1); assert((await R.pipe.post(R.pid, KEY, tk(R).draft.sha)).ok); assert.deepEqual(kinds(since(m)), ['comment', 'attachment', 'move', 'pr-comment']); assert(has(), 'the bugs filed from the first draft left the record'); R.pipe.close();
     console.log('P6 held with every switch on: a flagged draft, a never-touch status, the skip label, a bug this ticket already had filed');
   }
 

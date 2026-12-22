@@ -542,14 +542,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
     x.state = state; x.error = note;
     if (to) x.status = to; // what Jira now says, from the post result (the ticket may have left the pickup query)
-    if (state === 'posted' || early.length) x.posted = { url: link, at: now(), sha: approved, movedTo: to, auto: auto || (all.some((w) => w.ok) && all.every((w) => !w.ok || w.auto)), status: to || status || x.status, writes: all };
+    // what an earlier run's draft had sent before this run replaced it belongs to the same record
+    const whole = [...(x.posted?.early ?? []), ...all];
+    if (state === 'posted' || early.length) x.posted = { url: link, at: now(), sha: approved, movedTo: to, auto: auto || (whole.some((w) => w.ok) && whole.every((w) => !w.ok || w.auto)), status: to || status || x.status, writes: whole };
   }
   // a new run replaces the draft: what had gone out from it stays in the ticket's record
   function keepEarly(x) {
     const id = (w) => [w.kind, w.key, w.path, w.url, w.to].join('|'); const known = new Set((x.posted?.writes ?? []).map(id));
     const early = earlyWrites(x.draft).filter((w) => !known.has(id(w))); if (!early.length) return;
     remember(x, early); const was = x.posted; const c = early.find((w) => w.kind === 'comment'); const m = early.find((w) => w.kind === 'move');
-    x.posted = { url: c?.url ?? was?.url ?? null, at: was?.at ?? now(), sha: was?.sha ?? null, movedTo: m?.to ?? was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? x.status, writes: [...(was?.writes ?? []), ...early] };
+    x.posted = { url: c?.url ?? was?.url ?? null, at: was?.at ?? now(), sha: was?.sha ?? null, movedTo: m?.to ?? was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? x.status, writes: [...(was?.writes ?? []), ...early], early: [...(was?.early ?? []), ...early] };
   }
 
   // A run that did not finish: can it be continued in its own session, and the last plain step it reached
