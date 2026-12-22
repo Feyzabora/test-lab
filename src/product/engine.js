@@ -74,7 +74,11 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onCommand = null, grants = [], onEvent, onTurnEnd }) {
+    // onCommand(command, { cwd }): asked before every shell command, a subagent's too; { deny } refuses it. grants: calls (by
+    // their sig) the person allowed before the run was set aside: each is good once, for exactly that call.
+    const given = [...grants]; const sigOf = (name, x) => require('node:crypto').createHash('sha256').update(JSON.stringify([name, x])).digest('hex').slice(0, 32);
+    const no = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
     // Compared as real paths (macOS /var is /private/var; a root may be a symlink): a path not there yet is taken from
     // its nearest existing folder, and a symlink inside a root that leads out of it counts as outside.
@@ -126,6 +130,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           // approve a call without canUseTool being asked
           hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
             ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] },
+          // the longest wait inside (a phone restarting) ends well before this timeout: a hook that runs out of time does not refuse
+          ...(onCommand ? [{ matcher: 'Bash|Monitor|PowerShell', timeout: 180, hooks: [async (h) => { try { const r = await onCommand(String(h?.tool_input?.command ?? ''), { cwd: h?.cwd ?? cwd }); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`Test Lab could not check this command (${err?.message ?? err}), so it did not run.`); } }] }] : []),
           ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', failure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
           ...(roots ? [{ matcher: 'Read|Glob|Grep', failure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
@@ -142,7 +148,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
             // the run's own output folder (the verdict) is Test Lab's, not the project's: writing there needs no question
             if (/^(Write|Edit)$/.test(name) && ownDirs.some((d) => path.resolve(String(toolInput.file_path ?? '')).startsWith(d + path.sep))) return { behavior: 'allow' };
             if (autonomy === 'autonomous') return { behavior: 'allow' };
-            const ok = await ask('permission', { tool: name, text: toolBrief(name, toolInput) }, opts?.signal);
+            const sig = sigOf(name, toolInput); const at = given.indexOf(sig); if (at >= 0) { given.splice(at, 1); return { behavior: 'allow' }; }
+            const ok = await ask('permission', { tool: name, text: toolBrief(name, toolInput), sig }, opts?.signal);
             return ok?.allow ? { behavior: 'allow' } : { behavior: 'deny', message: ok?.reason || 'The person declined this action.' };
           },
         },

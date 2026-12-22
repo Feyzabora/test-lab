@@ -16,11 +16,12 @@ const uniq = (l) => [...new Set(l)];
 function fill(v, env = {}) { let missing = false; const s = String(v ?? '').replace(/\$\{(\w+)\}|\$(\w+)/g, (_, a, b) => { const x = env[a ?? b]; if (!x) missing = true; return x ?? ''; }).trim(); return missing || !s ? null : s; }
 function readCapabilities(file, env) {
   const j = json(file); if (!j || typeof j !== 'object' || Array.isArray(j)) return null; const platform = String(j.platformName ?? '').toLowerCase();
-  const udid = fill(j['appium:udid'] ?? j.udid ?? j['appium:options']?.udid, env); return udid && ['android', 'ios'].includes(platform) ? { platform, udid, name: String(j['appium:deviceName'] ?? '') || null } : null;
+  const said = j['appium:udid'] ?? j.udid ?? j['appium:options']?.udid ?? null; if (!['android', 'ios'].includes(platform)) return null; if (said == null || said === '') return { platform, udid: null };
+  const udid = fill(said, env); return udid ? { platform, udid } : null;
 }
 function capabilities(repo, env = {}) {
   const dir = path.join(repo ?? '', 'tests', 'capabilities'); let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
-  return names.map((n) => { const c = readCapabilities(path.join(dir, n), env); return c && { ...c, file: `tests/capabilities/${n}` }; }).filter(Boolean);
+  return names.map((n) => { const c = readCapabilities(path.join(dir, n), env); return c?.udid ? { ...c, file: `tests/capabilities/${n}` } : null; }).filter(Boolean);
 }
 // What a run of this ticket needs before it starts: { platform, phones: [{ udid, file, platform }] } (any one of them), or
 // null: none, or not known until it uses one. known: the phone an earlier run of the ticket used.
@@ -48,7 +49,7 @@ function deviceUse(command, { cwd, repo = cwd, env = {} } = {}, depth = 0) {
   const set = { ...env }; for (const m of c.matchAll(/(?:^|[\s;&(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g)) if (!/^\$\(/.test(m[2])) set[m[1]] = strip(m[2]);
   const out = { udids: [], platform: null, unsure: false, recovers: true }; let found = false;
   const name = (raw) => { const v = fill(strip(raw), set); if (v) out.udids.push(v); else out.unsure = true; };
-  const capsFile = (raw) => { const v = fill(strip(raw), set); const f = v && [path.resolve(cwd ?? repo, v), path.resolve(repo, v), path.join(repo, 'tests', 'capabilities', path.basename(v))].map((x) => readCapabilities(x, set)).find(Boolean); if (f) { out.udids.push(f.udid); out.platform = f.platform; } else out.unsure = true; };
+  const capsFile = (raw) => { const v = fill(strip(raw), set); const f = v && [path.resolve(cwd ?? repo, v), path.resolve(repo, v), path.join(repo, 'tests', 'capabilities', path.basename(v))].map((x) => readCapabilities(x, set)).find(Boolean); if (f) { if (f.udid) out.udids.push(f.udid); out.platform = f.platform; } else out.unsure = true; };
   const add = (seg, recovers = false) => { found = true; if (!recovers) out.recovers = false; for (const m of seg.matchAll(/(?:\s-s|\s--udid|\s--serial|\s--device-id)[\s=]+("[^"]*"|'[^']*'|\S+)/g)) if (!/wdio/.test(seg)) name(m[1]); const cf = /--capabilities[\s=]+("[^"]*"|'[^']*'|\S+)/.exec(seg); if (cf) capsFile(cf[1]); else if (!/\badb\b/i.test(seg) && set.E2E_CAPABILITIES) capsFile(set.E2E_CAPABILITIES); if (/\bios\b|devicectl|idevice|ios-deploy/i.test(seg)) out.platform ??= 'ios'; };
   const inner = (u) => { if (!u) return; found = true; out.udids.push(...u.udids); out.unsure ||= u.unsure; out.platform ??= u.platform; if (!u.recovers) out.recovers = false; };
   const file = (rel) => { const f = [path.resolve(cwd ?? repo, rel), path.resolve(repo, rel)].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); if (f && usesInFile(f)) add(' '); };
