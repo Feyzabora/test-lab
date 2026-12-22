@@ -22,7 +22,7 @@ module.exports = (win, app, product) => {
       // 1 the upgrade: all four off, told once, and nothing was sent by starting
       await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=permissions]')`); await js(`document.querySelector('#sheet [data-group=permissions]').scrollIntoView()`); await wait(200);
       const up = await shown(); await shot('1-upgraded'); log('1 after the upgrade:', JSON.stringify(up));
-      check(Object.keys(up).length === 8 && Object.values(up).every((x) => x === 'false') && Object.values(stored()).every((x) => x === 'false'), 'the upgrade left a permission on'); check((await writes()).length === w0, 'starting after the upgrade sent something');
+      check(Object.keys(up).length === 4 && Object.values(up).every((x) => x === 'false') && Object.values(stored()).every((x) => x === 'false'), 'the upgrade left a permission on'); check((await writes()).length === w0, 'starting after the upgrade sent something');
       { const ns = (global.testLabNotifications ?? []).filter((n) => /Automatic posting is off/.test(n.title)); check(ns.length === 1 && /Settings → Permissions/.test(ns[0].body), `the upgrade was not told once: ${JSON.stringify(ns)}`); log('1a told once:', ns[0].title, '-', ns[0].body); }
       const lines = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet .perm:not([data-perm-row^=coord])')].map((r) => r.innerText.replace(/\\s+/g, ' ')))`)); log('1b', lines.join(' | ')); check(lines.length === 4 && /sends none/.test(lines[3]) && !/sends none/.test(lines[0]), 'the pull-request switch does not say that this project sends none');
       // 1c the team reports bugs in the comment: the switch says runs file none, and turning it on offers tickets
