@@ -1,6 +1,8 @@
 // Who has the phone. One phone, one holder: a project run of Test Lab, or the QA coordinator (a separate Claude Code
 // session). Both keep to device-leases.json in <workspace>/.testlab/coordination, keyed by the phone's udid:
-//   { "<udid>": { "holder": "<project run id>" | "coordinator", "ticket", "since", "heartbeat" } }
+//   { "<udid>": { "holder": "<project run id>" | "coordinator:<token>", "ticket", "since", "heartbeat" } }
+// The coordinator works with several agents at a time: each "take" is a holder of its own, by the token it is given. Plain
+// "coordinator" (an earlier version, or written by hand) is read as well, and is let go or refreshed without a token.
 // Every change is made under device-leases.json.lock (created exclusively), on a fresh read, written beside the file and
 // renamed over it. A lease ends after ten minutes without a heartbeat. What cannot be read right counts as busy and is
 // never overwritten: a wrong guess here would put two runs on one phone.
@@ -12,6 +14,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const FILE = 'device-leases.json'; const COMMAND = 'device-lease.cjs'; const COORDINATOR = 'coordinator';
+const isCoordinator = (h) => typeof h === 'string' && (h === COORDINATOR || h.startsWith(`${COORDINATOR}:`));
 const TTL_MS = 10 * 60e3; // a lease without a heartbeat for this long is over
 const LOCK_STALE_MS = 30e3; // a lock file whose process cannot be asked (written by hand) is a leftover after this long
 const AHEAD_MS = 60e3; // a heartbeat further in the future than this is not one
@@ -32,11 +35,13 @@ function gone(lock) { // whether the lock is a leftover
 // once more before it removes it, so a new lock made meanwhile is never the one that goes.
 const claimOf = (lock, id, g = 0) => `${lock}.${id}${g ? `.${g}` : ''}.breaking`;
 const breakLock = (lock) => { const id = idOf(lock); if (id && gone(lock)) removeLeftover(lock, id); };
+// a folder with the lock's name was not made by this code: an empty one goes, one with something in it is put aside
+function clearAway(lock, id) { if (!fs.lstatSync(lock).isDirectory()) { fs.unlinkSync(lock); return; } try { fs.rmdirSync(lock); } catch { fs.renameSync(lock, `${lock}.${id}.aside`); } }
 function removeLeftover(lock, id) {
   for (let g = 0; g < 5; g += 1) {
     const claim = claimOf(lock, id, g);
     try { fs.mkdirSync(claim); } catch { if (ageOf(claim) > LOCK_STALE_MS) continue; return; } // its breaker died too: the next name
-    try { if (idOf(lock) === id) fs.unlinkSync(lock); } catch { /* gone already */ }
+    try { if (idOf(lock) === id) clearAway(lock, id); } catch { /* gone already */ }
     for (let k = 0; k <= g; k += 1) { try { fs.rmdirSync(claimOf(lock, id, k)); } catch { /* not there */ } }
     return;
   }
@@ -64,7 +69,7 @@ function stateOf(e, now = Date.now()) { // 'held' | 'expired' | 'unreadable'
   return now - beat > TTL_MS ? 'expired' : 'held';
 }
 const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : ` since ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-const heldText = (udid, e) => `The phone ${udid} is in use by ${e.holder === COORDINATOR ? 'the QA coordinator' : `the run ${e.holder}`}${e.ticket ? ` (${e.ticket})` : ''}${clock(e.since)}.`;
+const heldText = (udid, e) => `The phone ${udid} is in use by ${isCoordinator(e.holder) ? 'the QA coordinator' : `the run ${e.holder}`}${e.ticket ? ` (${e.ticket})` : ''}${clock(e.since)}.`;
 const badText = (udid, why) => `Who has the phone ${udid} cannot be told: ${why}. It counts as in use until the file is right again.`;
 function write(dir, leases, token) {
   const file = path.join(dir, FILE); const tmp = `${file}.${process.pid}.${token}.tmp`;
@@ -124,23 +129,53 @@ function installCommand(dir) {
   return to;
 }
 
-module.exports = { FILE, COMMAND, COORDINATOR, TTL_MS, LOCK_STALE_MS, take, beat, release, releaseNow, releaseMine, look, read, stateOf, installCommand, lockForTest: lockNow, breakForTest: (dir, id) => removeLeftover(lockOf(dir), id), idForTest: (dir) => idOf(lockOf(dir)), claimForTest: (dir) => claimOf(lockOf(dir), idOf(lockOf(dir))) };
+module.exports = { FILE, COMMAND, COORDINATOR, isCoordinator, TTL_MS, LOCK_STALE_MS, take, beat, release, releaseNow, releaseMine, look, read, stateOf, installCommand, lockForTest: lockNow, breakForTest: (dir, id) => removeLeftover(lockOf(dir), id), idForTest: (dir) => idOf(lockOf(dir)), claimForTest: (dir) => claimOf(lockOf(dir), idOf(lockOf(dir))) };
 
 /* ---------- the command ---------- */
+const TOKEN = /^\w{6,40}$/; const LOOK_MS = 5e3; const BEAT_MS = 60e3; const PATIENCE_MS = 3e3;
 async function command(argv) {
-  const dir = __dirname; const [what, udid, ...rest] = argv; const me = { holder: COORDINATOR }; const ticket = rest[0] && rest[0] !== '--' ? rest[0] : null;
+  const dir = __dirname; const at = argv.indexOf('--'); const [what, udid, ...rest] = at < 0 ? argv : argv.slice(0, at); const [cmd, ...args] = at < 0 ? [] : argv.slice(at + 1);
   const say = (r, ok) => { process.stdout.write(`${r.ok ? ok : r.text}\n`); return r.ok ? 0 : 1; };
-  if (what === 'status') { const { leases, error } = read(dir); if (error) { process.stdout.write(`${error}\n`); return 1; } const l = Object.entries(leases); process.stdout.write(l.length ? `${l.map(([u, e]) => (stateOf(e) === 'expired' ? `${u}: free (the lease of ${e.holder} ran out)` : stateOf(e) === 'held' ? heldText(u, e) : badText(u, 'its entry is not a lease'))).join('\n')}\n` : 'No phone is in use.\n'); return 0; }
-  if (!udid || !['take', 'beat', 'release', 'hold'].includes(what)) { process.stdout.write(`Use: node ${COMMAND} take <udid> <ticket> | beat <udid> | release <udid> | hold <udid> <ticket> -- <command> | status\n`); return 2; }
-  if (what === 'take') return say(await take(dir, udid, { ...me, ticket }), `Taken: ${udid} is yours. Refresh it at least every 5 minutes (beat) and release it when you are done.`);
-  if (what === 'beat') return say(await beat(dir, udid, me), 'Refreshed.');
-  if (what === 'release') return say(await release(dir, udid, me), 'Released.');
-  const at = rest.indexOf('--'); const [cmd, ...args] = at < 0 ? [] : rest.slice(at + 1); if (!cmd) { process.stdout.write('hold needs a command after --\n'); return 2; }
+  if (what === 'status') { const { leases, error } = read(dir); if (error) { process.stdout.write(`${error}\n`); return 1; } const l = Object.entries(leases); process.stdout.write(l.length ? `${l.map(([u, e]) => (stateOf(e) === 'expired' ? `${u}: free (the lease of ${isCoordinator(e.holder) ? 'the QA coordinator' : e.holder} ran out)` : stateOf(e) === 'held' ? heldText(u, e) : badText(u, 'its entry is not a lease'))).join('\n')}\n` : 'No phone is in use.\n'); return 0; }
+  const given = what === 'take' ? rest[1] : ['beat', 'release', 'guard'].includes(what) ? rest[0] : undefined;
+  if (!udid || !['take', 'beat', 'release', 'hold', 'guard'].includes(what) || (given !== undefined && !TOKEN.test(given))) { process.stdout.write(`Use: node ${COMMAND} take <udid> <ticket> | beat <udid> <token> | release <udid> <token> | hold <udid> <ticket> -- <command> | status\n"take" prints the token.\n`); return 2; }
+  const token = given ?? (['take', 'hold'].includes(what) ? crypto.randomBytes(6).toString('hex') : null); const me = { holder: token ? `${COORDINATOR}:${token}` : COORDINATOR }; const ticket = rest[0] || null;
+  const hint = (r) => (!token && r.why === 'not-yours' && isCoordinator(r.lease?.holder) ? { ...r, text: `${r.text} If that is you, add the token "take" printed.` } : r);
+  if (what === 'take') return say(await take(dir, udid, { ...me, ticket }), `Taken: ${udid} is yours, and nobody else's, another agent of yours included. Refresh it at least every 5 minutes with "beat ${udid} ${token}" and let go when you are done with "release ${udid} ${token}".`);
+  if (what === 'beat') return say(hint(await beat(dir, udid, me)), 'Refreshed.');
+  if (what === 'release') return say(hint(await release(dir, udid, me)), 'Released.');
+  if (!cmd) { process.stdout.write('hold needs a command after --\n'); return 2; }
+  if (what === 'guard') return guard(dir, udid, me, cmd, args);
   const got = await take(dir, udid, { ...me, ticket }); if (!got.ok) return say(got, '');
-  const child = require('node:child_process').spawn(cmd, args, { stdio: 'inherit', shell: false });
-  const timer = setInterval(async () => { const r = await beat(dir, udid, me); if (!r.ok && ['gone', 'not-yours'].includes(r.why)) { process.stdout.write(`The phone was lost: ${r.text} The command is stopped.\n`); child.kill(); } }, 60e3);
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => child.kill(s));
-  const code = await new Promise((resolve) => { child.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve(127); }); child.on('exit', (c, s) => resolve(c ?? (s ? 143 : 1))); });
-  clearInterval(timer); await release(dir, udid, me); return code;
+  return hold(dir, udid, me, token, [cmd, ...args]);
+}
+// hold → guard → the command. Neither can stop the command after it was killed itself (SIGKILL), so each watches the other:
+// whoever is left stops the command, with all that command started, and only then lets go of the phone.
+const spawn = (...a) => require('node:child_process').spawn(...a); const WIN = process.platform === 'win32';
+const groupOn = (pid) => { try { process.kill(WIN ? pid : -pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+const signal = (pid, s) => { try { if (WIN) spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-pid, s); } catch { /* gone */ } };
+async function stopGroup(pid) { if (!pid) return; signal(pid, 'SIGTERM'); for (const end = Date.now() + PATIENCE_MS; groupOn(pid) && Date.now() < end;) await sleep(25); if (groupOn(pid)) signal(pid, 'SIGKILL'); for (const end = Date.now() + PATIENCE_MS; groupOn(pid) && Date.now() < end;) await sleep(10); }
+async function hold(dir, udid, me, token, line) {
+  // the guard is in a group of its own: what is sent to hold's group (Ctrl-C) reaches it through hold only
+  const g = spawn(process.execPath, [__filename, 'guard', udid, token, '--', ...line], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], detached: true, windowsHide: true, env: process.env }); let child = null;
+  g.on('message', (m) => { child = m?.pid ?? child; });
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { try { g.send({ signal: s }); } catch { /* it is gone, and so is hold in a moment */ } });
+  const [code, killed] = await new Promise((resolve) => { g.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve([127, true]); }); g.on('exit', (c, s) => resolve([c ?? 143, !!s])); });
+  if (killed) await stopGroup(child);
+  await release(dir, udid, me); return code;
+}
+async function guard(dir, udid, me, cmd, args) {
+  if (!process.connected) return 1; // hold is gone already
+  const child = spawn(cmd, args, { stdio: 'inherit', shell: false, detached: true, windowsHide: true }); let over = false; let lost = null; let beatAt = Date.now();
+  if (child.pid) process.send({ pid: child.pid }, () => {});
+  const ended = new Promise((resolve) => { child.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve(127); }); child.on('exit', (c, s) => resolve(c ?? (s ? 143 : 1))); });
+  process.on('message', (m) => { if (m?.signal && child.pid) signal(child.pid, m.signal); }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { if (child.pid) signal(child.pid, s); });
+  const orphan = new Promise((resolve) => { process.on('disconnect', resolve); });
+  const timer = setInterval(async () => {
+    if (over) return; const e = read(dir).leases?.[udid]; if (e && typeof e.holder === 'string' && e.holder !== me.holder) lost = heldText(udid, e);
+    else if (Date.now() - beatAt >= BEAT_MS) { beatAt = Date.now(); let r = await beat(dir, udid, me); if (r.why === 'gone') r = await take(dir, udid, me); if (!r.ok && ['held', 'not-yours'].includes(r.why)) lost = r.text; }
+    if (lost && !over) { over = true; process.stdout.write(`The phone was lost: ${lost} The command is stopped.\n`); await stopGroup(child.pid); }
+  }, LOOK_MS);
+  const code = await Promise.race([ended, orphan.then(() => 143)]); over = true; clearInterval(timer); await stopGroup(child.pid); await release(dir, udid, me); return lost ? 143 : code;
 }
 if (require.main === module) command(process.argv.slice(2)).then((code) => process.exit(code), (err) => { process.stdout.write(`${err.message}\n`); process.exit(1); });
