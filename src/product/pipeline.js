@@ -980,7 +980,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // to find out. Phones of this project's own run count as free: the run ends (or is set aside) before the next starts.
   async function stands(project, st, t, see) {
     const held = holder(t.key); if (held) return { cause: 'held', reason: held }; const w = t.wait;
-    const full = limitedUntil(); if (full) return { cause: 'limit', reason: limitText(full) };
+    const full = see.limit; if (full) return { cause: 'limit', reason: limitText(full) };
     if (w?.cause === 'network' && !(await see.online()) && Date.now() - Date.parse(w.since) < T.blind) return { cause: 'network', reason: w.reason };
     const need = phones.on() ? needFor(project, t, stageOf(project, t.stage ?? 'main')) : null;
     if (need) { const own = live.get(project.id)?.runId; const no = phones.inUse(need.phones, (h) => h === own) ?? phones.off(need.phones, await see.adb()); if (no) return no; }
@@ -1003,7 +1003,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pumping.has(pid) || closed) return; pumping.add(pid);
     try {
       await ready; const project = projects.get(pid); const st = load(pid); const co = autoOf(project); if (!project || !autoOn(pid) || closed) return;
-      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()) };
+      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil() }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
       const first = (t) => (t.wait?.cause === 'answered' || t.wait?.from === 'answered' ? 0 : 1); let next = null;
       for (const t of Object.values(st.tickets).filter((x) => x.state === 'queued' && (!co || x.wait?.resume)).sort((a, b) => first(a) - first(b) || String(a.queuedAt).localeCompare(String(b.queuedAt)))) {
         const why = await stands(project, st, t, see); if (closed) return; if (why) noteWait(pid, t.key, why); else next ??= t.key;
