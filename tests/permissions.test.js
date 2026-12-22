@@ -48,7 +48,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   // P1 the setting: its shape, who can change it, and what an upgrade makes of the old choice
   {
     const L = lab(); const get = () => L.projects.get(L.pid);
-    assert.deepEqual(get().workflow.permissions, { ...NONE, since: {} }, 'a new project may do nothing on its own'); assert(!('posting' in get().workflow));
+    assert.deepEqual(get().workflow.permissions, { ...NONE, coordComment: false, coordUnreviewed: false, coordMove: false, coordDone: false, since: {} }, 'a new project may do nothing on its own'); assert(!('posting' in get().workflow));
     // no save gives a permission by itself, whatever the project handed in says
     const r = L.projects.save({ ...get(), workflow: { ...get().workflow, posting: 'auto', permissions: { ...ALL, since: Object.fromEntries(ACTIONS.map((a) => [a, '2020-01-01T00:00:00Z'])) } } });
     assert(r.ok); assert.deepEqual(switches(get()), NONE, 'a save ignores permissions in the project itself');
@@ -74,7 +74,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   }
   { // P1m upgrade
     const make = (posting) => { const dir = path.join(T, `up${++seq}`); fs.mkdirSync(dir); const w = base().workflow; const file = `${dir}/projects.json`; fs.writeFileSync(file, JSON.stringify({ active: 'p1', projects: [{ ...base(), id: 'p1', workflow: posting === undefined ? w : { ...w, posting } }] })); const v = createVault({ file: `${dir}/vault.json`, safeStorage }); return { file, seal: { get: (id) => v.get(`permissions:${id}`), set: (id, x) => v.set(`permissions:${id}`, x), delete: () => {} } }; };
-    for (const p of ['confirm', undefined, 'AUTO', true]) assert.deepEqual(createProjects(make(p)).get('p1').workflow.permissions, { ...NONE, since: {} }, `posting ${p}: nothing is allowed`);
+    for (const p of ['confirm', undefined, 'AUTO', true]) assert.deepEqual(createProjects(make(p)).get('p1').workflow.permissions, { ...NONE, coordComment: false, coordUnreviewed: false, coordMove: false, coordDone: false, since: {} }, `posting ${p}: nothing is allowed`);
     const m = make('auto'); const first = createProjects(m).get('p1').workflow.permissions; assert.deepEqual(switches({ workflow: { permissions: first } }), ALL); assert.equal(first.proposed, false, 'automatic posting never filed proposed bugs: they still ask');
     await wait(5); assert.deepEqual(createProjects(m).get('p1').workflow.permissions, first, 'migrated once: the date does not move at the next start'); assert(!/"posting"/.test(fs.readFileSync(m.file, 'utf8')));
     const now = new Date().toISOString(); const p = createProjects(m).get('p1'); assert(mayAlone(p, 'defects', now) && !mayAlone(p, 'defects', now, { proposed: true }) && !mayAlone(p, 'comment', '2026-01-01T00:00:00Z'), 'what was drafted before the upgrade waits');

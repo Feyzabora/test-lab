@@ -373,8 +373,9 @@ function permsStep(b) {
 }
 const carriedNow = (b) => b.carried && b.perms.defects && !('defects' in b.permsTouched);
 function permsSummary(b) {
+  const kept = coordWords(studio.data?.projects?.find((p) => p.id === b.id)?.workflow.permissions); // set in Settings only; the setup keeps them
   const alone = permWords(b.perms, true); const ask = permWords(b.perms, false);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you${carriedNow(b) ? ', and so do bugs the assistant or the coordinator proposes' : ''}` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you${carriedNow(b) ? ', and so do bugs the assistant or the coordinator proposes' : ''}` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -761,12 +762,26 @@ function outcomeText(d) {
   if (/^(?:[✓✗⊘]\s*)?(?:\*\*)?(passed with notes|passed|failed|blocked|needs context)(?::\*\*|\*\*:|:)\s*\S/i.test(first) || !OUTCOME_LEAD[d.verdict]) return text;
   return `${OUTCOME_LEAD[d.verdict]}: ${String(d.summary ?? '').replace(/\s+/g, ' ').trim() || 'details below.'}\n\n${text}`;
 }
+// What the coordinator asked for on this ticket: what waits, exactly as it would be sent, with its one button; then the record.
+const requestsWaiting = (t) => (t.requests ?? []).filter((r) => r.state === 'waiting' || r.state === 'sending');
+function requestsHtml(t) {
+  const all = t.requests ?? []; if (!all.length) return ''; const wait = requestsWaiting(t); const past = all.filter((r) => !wait.includes(r)).reverse();
+  const files = (r) => (r.attachments?.length ? `<div class="s-part">Attachments · ${r.attachments.length}</div>${r.attachments.map((a) => `<div title="${esc(a.path)}">${esc(a.name)}</div>`).join('')}` : '');
+  const cards = wait.map((r) => { const gone = (r.writes ?? []).filter((w) => w.ok); const busy = r.state === 'sending' || studio.busy === `req:${r.id}`;
+    return `<section class="pin" data-request="${esc(r.id)}"><div class="pin-h"><span class="what">The coordinator asks to ${r.action === 'move' ? 'move' : 'comment on'} ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(r.sha).replace('draft', 'request')}</span></div>
+      <div class="s-draft">${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => `<div class="s-warn" data-request-hold>${esc(h)}</div>`).join('')}${gone.length ? `<div class="dim">Already sent: ${esc(gone.map((w) => w.name ?? w.kind).join(', '))}. The button sends the rest.</div>` : ''}
+      ${r.action === 'move' ? `<div>moves from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b></div>` : `<pre class="s-pre" data-request-text>${esc(r.text)}</pre>${files(r)}`}
+      <div class="faint">asked by the coordinator ${esc(ago(r.takenAt))}</div>
+      <div class="frow2"><button class="btn primary" data-s="request-yes" data-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>${busy ? 'sending…' : r.action === 'move' ? `Move to ${esc(r.to)}` : gone.length ? 'Send the rest' : 'Post comment'}</button><button class="btn" data-s="request-no" data-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>${r.action === 'move' ? "Don't move" : "Don't post"}</button></div></div></section>`; }).join('');
+  const record = past.length ? `<details class="posted-fold" data-requests-past data-keep="requests:${esc(t.key)}"${studio.kept[`requests:${t.key}`] ? ' open' : ''}><summary><span class="dim">Asked by the coordinator · ${past.length}</span></summary>${past.map((r) => `<div class="pw" data-request-past="${esc(r.id)}">${r.state === 'done' ? '✓' : '✗'} ${r.action === 'move' ? `move from "${esc(r.from)}" to "${esc(r.to)}"` : 'comment'} · ${esc(new Date(r.doneAt).toLocaleString())} · <span class="faint">asked by the coordinator, ${esc(r.state === 'done' ? r.how : 'you said no: not sent')}</span>${r.url ? ` · <a class="jira" data-href="${esc(r.url)}">open</a>` : ''}${r.action === 'comment' ? `<pre class="s-pre">${esc(r.text)}</pre>${files(r)}` : ''}</div>`).join('')}</details>` : '';
+  return cards + record;
+}
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
   const pin = pinHtml(t, active);
-  return `${runRowHtml(t, active, canRun)}${pin}${extra}
+  return `${runRowHtml(t, active, canRun)}${requestsHtml(t)}${pin}${extra}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
@@ -953,7 +968,7 @@ function boardHtml() {
   for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state && matches(x))) {
     if (title !== lastTitle) { list += `<div class="s-group"${STATE_TIP[state] ? ` title="${esc(STATE_TIP[state])}"` : ''}>${title}</div>`; lastTitle = title; }
     const need = t.state === 'needs-you' || t.state === 'awaiting-approval';
-    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${t.state === 'needs-you' ? '<span class="g need-sign" title="needs you: the run asks something">⚠</span>' : `<span class="g ${t.state === 'awaiting-approval' ? 'ready' : STATE_CLASS[t.state]}"${t.state === 'awaiting-approval' ? ' title="ready to post"' : ''}>●</span>`}<b>${hl(t.key)}</b><span class="sum">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
+    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${t.state === 'needs-you' ? '<span class="g need-sign" title="needs you: the run asks something">⚠</span>' : `<span class="g ${t.state === 'awaiting-approval' ? 'ready' : STATE_CLASS[t.state]}"${t.state === 'awaiting-approval' ? ' title="ready to post"' : ''}>●</span>`}<b>${hl(t.key)}</b><span class="sum">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : requestsWaiting(t).length ? '<span class="need-badge" title="The coordinator asks for something in Jira">request</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
   }
   return `${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
     <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)
@@ -1116,6 +1131,10 @@ document.addEventListener('click', async (e) => {
     const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3><div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'primary']]);
     if (yes !== 'over') return;
     const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
+  }
+  if (a === 'request-yes' || a === 'request-no') {
+    const r = (t.requests ?? []).find((x) => x.id === btn.dataset.id); if (!r || studio.busy === `req:${r.id}`) return;
+    return act(`req:${r.id}`, () => S().decideRequest(pid, t.key, r.id, a === 'request-yes' ? { approve: true, sha: r.sha, to: r.to ?? null } : { approve: false }));
   }
   if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key)); }
   if (a === 'run') { const r = await act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }

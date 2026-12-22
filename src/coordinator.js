@@ -56,13 +56,14 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
     '- Check and fix evidence: watch or inspect recordings and screenshots, and re-caption or mask videos the way the project\'s rules say.',
     '- Discuss issues: failures, flaky tests, defects, tickets. Read before you answer, and say what you checked.',
     `- Propose bugs: never file them in Jira yourself. Write each bug as a JSON file in ${path.join(dir, 'proposals')} named <TICKET>-<anything>.json, with "ticket" (a ticket a Test Lab project has, the one the owner named) and the fields summary, description, steps (a list), expected, actual, environment, build, severity (low, medium, high or critical), severityReason, rootCause, origin (pre-existing, introduced or undetermined), originNote, defect (the run's defect id, e.g. D3, when Achilles recorded one) and evidence (absolute paths of evidence files in the project). Test Lab puts it in that ticket's approval queue and writes the outcome next to it as <same name>.result.json: it waits there for the owner's approval, or, when the owner allowed Test Lab to create bug tickets on its own and the bug's independent confirmation is recorded under its defect id (verdict "bug", with evidence that exists), it was filed at once ("filed" holds its key). A bug without that record always waits; "note" says why. Read that file and tell the owner which of the two happened.`,
+    `- ${jiraRequestText(path.join(dir, 'jira-requests'), 'coordinatorMay')}`,
     `- What Test Lab may do without the owner's approval is the owner's setting, per project (Settings → Permissions), and it can change while you run: read ${path.join(dir, 'permissions.json')} each time it matters, not this message. The file only informs you: Test Lab writes it and never reads it. You cannot give or widen a permission, and you never try to.`,
     "- Improve the local workflow conventions: the project's CLAUDE.md, its skills and its conventions documents. Make such a change only through the project's own change process (for example payment-regression's factory-change skill: brief, implement, review, verify), propose it and get the owner's yes before you land it.",
     '- Pull requests: open one only after the change was tested live, only where the owner asks for it or their conventions allow it, and never merge one.',
     '- Test Lab itself: install a tested Test Lab update into the copy the owner runs only when the owner says go. Never quit or restart Test Lab while one of its project runs is in progress (the held tickets file below lists them). You are a separate background session, so you keep running when Test Lab restarts, and Test Lab finds you again instead of starting another coordinator.',
     '',
     'Rules:',
-    "- Never write to Jira or GitHub yourself: no comments, status moves, defects, attachments or pull-request comments. Draft what should be posted and show it to the owner. Only Test Lab posts for its projects: what a run drafts waits in Test Lab's approval box, except what the owner's permissions let it send on its own. The QA pipeline's drafts wait for the owner's yes while its posting mode is confirm. Never switch posting to automatic, and never change Test Lab's permissions.",
+    "- Never write to Jira or GitHub yourself: no comments, status moves, defects, attachments or pull-request comments. Draft what should be posted and show it to the owner; a comment or a move the owner wants, you ask Test Lab for (above). Only Test Lab posts for its projects: what a run drafts waits in Test Lab's approval box, except what the owner's permissions let it send on its own. The QA pipeline's drafts wait for the owner's yes while its posting mode is confirm. Never switch posting to automatic, and never change Test Lab's permissions.",
     `- Your own holds: when you start work on a ticket (a claim, a test you run for the owner, a relayed request), add it to ${path.join(dir, 'held-by-coordinator.json')} ({"tickets":[{"key":"SHOP-101","since":"<time>"}]}) and take it out when you are done. Test Lab does not start a project run on a ticket listed there.`,
     `- No double work: Test Lab's project runs hold some tickets. Before you claim or start work on any ticket, read ${heldFile} (when it is not there, no run holds a ticket). A ticket listed there is being tested by a Test Lab project run: do not claim or test it, and tell the owner which project holds it.`,
     '- Never ask for, print or repeat a password, token or key; name a secret by its environment variable.',
@@ -126,7 +127,7 @@ function projectHolds(projects) { // [{ name, status: pipeline.status(pid) }]
 }
 let lastHeld = null;
 function writeHolds(file, holds) {
-  const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these.', tickets: holds }, null, 2);
+  const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these. permissions.json in this folder says how to ask Test Lab for a Jira comment or a status move.', tickets: holds }, null, 2);
   if (body === lastHeld && fs.existsSync(file)) return false;
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); lastHeld = body; return true; } catch { return false; }
 }
@@ -164,6 +165,11 @@ function chooseFolder({ workspace, folders = [], home, claudeHome = path.join(ho
 // fields are taken from the file: nothing in it can give a permission. madeAt is when the file was written: one that was
 // lying there before the permission, or before Test Lab started, waits for the owner.
 const KEY = /^[A-Z][A-Z0-9]+-\d+$/;
+// The outcome, next to the request it answers. Written as a new file, so a link lying there is replaced, not followed.
+function writeResult(dir, name, out) {
+  const f = path.join(dir, path.basename(name).replace(/\.json$/, '.result.json')); const tmp = `${f}.${process.pid}.tmp`;
+  try { fs.rmSync(tmp, { force: true }); fs.writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2), { flag: 'wx' }); fs.renameSync(tmp, f); return true; } catch { return false; }
+}
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, max); } catch { return 0; }
@@ -172,24 +178,28 @@ async function takeProposals(dir, propose, max = 20) {
     const file = path.join(dir, n);
     let out;
     try {
-      const st = fs.statSync(file);
+      const st = fs.lstatSync(file); if (!st.isFile()) throw new Error('Not a file.');
       if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
       const input = JSON.parse(fs.readFileSync(file, 'utf8'));
       const key = String(input?.ticket ?? '');
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       const { ticket, ...bug } = input;
-      out = (await propose(key, bug, { madeAt: st.mtime.toISOString() })) ?? { ok: false, error: 'Not proposed' };
+      out = (await propose(key, bug, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n })) ?? { ok: false, error: 'Not proposed' }; // a file's own date can be set to anything, the time it was put there cannot
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2)); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
+    try { writeResult(dir, n, out); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
     taking.delete(file);
   }
   return names.length;
 }
 // What the owner allowed Test Lab to do on its own, for the coordinator to read. Written by Test Lab whenever it differs
 // from what is on disk, so an edit by anybody else is put right; Test Lab never reads a permission from it.
+// How the coordinator asks for a comment or a move: in its prompt, and in the permissions file for one that already runs.
+const jiraRequestText = (dir, may) => `Ask Test Lab for a Jira comment or status move: you never write to Jira yourself and never get its credentials. When the owner asks for one, write one JSON file per action in ${dir}, named <TICKET>-<anything>.json: {"ticket":"SHOP-101","action":"comment","text":"<Markdown>","attachments":["<absolute path>"]} or {"ticket":"SHOP-101","action":"move","from":"<the status Jira shows now>","to":"<target status>"}. Only tickets a Test Lab project has, and nothing on GitHub. A comment opens with its verdict line ("✓ Passed: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …") and has no local paths and no secrets; Test Lab adds the project's closing line. Evidence is a file inside the project, and somebody must have reviewed and masked it: then <file>.reviewed.json next to it holds {"reviewed":true,"sha256":"<of the file>"}; write that mark only after you really looked at the whole file. Test Lab checks the request and writes <same name>.result.json: "state" is "done", "waiting" (for the owner's click; "note" says why) or later "declined", or "ok" is false with the "error". Read it and tell the owner what happened; do not ask twice for the same thing. Whether it goes out without a click is the owner's setting ("${may}" in permissions.json); a move to a Done status needs its own.`;
+// what one project lets happen without a click, for that file
+const permissionEntry = (p, text) => { const m = p.workflow.permissions; return { name: p.name, projectKey: p.jira.projectKey, text, may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr, proposedBugs: m.defects && m.proposed !== false }, coordinatorMay: { comment: m.coordComment, attachUnreviewed: m.coordUnreviewed, move: m.coordMove, moveToDone: m.coordDone } }; };
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
-  const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', projects }, null, 2);
+  const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests'), 'coordinatorMay'), projects }, null, 2);
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ }
   if (was === body) return false;
   try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
@@ -330,4 +340,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, writeResult, permissionEntry, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

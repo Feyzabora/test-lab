@@ -126,9 +126,12 @@ function permissionsHtml() {
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
     ${permRows(on, permSends(p), 'sheet-perm')}
     ${on.defects && on.proposed === false ? `<div class="s-warn" data-perm-carried>Carried over from automatic posting: bugs the assistant or the coordinator proposes still wait for you. <button type="button" class="btn" id="perm-proposed" data-sheet-perm="proposed">file those too</button></div>` : ''}
+    <h4 id="coord-perms-h">When the coordinator asks</h4>
+    <div data-coord-perms role="group" aria-labelledby="coord-perms-h"><p class="dim">The coordinator never writes to Jira; it asks Test Lab, by a file any program on this computer could write. Off, each request waits for one click on its ticket. On, one that passes the checks goes out, whoever wrote it.</p>
+    ${coordRows(on, 'sheet-perm')}</div>
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on) => { const alone = permWords(on, true); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesJira = (on) => { const alone = [...permWords(on, true), ...coordWords(on)]; return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
 const leavesHtml = (on) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();

@@ -43,12 +43,13 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
+  const need = n('needs-you'); const ready = n('awaiting-approval'); const asks = st.tickets.filter((t) => requestsWaiting(t).length).length; const running = n('running', 'posting'); const paused = n('paused');
   const line = (short) => {
     const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
+    if (asks) parts.push(`<span title="The coordinator asks for something in Jira">${asks} ${asks === 1 ? 'request' : 'requests'}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);

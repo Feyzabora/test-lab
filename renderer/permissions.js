@@ -8,6 +8,14 @@ const PERMS = [
   ['move', 'Move tickets', 'move tickets', 'The ticket moves when the run ends, after the comment; while the comment waits, the move waits too.'],
   ['pr', 'Comment on pull requests', 'comment on pull requests', "The run's note goes on the ticket's pull request, once none of its bugs waits for you."],
 ];
+// What the coordinator may ask for that then goes out without a click. sub: only adds to the switch above it.
+const COORD_PERMS = [
+  ['coordComment', 'Post the comments it asks for', 'post comments the coordinator asks for', 'A comment that passes the checks (verdict line, length, secrets, evidence) is posted at once; one that does not waits for you.'],
+  ['coordUnreviewed', 'Also with evidence nobody marked as reviewed', 'attach evidence to them that nobody marked as reviewed', 'Off, a comment with a file that has no review mark waits for you.', 'coordComment'],
+  ['coordMove', 'Make the moves it asks for', 'make moves the coordinator asks for', 'The ticket moves at once, only along a move Jira offers, never from or to a never-touch status.'],
+  ['coordDone', 'May also move to Done', 'also move tickets to Done for it', 'Off, a move to any status Jira counts as done waits for you.', 'coordMove'],
+];
+const coordWords = (on) => COORD_PERMS.filter(([a]) => on?.[a]).map(([, , w]) => w);
 const permWords = (on, want) => PERMS.filter(([a]) => !!on?.[a] === want).map(([, , w]) => w);
 // "a, b and c"
 const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] ?? '');
@@ -20,6 +28,10 @@ function permSends({ workflow, stages = [], practices }) {
 function permRows(on, sends, attr) {
   return PERMS.map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
       <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div></div></div>`).join('');
+}
+function coordRows(on, attr) {
+  return COORD_PERMS.map(([a, label, , line, needs]) => `<div class="perm${needs ? ' sub' : ''}" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"${needs && !on?.[needs] ? ' disabled' : ''}><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
+      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}</div></div></div>`).join('');
 }
 // What happens to the draft of a run that is about to start
 const thenWhat = (may) => { const on = permWords(may, true); return on.length ? `As you allowed, Test Lab will then ${andList(on)} without asking, where the checks find nothing; the rest waits for your approval.` : 'Nothing reaches Jira until you approve that draft.'; };

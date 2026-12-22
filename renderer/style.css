@@ -758,6 +758,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* Permissions (Settings and the setup): a switch, its name and what it means in one line */
 .perm { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; max-width: 860px; }
 .perm > .toggle { flex: none; width: 74px; }
+.perm.sub { margin-left: 34px; }
+.perm > .toggle:disabled { opacity: .45; cursor: default; }
 .s-done { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
 .s-done .s-part:first-child, .s-hold { margin-top: 0; }
 .s-bug > summary:has(.s-bug-hold) { flex-wrap: wrap; }

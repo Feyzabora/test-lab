@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, SWITCHES, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
@@ -29,7 +29,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, onRequest = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -55,7 +55,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   // automatic posting carried over from an earlier Test Lab (or a file made to look like it): never without a word
   for (const p of projects.carried) notify({ kind: 'alone', id: `carried:${p.id}:${Date.now()}`, target: { screen: 'settings' }, title: `${p.name}: Test Lab may post on its own`, body: 'Automatic posting is now four permissions, all on for this project. Change them in Settings → Permissions.' });
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, protect, onRequest, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -154,7 +154,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // 'proposed': the bug switch also covers proposed bugs, after an upgrade). Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    if (![...ACTIONS, 'proposed'].includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
+    if (![...SWITCHES, 'proposed'].includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;
     onProjectsChanged();
@@ -198,6 +198,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
+  // the click on something the coordinator asked for: { approve, sha, to } (what was shown, and a move's target status)
+  ipcMain.handle('studio-request-decide', P((pid, key, id, o) => pipeline.decideRequest(pid, String(key), String(id), { approve: o?.approve === true, sha: String(o?.sha ?? ''), to: o?.to == null ? null : String(o.to) })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not

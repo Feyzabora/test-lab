@@ -29,9 +29,15 @@ const POSTS_ALL = { comment: true, defects: true, move: true, pr: false };
 // ticket assistant or the coordinator proposes, so after an upgrade those still ask (proposed: false) until the person
 // sets the bug switch.
 const ACTIONS = ['defects', 'comment', 'move', 'pr'];
+// What the coordinator may ask for that is then sent without a click (requests.js), each off unless the person turned it
+// on: no upgrade and no other switch turns one on. coordDone and coordUnreviewed only add to their switch and go off with it.
+const COORD = ['coordComment', 'coordUnreviewed', 'coordMove', 'coordDone'];
+const NEEDS = { coordUnreviewed: 'coordComment', coordDone: 'coordMove' };
+const SWITCHES = [...ACTIONS, ...COORD];
 function cleanPermissions(x) {
-  const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
-  for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  const out = Object.fromEntries(SWITCHES.map((a) => [a, x?.[a] === true])); out.since = {};
+  for (const a of SWITCHES) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  for (const [a, on] of Object.entries(NEEDS)) if (out[a] && !out[on]) { out[a] = false; delete out.since[a]; }
   if (out.defects && x.proposed === false) out.proposed = false;
   return out;
 }
@@ -39,10 +45,10 @@ const legacyPermissions = (wf, at) => (wf?.posting === 'auto' ? cleanPermissions
 // A change the person made: only the named switches move; one that was already on keeps its date.
 function changePermissions(was, change, at = new Date().toISOString()) {
   const next = cleanPermissions(was);
-  for (const a of ACTIONS) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'defects') delete next.proposed; }
+  for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'defects') delete next.proposed; }
   // "file those too": the bug switch is on and now covers proposed bugs as well, from here on
   if (change?.proposed === true && next.defects && next.proposed === false) { delete next.proposed; next.since.defects = at; }
-  return next;
+  return cleanPermissions(next);
 }
 // Whether Test Lab may do this now, on its own, with something made at madeAt. origin 'proposed': a bug the assistant
 // or the coordinator proposed.
@@ -172,10 +178,10 @@ function createProjects({ file, seal = null }) {
     return sealed.get(id);
   };
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.set(id, cleanPermissions(perms)); };
-  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(ACTIONS.map((k) => [k, a[k] && b[k]])), ...(a.proposed === false || b.proposed === false ? { proposed: false } : {}) });
+  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])), ...(a.proposed === false || b.proposed === false ? { proposed: false } : {}) });
   function permissionsOf(p) {
     const said = cleanPermissions(p.workflow?.permissions);
-    if (!seal || !ACTIONS.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
+    if (!seal || !SWITCHES.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
     return both(said, sealOf(p.id) ?? cleanPermissions(null));
   }
   const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) } }; }) }; };
@@ -207,7 +213,7 @@ function createProjects({ file, seal = null }) {
       const p = clean(input, old ?? {}, perms);
       const bad = problems(p);
       if (bad.length) return { ok: false, problems: bad };
-      if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (ACTIONS.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
+      if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
       all.active = p.id; write(all);
       return { ok: true, project: p };
@@ -217,7 +223,7 @@ function createProjects({ file, seal = null }) {
     setPermissions(id, change) {
       const all = read(); const p = all.projects.find((x) => x.id === id); if (!p) return { ok: false, error: 'No such project' };
       const was = p.workflow.permissions; const perms = changePermissions(was, change);
-      try { setSeal(id, perms); } catch (err) { if (ACTIONS.some((a) => perms[a] && !was[a])) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${err.message}` }; }
+      try { setSeal(id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a] && !was[a])) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${err.message}` }; }
       p.workflow.permissions = perms; write(all);
       return { ok: true, project: p };
     },
@@ -269,4 +275,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, cleanPermissions, changePermissions, mayAlone, permissionText };
