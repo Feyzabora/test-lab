@@ -774,6 +774,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #guided .s-body { overflow: visible; padding: 0; flex: 1; }
 #guided .s-body > p, #guided .g-err, #guided .g-result, #guided .s-body > .s-warn { margin: 8px 16px; width: auto; }
 #guided .g { width: auto; }
+#guided div.g { text-align: left; }
 #guided .s-foot { position: sticky; bottom: 0; background: var(--bg); }
 #guided .g-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; padding: 7px 0; align-items: start; line-height: 1.5; overflow-wrap: anywhere; }
 #guided .g-item > input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); }
