@@ -424,7 +424,7 @@ const requestDecided = ({ file, ...out }) => { const d = coordDir(); return !fil
 function takeProposals() {
   const d = coordDir(); if (!d) return;
   coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ });
-  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { refused: (name, error) => product?.pipeline.requestRefused(null, name, error) }).catch(() => { /* next tick */ });
+  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { refused: (name, error) => product?.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ });
 }
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,

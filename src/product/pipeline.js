@@ -972,7 +972,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   return {
-    poll, run, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote,
+    poll, run, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote, requestUnread: requests.unread,
     // the person's approval; it takes its turn with what is being filed on its own for the same ticket
     post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
     resume: (pid, key) => run(pid, key, { resume: true }),

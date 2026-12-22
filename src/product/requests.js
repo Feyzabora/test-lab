@@ -77,7 +77,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     if (m.never.some((s) => same(s, issue.status))) return `${r.key} is in "${issue.status}", which the team said Test Lab never touches.`;
     if (m.skipLabel && (issue.labels ?? []).includes(m.skipLabel)) return `${r.key} has the label "${m.skipLabel}".`;
     if (!r.to) return null;
-    if (m.never.some((s) => same(s, r.to)) && !donePicked(project, r.to)) return `"${r.to}" is a status the team said Test Lab never touches. The owner can allow a Done status for the coordinator in Settings → Permissions → May also move to Done.`;
+    if (m.never.some((s) => same(s, r.to)) && !donePicked(project, r.to)) return `"${r.to}" is a status the team said Test Lab never touches. The owner can allow a Done status for the coordinator in Settings → Permissions → May also move to Done.${r.text == null ? ' Such a move is then asked for in one request with the comment that explains it.' : ''}`;
     return same(issue.status, r.from) ? null : `The request says ${r.key} is in "${r.from}", but Jira says it is in "${issue.status}".`;
   }
   const wayTo = async (jira, r) => (await jira.transitions(r.key)).find((x) => same(x.to, r.to)) ?? null;
@@ -88,7 +88,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
   function commentOpen(t, id) {
     const l = (t?.requests ?? []).filter((r) => r.id !== id && r.comment && !r.replay); const commentIn = (r) => (r.writes ?? []).some((w) => w.kind === 'comment' && w.ok);
     if (l.some((r) => ['waiting', 'sending'].includes(r.state))) return 'A comment asked for on this ticket still waits, so its move waits too.';
-    const last = l.at(-1); return last && !commentIn(last) ? 'The last comment asked for on this ticket was not posted, so its move waits for you.' : null;
+    const last = l.at(-1); return last?.unread ? 'A request for this ticket could not be read, perhaps its comment, so its move waits for you.' : last && !commentIn(last) ? 'The last comment asked for on this ticket was not posted, so its move waits for you.' : null;
   }
 
   // the checks of a comment: what makes it wait for a person although the switch is on
@@ -105,6 +105,18 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     }
     try { if (await arrived(jira, r.key, { kind: 'comment', text: r.text })) out.push(`${r.key} already has a comment with this text.`); } catch (err) { out.push(`Jira could not be asked whether this comment is there already: ${err.message}.`); }
     return out.map(maskFor(project));
+  }
+
+  // A request file that could not be read. It may have been the comment that belongs to a move, so it is kept on the ticket
+  // its name gives, and a move asked for on its own waits for the person.
+  function unread(file, error) {
+    const key = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/.exec(file)?.[1]; const all = projects.all().projects;
+    const p = key && (all.find((x) => load(x.id).tickets[key]) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`))); if (!p) return refusedNote(null, file, error);
+    return inLine(`${p.id}:${key}`, async () => {
+      let issue = null; if (!load(p.id).tickets[key]) { try { issue = await jiraFor(p).issue(key); if (issue.key !== key) issue = null; } catch { issue = null; } }
+      const r = { id: `jr-${sha(JSON.stringify([key, file, now()])).slice(0, 12)}`, key, action: 'comment', comment: true, unread: true, by: 'coordinator', file, at: now(), takenAt: now(), doneAt: now(), state: 'refused', told: 'refused', error: `The file ${file} could not be read: ${maskFor(p)(error)}`.slice(0, 400), hold: [], writes: [], tried: {}, attachments: [] };
+      r.sha = fingerprint(r); store(p.id, r, { issue }); refusedNote(p.id, key, r.error);
+    });
   }
 
   // One request from the coordinator's folder. madeAt: when the file was written; file: its name.
@@ -264,7 +276,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     }
   }
   recover();
-  return { ask, decide, refusedNote };
+  return { ask, decide, unread, refusedNote };
 }
 
 module.exports = { createRequests };
