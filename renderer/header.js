@@ -35,17 +35,23 @@ async function openCoordinatorAsk() {
   if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
   await openChat();
 }
+// Who auto-run is, in one sentence: the coordinator session, or Test Lab's own runner
+function autoLine(st) {
+  const a = st?.auto; if (!a) return 'Test Lab tests the tickets of the pickup query itself, one at a time.';
+  if (a.note) return a.note;
+  return st.on ? `${a.name} watches Jira and tests the tickets, in its own session.` : `${a.name} picks up no ticket. Switch auto-run on to have it watch Jira.`;
+}
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
   const co = coordStatusHtml();
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
-  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on);
+  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto-run: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
   const line = (short) => {
-    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>`];
+    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);

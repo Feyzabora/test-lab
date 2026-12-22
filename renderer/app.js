@@ -939,6 +939,8 @@ async function load() {
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
   stamp();
+  // the Loop page shows this model: an open one is redrawn with it
+  if (studio.open && studio.view === 'loop' && !studio.builder) renderStudio();
   // the open ticket page's lane link follows the model (a renamed test env, a ticket changing lane)
   if (studio.open && studio.pane === 'overview' && typeof laneLinkHtml === 'function') { const n = document.querySelector('#studio [data-s=lane]'); const w = document.createElement('div'); w.innerHTML = studio.sel ? laneLinkHtml(studio.sel) : ''; const m = w.querySelector('[data-s=lane]'); if (`${n?.dataset.lane}|${n?.textContent}` !== `${m?.dataset.lane}|${m?.textContent}`) renderStudio(); }
   // Projects is home: it opens at launch (the first launch starts the project setup there)

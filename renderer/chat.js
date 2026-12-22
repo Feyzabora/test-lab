@@ -271,6 +271,13 @@ document.addEventListener('click', async (e) => {
     if (r.ok && act === 'watcher') con.attached = false;
     await Promise.all([refreshCo(), refreshHealth()]); renderChat(); if (typeof sheet !== 'undefined' && sheet.mode === 'settings') renderSheet();
   }
+  else if (act === 'sessions') { chat.sessions = chat.sessions ? null : await window.lab.coordinatorSessions(); renderSheet(); }
+  else if (act === 'attach-session' || act === 'own-session') {
+    b.disabled = true;
+    const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
+    chat.togNote = r.ok ? (r.note ?? null) : `Not changed: ${r.error}`; if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
+    await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
+  }
   else if (act === 'open-console') { if (typeof closeSheet === 'function') closeSheet(); openChat(); }
 });
 
