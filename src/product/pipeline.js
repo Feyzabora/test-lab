@@ -798,7 +798,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   // what the coordinator asks for in Jira: a comment or a move, sent by the same client with the same look-ups (requests.js)
-  const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, commentWarnings, saidError, startedAt, onRequest,
+  const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, masker, commentWarnings, saidError, startedAt, onRequest,
     vetAttachments: (list, project) => vetAttachments(list, project, path.join(dir, project.id, 'out')) });
 
   const timer = setInterval(tick, 30_000);
