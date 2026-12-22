@@ -12,7 +12,7 @@ const { buildModel, ticketDetail, publicModel, loadSettings } = require('./index
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
-const { coordination, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
+const { coordination, sessions: allSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
 const coord = require('./coordinator');
 const legacy = require('./legacy');
 const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
@@ -146,7 +146,7 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
-  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: !!pr.watcher, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: co.coordinator?.owned === false ? !!co.coordinator.watching && !!running?.has(co.coordinator.job) : !!pr.watcher, attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -166,7 +166,7 @@ function productHealth() {
       }
       return { status: 'working', label: `running ${key}`, reason: `${proj.name} is testing ${key}.`, product: { ...ref, key } };
     }
-    if (st.on && !watching) watching = { status: 'idle', label: `watching ${proj.name}`, reason: `${proj.name} checks Jira for tickets to test.`, product: ref };
+    if (st.on && !st.auto && !watching) watching = { status: 'idle', label: `watching ${proj.name}`, reason: `${proj.name} checks Jira for tickets to test.`, product: ref };
   }
   return watching;
 }
@@ -175,6 +175,7 @@ async function watchHealth() {
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds();
   takeProposals();
+  tellAuto();
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
   const was = lastHealth; lastHealth = h.status;
@@ -221,7 +222,8 @@ const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFo
 // created on demand (and the old data folder's files moved in, once)
 function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
-const argsFor = (stopped, request = null) => { const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+// a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
+const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
 function writeHolds() {
   const dir = coordDir();
   if (!dir || !product) return;
@@ -292,13 +294,85 @@ async function ensureNow({ check = true } = {}) {
 // The ticket watcher switch. A running coordinator is stopped and continued in its own conversation with the other
 // mode's prompt (Claude Code has no way to hand a running session a prompt). One that is not running only has the
 // choice stored; it gets it when it next starts.
-async function setWatcher(on) {
+// The coordinator auto-run stands for in a project, or null when Test Lab's own runner tests its tickets.
+let asked = null; // { job, on, at }: what an attached session was last asked to do with its watcher
+let coSeen = { at: 0, c: null }; // read at most once a second: every run event asks
+function coordinatorNow() { if (Date.now() - coSeen.at > 1000) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } coSeen = { at: Date.now(), c }; } return coSeen.c; }
+function autoRunnerFor(project) {
+  if (!prefs || !project?.repo) return null;
+  const c = coordinatorNow(); const ws = loopWorkspace();
+  const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
+  const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
+  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked });
+}
+let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
+function tellAuto() {
+  const all = product?.projects.all().projects ?? []; const now = JSON.stringify(all.map((p) => [p.id, product.pipeline.auto(p.id)]));
+  if (autoTold !== null && now !== autoTold && win && !win.webContents.isDestroyed()) for (const p of all) win.webContents.send('studio-changed', { pid: p.id });
+  autoTold = now;
+}
+// An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
+// it is asked, once per click, in its own conversation, and the switch then shows what it does.
+async function askAttached(c, on, list) {
+  const who = c.name ?? 'The coordinator';
+  if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in the console first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
+  if (!!c.watching === on) { asked = null; return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
+  if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  const r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
+  if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in the console instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
+  asked = { job: c.job, on, at: Date.now() };
+  return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
+}
+// The sessions Test Lab can attach to: Claude Code background sessions in, above or inside a project's folder.
+async function attachable() {
+  const list = await loop.listSessions(claudeBin()); const cur = coordination(model).coordinator;
+  const folders = [loopWorkspace(), ...(product?.projects.all().projects ?? []).map((p) => p.repo)].filter(Boolean);
+  const live = new Set((list ?? []).map((x) => x.id));
+  return allSessions().filter((x) => x.job === cur?.job || folders.some((f) => coord.inside(f, x.cwd) || coord.inside(x.cwd, f)))
+    .map((x) => ({ job: x.job, name: x.name ?? x.job, cwd: x.cwd, up: live.has(x.job), watching: live.has(x.job) && x.watching, current: x.job === cur?.job, updatedAt: x.updatedAt }))
+    .sort((a, b) => Number(b.current) - Number(a.current) || Number(b.up) - Number(a.up) || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))).slice(0, 30);
+}
+const afterSwitch = () => { asked = null; coSeen = { at: 0, c: null }; startProblem = null; ensureFailedAt = 0; ensureKey = null; continueFailed = null; closeConsole(); refresh(true); setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300); };
+// Attach: only the note of which session is the coordinator changes. The session itself is not touched.
+async function attachSession(job) {
+  if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
+  const pick = (await attachable()).find((x) => x.job === String(job));
+  if (!pick) return { ok: false, error: 'That session is not one Test Lab can attach to.' };
+  if (pick.current) return { ok: true, note: `${pick.name} is already the coordinator.` };
+  const cur = coordination(model).coordinator;
+  const list = await loop.listSessions(claudeBin());
+  if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
+  if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'}, which Test Lab started, is still running. Stop it in the console first: two loops would claim the same tickets.` };
+  remember({ job: pick.job, name: pick.name }, { owned: false });
+  afterSwitch();
+  return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions; auto-run now shows and asks for its ticket watcher.` };
+}
+// Test Lab's own session instead of the attached one. The attached one is not stopped for it: the person does that.
+async function startOwn() {
+  const cur = coordination(model).coordinator;
+  const list = await loop.listSessions(claudeBin());
+  if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
+  if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'} is running. Stop it first: two loops would claim the same tickets.` };
+  const r = await startCoordinator(null);
+  if (!r.ok) return r;
+  prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
+  return { ok: true, note: 'Test Lab started its own coordinator.' };
+}
+async function setWatcher(on) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on); coSeen = { at: 0, c: null }; tellAuto(); return r; }
+async function switchWatcher(on) {
   const want = !!on;
   const co = coordination(model);
   const c = co.coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
-  if (c && c.owned === false && list.some((x) => x.id === c.job)) return { ok: false, error: `${c.name ?? 'The coordinator'} is a session you started outside Test Lab. Switching the watcher would restart it with Test Lab's prompt, so Test Lab leaves it alone; tell it in the console instead.` };
+  if (c && c.owned === false) return askAttached(c, want, list);
+  // Test Lab's own session, stopped, and auto-run asked for: start it now, with the watcher
+  if (want && c && !list.some((x) => x.id === c.job)) {
+    prefs.set({ watcher: true, stoppedByUser: false });
+    const r = await startCoordinator(c);
+    setTimeout(() => { refresh(true); watchHealth(); }, 1500);
+    return r.ok ? { ok: true, note: 'The coordinator was started and watches Jira for tickets.' } : r;
+  }
   if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
   let own = null; try { own = JSON.parse(fs.readFileSync(path.join(coordDir(), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
   const cur = co.tickets.find((t) => t.item === 'current');
@@ -545,7 +619,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -683,6 +757,9 @@ app.whenReady().then(() => {
     return { workspace, mode, command: show(argsFor(null)), sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
   });
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
+  ipcMain.handle('coordinator-sessions', () => attachable());
+  ipcMain.handle('coordinator-attach', (_e, job) => attachSession(job));
+  ipcMain.handle('coordinator-own', () => startOwn());
   // try again: one real start now; Claude Code decides, not Test Lab's reading of its record
   // Test Lab's question about the coordinator's workspace (plan B: only when Claude Code does not trust it yet). Allow,
   // on that click only, records the trust in Claude Code's settings for that one folder (src/coordinator.js allowTrust);

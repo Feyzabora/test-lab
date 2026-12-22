@@ -194,4 +194,4 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   };
 }
 
-module.exports = { sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessions, sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };

@@ -187,8 +187,11 @@ const LOOP_DONE = ['posted', 'rejected', 'removed', 'skipped'];
 function loopKeys(laneId) {
   const p = project(); const mine = (k) => p && String(k).split('-')[0] === p.jira.projectKey;
   const fin = new Set((studio.status?.tickets ?? []).filter((t) => LOOP_DONE.includes(t.state)).map((t) => t.key));
-  return [...new Set((state.model?.items ?? []).filter((i) => i.lane === laneId && i.status !== 'done' && !(mine(i.ticket) && fin.has(i.ticket))).map((i) => i.ticket))];
+  // the ticket the loop has claimed is always shown, whatever Test Lab did with it before; a leftover run folder of a
+  // posted ticket is not. What is in progress comes first
+  return [...new Set((state.model?.items ?? []).filter((i) => i.lane === laneId && i.status !== 'done' && (i.id === 'current' || !(mine(i.ticket) && fin.has(i.ticket)))).sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active')).map((i) => i.ticket))];
 }
+const loopActive = (laneId, key) => (state.model?.items ?? []).find((i) => i.lane === laneId && i.ticket === key && i.status === 'active') ?? null;
 function weekLine() {
   const since = Date.now() - 7 * 864e5; const recent = (at) => at && Date.parse(at) >= since;
   const done = (state.model?.items ?? []).filter((i) => i.status === 'done' && recent(i.at));
@@ -203,7 +206,8 @@ function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto-run puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>`).join(' ')}</span></div>`; }).join('')}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto-run ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+    <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
 

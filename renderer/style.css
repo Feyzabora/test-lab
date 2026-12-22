@@ -561,7 +561,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet .sel select, .s-step .field .fi > .sel select { width: 100%; }
 #sheet select:focus-visible, #sheet input:focus-visible, #studio select:focus-visible, #studio input:focus-visible, #studio textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #status .sep { padding: 0 8px; }
-#status .dot { margin-right: 6px; }
+#status .dot { margin-right: 6px; } #status #auto-by { margin-left: 7px; }
 
 /* the ticket page: the tab row at the top (an ARIA tablist), one state card on Overview */
 .tabrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); position: sticky; top: -12px; background: var(--bg); z-index: 3; margin: 0 -2px; }
@@ -692,7 +692,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-loop .loop-row { display: grid; grid-template-columns: 200px 40px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
 .s-loop .loop-row.on { background: color-mix(in srgb, var(--accent) 8%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .s-loop .loop-row .lh { font-size: 11.5px; }
-.s-loop .loop-row .lk { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: flex-start; }
+.s-loop .loop-row .lk { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .s-loop-full { overflow: auto; flex: 1; padding: 16px 0 0 84px; }
 #boardbar[hidden], #body[hidden] { display: none !important; } /* the retired board */
 .s-loop .link-btn { color: var(--blue); }
