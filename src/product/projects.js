@@ -52,7 +52,7 @@ function mayAlone(p, action, madeAt, { proposed = false } = {}) {
   return Date.parse(madeAt) >= Date.parse(x.since?.[action]);
 }
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
-const ACTION_WORDS = { defects: 'create bug tickets', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
+const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
   const x = p?.workflow?.permissions ?? {}; const on = ACTIONS.filter((a) => x[a] === true); const off = ACTIONS.filter((a) => x[a] !== true);
   const say = (l) => l.map((a) => ACTION_WORDS[a]).join(', ');

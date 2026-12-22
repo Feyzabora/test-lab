@@ -3,7 +3,7 @@
 'use strict';
 
 const PERMS = [
-  ['defects', 'Create bug tickets', 'create bug tickets', 'Bugs a run finds, and bugs the assistant or the coordinator proposes, are filed in Jira at once.'],
+  ['defects', 'Create bug tickets', 'create bug tickets', 'Confirmed bugs, found by a run or proposed by the assistant or the coordinator, are filed in Jira at once. One without an independent confirmation waits for you.'],
   ['comment', 'Post comments on tickets', 'post comments on tickets', "The run's comment and its evidence go on the ticket, once none of its bugs waits for you."],
   ['move', 'Move tickets', 'move tickets', 'The ticket moves when the run ends, after the comment; while the comment waits, the move waits too.'],
   ['pr', 'Comment on pull requests', 'comment on pull requests', "The run's note goes on the ticket's pull request, once none of its bugs waits for you."],
