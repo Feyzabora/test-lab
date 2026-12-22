@@ -12,6 +12,7 @@ const { publishes } = require(`${APP}/src/product/engine.js`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error('timed out waiting'); };
 const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE = { defects: false, comment: false, move: false, pr: false };
+delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude Code's folder is, whoever runs them
 (async () => {
   const jira = await require('./jira-stub.js')();
   const dir = `${T}/prod1`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(`${dir}/repo`, { recursive: true });

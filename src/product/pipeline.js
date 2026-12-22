@@ -208,13 +208,27 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // Why a part that Test Lab may send on its own still waits, in words for the approval box.
 function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
-  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; const out = [];
-  if (d.warnings?.length) return ACTIONS.some(may) ? ['The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : [];
+  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; const out = [...(d.changed ?? [])]; // said whatever is switched on
+  if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold) out.push(`"${x.summary}" waits for you: ${x.hold}`);
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
   if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
   if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
+  return out;
+}
+// What a run's second verdict says otherwise than its first, in words; [] when it only adds ids to bugs that had none.
+// Spacing, the order of the keys, and nothing written as "" or [] are no difference.
+const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
+function verdictChanges(a, b) {
+  const flat = (x) => { const y = typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, flat(x[k])]).filter(([, v]) => v !== undefined)) : x; return y === null || y === '' || (Array.isArray(y) && !y.length) ? undefined : y; };
+  const same = (x, y) => JSON.stringify(flat(x)) === JSON.stringify(flat(y)); const keys = (x, y) => [...new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])];
+  const short = (x) => clip(typeof flat(x) === 'string' ? flat(x) : JSON.stringify(flat(x)) ?? 'nothing', 120);
+  const out = []; if (a.verdict !== b.verdict) out.push(`verdict: "${a.verdict}", then "${b.verdict}"`);
+  const A = Array.isArray(a.bugs) ? a.bugs : []; const B = Array.isArray(b.bugs) ? b.bugs : [];
+  if (A.length !== B.length) out.push(`${plural(A.length, 'bug')}, then ${B.length}`);
+  else A.forEach((x, i) => { for (const k of keys(x, B[i])) if (!same(x?.[k], B[i]?.[k]) && !(k === 'id' && !defectNo(x?.id))) out.push(`${FIELD_WORDS[k] ?? k} of bug ${i + 1} is now "${short(B[i]?.[k])}"`); });
+  for (const k of keys(a, b)) if (!['verdict', 'bugs'].includes(k) && !same(a[k], b[k])) out.push(`${FIELD_WORDS[k] ?? k} is now "${short(b[k])}"`);
   return out;
 }
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -323,16 +337,27 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
 
   // the verdict file, when it holds a verdict (null otherwise)
   const readVerdict = (f) => { try { const v = JSON.parse(fs.readFileSync(f, 'utf8')); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
+  // a run's first verdict, kept outside the folder the run writes in: when it is asked for something afterwards, or
+  // continued after a restart, this one stands
+  const firstFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.first.json`);
+  const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
   // when a run's work began: a resumed one continues the runs before it
   const beganAt = (t, run) => { let first = run; while (first?.resumedFrom) { const b = t.runs.find((r) => r.id === first.resumedFrom); if (!b) break; first = b; } return first?.startedAt ?? null; };
-  function finishRun(pid, key, runId, outFile, cost, failure, paused = false) {
-    let v = readVerdict(outFile) ?? readVerdict(`${outFile}.first`); const valid = !!v;
+  // first: the verdict it had given before it was asked for ids or continued; only ids are taken from what came after
+  function finishRun(pid, key, runId, outFile, cost, failure, paused = false, first = null) {
+    const last = readVerdict(outFile); let v = first ?? last; const valid = !!v;
     const project = projects.get(pid);
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); }
       if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.'; return; }
       const mask = masker(secretsOf(project));
+      const changed = first && failure ? ['The run had already given its verdict and was stopped, or broke off, before it had added the missing defect ids, so it waits for you.'] : [];
+      if (first && last) {
+        const differs = verdictChanges(maskDeep(mask, first), maskDeep(mask, last));
+        if (differs.length) changed.push(`The run had already given its verdict; after that it may only add missing defect ids, but its second answer changed more. The first verdict stands and waits for you. Different: ${differs.join('; ')}.`);
+        else v = { ...first, bugs: (Array.isArray(first.bugs) ? first.bugs : []).map((b, i) => (b && !defectNo(b.id) && defectNo(last.bugs[i]?.id) ? { ...b, id: last.bugs[i].id } : b)) };
+      }
       v = maskDeep(mask, v);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
@@ -346,7 +371,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
       const warnings = text ? commentWarnings(text, pr, v.verdict) : [];
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
-      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
       // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
@@ -405,7 +430,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const env = {};
     for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
     for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
-    const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0 };
+    const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, first: null };
+    // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
+    // person's own new question, and gets a verdict of its own.
+    if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json')); slot.askedIds = false; if (slot.first) keepFirst(pid, runId, slot.first); }
     live.set(pid, slot);
     update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
@@ -421,14 +449,15 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     };
     const onTurnEnd = async (turn) => {
       slot.cost = turn.cost ?? slot.cost;
+      if (slot.askedIds) return turn.ok && turn.background > 0 ? null : { finish: true };
       if (fs.existsSync(outFile)) {
         if (!turn.ok) return { finish: true };
-        if (slot.askedIds) return turn.background > 0 ? null : { finish: true };
-        // a bug without its defect id can never be matched to its confirmation: asked for once, the first verdict kept
+        // a bug without its defect id can never be matched to its confirmation: asked for once, and only ids are taken from
+        // the answer (finishRun)
         const v = readVerdict(outFile); const bare = (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
         if (!bare.length) return { finish: true };
-        slot.askedIds = true; try { fs.copyFileSync(outFile, `${outFile}.first`); } catch { return { finish: true }; }
-        return { say: `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/ and write the verdict file at ${outFile} again, the same except for "id". If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.` };
+        slot.askedIds = true; if (!slot.first) { slot.first = v; keepFirst(pid, runId, v); }
+        return { say: `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/ and write the verdict file at ${outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.` };
       }
       if (!turn.ok) return { finish: true };
       if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
@@ -445,7 +474,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, protect, onEvent, onTurnEnd });
     } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
-    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause'); });
+    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause', slot.first); });
     return { ok: true, runId };
   }
 
@@ -650,7 +679,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
     const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
-    const out = bugs.length ? ['defects'] : []; if (only) return out;
+    const out = bugs.length ? ['defects'] : []; if (only) return out; if (d.changed?.length) return [];
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length && !(d.defects ?? []).some((x) => x.hold); if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
