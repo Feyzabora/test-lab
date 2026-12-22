@@ -206,10 +206,15 @@ module.exports = (win, app, product) => {
         const r = await js("window.lab.loopControl('start')"); await wait(600); const got = bgs().at(-1)?.argv ?? [];
         log('a2 Start pressed:', r.ok ? 'ok' : r.error, '|', got.slice(0, -1).join(' '), '|', String(got.at(-1)).slice(0, 60));
         check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
+        // it goes on without Test Lab's prompt, so the rules for the phones are not in it: it must not count as told
+        const told = (() => { try { return JSON.parse(fs.readFileSync(path.join(data, 'coordinator-told.json'), 'utf8')).told; } catch { return []; } })(); const job = JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')).job; log('a3 counts as told the phone rules:', told.includes(`job:${job}`)); check(!told.includes(`job:${job}`), 'a session without Test Lab\'s prompt counts as told the phone rules');
       } else if (which === 'attached') {
         const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
         const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
-        const asks = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).argv.at(-1)); } catch { return []; } };
+        const said = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).argv.at(-1)); } catch { return []; } };
+        // the rules for the shared phones go to every running coordinator once; everything else is the switch asking
+        const isRules = (x) => /These rules now hold for you as well/.test(x) && /device-lease/.test(x); const asks = () => said().filter((x) => !isRules(x));
+        const autoFile = () => { try { return JSON.parse(fs.readFileSync(path.join(process.env.TEST_LAB_WORKSPACE, '.testlab', 'coordination', 'auto-run.json'), 'utf8')).projects.map((p) => `${p.on} by ${p.by}`).join(); } catch { return 'none'; } };
         const acted = () => calls().filter((c) => c.argv.includes('--bg') || ['stop', 'respawn', 'kill'].includes(c.argv[0])).map((c) => c.argv.slice(0, 3).join(' '));
         const note = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')); } catch { return {}; } };
         const line = () => js("document.querySelector('#status')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -241,6 +246,7 @@ module.exports = (win, app, product) => {
         setJob({ fan: [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME}.mjs watch` }] });
         await until(async () => await pressed() === 'true', 8000, 'auto-run on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
         const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
+        await until(() => autoFile() === 'true by coordinator', 8000, `auto-run.json to say on, as the switch (${autoFile()})`);
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
@@ -253,6 +259,7 @@ module.exports = (win, app, product) => {
         // b5 off: asked once more; stopped: refused in words, nothing started
         await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto-run off/.test(asks()[1]) && !acted().length, 'off was not asked');
         setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
+        await until(() => autoFile() === 'false by coordinator', 8000, `auto-run.json to say off (${autoFile()})`); log('b5a auto-run.json followed the session: on, then off | phone rules sent:', said().filter(isRules).length); check(said().filter(isRules).length === 1, 'the phone rules were not told exactly once');
         await flip(); await wait(1200);
         const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
         log('b5 off asked; then stopped and switched on →', err);

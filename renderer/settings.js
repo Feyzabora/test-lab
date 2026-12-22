@@ -132,7 +132,7 @@ function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
   const on = p.workflow.permissions ?? {};
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
-    <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
+    <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits for you.</p>
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }

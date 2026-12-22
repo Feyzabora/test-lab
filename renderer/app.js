@@ -671,7 +671,7 @@ async function refreshRunCtl(key = state.ticket) {
 // What the ticket's run is waiting on (a question or a permission), on the ticket itself, answerable here: the same
 // requests the Projects view shows, so a question is never only reachable from one view.
 function askHtml() {
-  const c = state.runCtl; const reqs = c && c.key === state.ticket ? c.active?.requests ?? [] : [];
+  const c = state.runCtl; const reqs = c && c.key === state.ticket ? requestsOf(c.t, c.active) : [];
   if (!reqs.length) return '';
   const pick = state.askPicks ?? {};
   const one = (r) => {
@@ -691,7 +691,7 @@ async function askAnswer(el) {
   const c = state.runCtl; if (!c) return;
   const { act, pid, id } = el.dataset;
   const S = window.lab.studio;
-  const req = (c.active?.requests ?? []).find((x) => x.id === id); if (!req) return;
+  const req = requestsOf(c.t, c.active).find((x) => x.id === id); if (!req) return;
   let r;
   if (act === 'ask-allow' || act === 'ask-deny') r = await S.answer(pid, id, { allow: act === 'ask-allow' });
   else {

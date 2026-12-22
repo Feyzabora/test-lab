@@ -3,12 +3,13 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, asTickets, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, asTickets, SWITCHES, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
+const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
 const { createGithub } = require('./github');
 const { createAchilles } = require('./achilles');
@@ -29,7 +30,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -55,7 +56,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   // automatic posting from an earlier Test Lab is off now: said once, by name
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -150,10 +151,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }. Nothing that waits is sent by it.
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine', on }. Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    if (!ACTIONS.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
+    if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;
     onProjectsChanged();
