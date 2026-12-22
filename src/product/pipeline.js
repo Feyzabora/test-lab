@@ -11,6 +11,7 @@ const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = re
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt } = require('./doubts');
 const { createRequests } = require('./requests');
+const { secretsIn, secretsInFile, envSecrets } = require('./secrets');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -209,9 +210,10 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // Why a part that Test Lab may send on its own still waits, in words for the approval box.
 function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
-  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; const out = [...(d.changed ?? [])]; // said whatever is switched on
+  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; 
+  const out = [...(d.changed ?? []), ...(d.secrets ?? []).map((x) => `${x} It waits for you.`), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}" waits for you: ${x.hold}`)]; // said whatever is switched on
   if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
-  if (may('defects')) for (const x of d.defects ?? []) if (x.hold) out.push(`"${x.summary}" waits for you: ${x.hold}`);
+  if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
   if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
@@ -244,10 +246,24 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4)
     .sort((a, b) => b.length - a.length);
   const masker = (secrets) => (text) => (typeof text !== 'string' || !secrets.length ? text : secrets.reduce((t, s) => t.split(s).join('••••••'), text));
+  // Secrets in what would go out (secrets.js): said by the key's name. The project's env files are read for it each time,
+  // and nothing of them is kept. x.secret: the bug's hold is this one; it keeps the reason it had before.
+  const knownIn = (project) => [...envSecrets(project.repo), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)];
+  const looksSecret = (what, found) => (found.length ? `${what} has what looks like a secret: ${found.join(', ')}.` : null);
+  const fileSecret = (a, known) => looksSecret(a.name, [...secretsIn(a.name, known), ...secretsInFile(a.path, known)]);
+  function markBug(x, known) {
+    if (x.secret) { if (x.secret.was) x.hold = x.secret.was; else delete x.hold; delete x.secret; }
+    const why = looksSecret('Its text', secretsIn(`${x.summary}\n${x.body}`, known)) ?? (x.attachments ?? []).map((a) => fileSecret(a, known)).find(Boolean); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
+    return !!why;
+  }
+  function markSecrets(project, d, known = knownIn(project)) {
+    for (const x of d.defects ?? []) markBug(x, known);
+    d.secrets = [looksSecret('The comment', secretsIn(d.text, known)), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known)), ...(d.attachments ?? []).map((a) => fileSecret(a, known))].filter(Boolean);
+  }
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
   const live = new Map(); // project id -> { key, runId, handle, requests: Map }
   const file = (pid) => path.join(dir, pid, 'state.json');
-  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
+  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {}, ...(j.asked ? { asked: j.asked } : {}) }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
   const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
   const update = (pid, fn) => { const st = load(pid); fn(st); save(pid, st); return st; };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
@@ -383,7 +399,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const unsure = defects.length ? [] : bugs.filter((b) => b.hold).map((b) => `it reports "${b.title}". ${b.hold.replace(/\.$/, '')}`);
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
       t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused)].filter(Boolean) };
-      t.draft.sha = draftSha(t.draft);
+      markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
     });
     live.delete(pid);
@@ -680,7 +696,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
     const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
-    const out = bugs.length ? ['defects'] : []; if (only) return out; if (d.changed?.length) return [];
+    const out = bugs.length ? ['defects'] : []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length && !(d.defects ?? []).some((x) => x.hold); if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
@@ -746,12 +762,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
     const once = async (w, tried, send) => { if (tried && await arrived(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; doing(w); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
+    const known = auto ? knownIn(project) : []; // sent without a person: what goes is looked at once more, files as they are now
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) {
       if (auto) {
         if (!bugMayGo(projects.get(pid), d, x, only)) continue;
         const why = await duplicateDoubt(jira, { project: project.jira.projectKey, key, title: x.summary, not: [...writes, ...(d.filed ?? [])].map((w) => w.key).filter(Boolean) });
         if (why) { x.hold = why; continue; }
+        if (markBug(x, known)) continue;
         if (!bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
       }
       if (!(await fileOne(jira, project, key, x, writes, doing, auto))) unfiled.push(x.summary);
@@ -769,6 +787,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     }
     for (const a of d.attachments ?? []) {
       if (!goes('evidence')) break;
+      if (auto) { const why = fileSecret(a, known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
       try { await once(w, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
       doing(null);
@@ -796,7 +815,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const x = st.tickets[key]; delete x.sending;
       if (auto) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person
-        for (const y of x.draft.defects ?? []) { const h = d.defects.find((z) => z.summary === y.summary)?.hold; if (h) y.hold = h; }
+        for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; }
+        if (d.secrets?.length) x.draft.secrets = d.secrets;
         fold(x, writes); if (moved) x.status = moved;
         if (allGone(x.draft)) closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote(earlyWrites(x.draft)) });
         else { x.state = 'awaiting-approval'; x.error = note; }
@@ -857,7 +877,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
       if (fn(t.draft) === false) return;
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
-      t.draft.sha = draftSha(t.draft); out = t.draft.sha;
+      markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha;
     });
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
   }
@@ -926,6 +946,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const last = t0.runs?.at(-1); const doubt = bugDoubts({ repo: project.repo, key, run: last ? { since: beganAt(t0, last), until: last.endedAt ?? null } : null, attached: attachments, disclose: pr.comments.disclose });
     const hold = twin ? `${n} was already filed from this ticket as ${twin.key}.` : shares ? `Another bug of this draft names ${n} too: one confirmation is for one bug.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : doubt({ id: defectId, title: summary, body }); // a proposed bug needs the independent confirmation a run's bug does
     if (hold) defect.hold = hold;
+    markBug(defect, knownIn(project));
     let out = null;
     update(pid, (st) => {
       const t = st.tickets[key];
