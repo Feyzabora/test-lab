@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, SWITCHES, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
@@ -150,11 +150,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on } (or action
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine', on } (or action
   // 'proposed': the bug switch also covers proposed bugs, after an upgrade). Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    if (![...ACTIONS, 'proposed'].includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
+    if (![...SWITCHES, 'proposed'].includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;
     onProjectsChanged();
