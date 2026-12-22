@@ -1166,6 +1166,39 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
     const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by QA Loop/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
+    // 20b auto-run and the coordinator are one: where the coordinator works the project, this runner starts nothing
+    {
+      const A = (o) => coord.autoRunner({ pipeline: true, prefs: { keepRunning: true, watcher: false, stoppedByUser: false }, ...o });
+      const mine = { job: 'a1', name: 'My loop', owned: false }; const own = { job: 'b2', name: 'QA Loop', owned: true };
+      assert.equal(A({ coordinator: null, pipeline: false }), null, 'no pipeline in the checkout: the built-in runner');
+      assert.equal(A({ coordinator: own, up: true, pipeline: false, serves: true }), null, 'a coordinator in ready mode does not take auto-run from a project without a pipeline');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, pipeline: false, serves: true }).on, true, 'a loop that watches this checkout is the auto-run, pipeline files or not');
+      assert.equal(A({ coordinator: null, prefs: { keepRunning: false } }), null, 'no coordinator and none kept: the built-in runner');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true }).on, true, 'an attached loop that watches: auto-run is on');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: false }).on, false, 'stopped: off, whatever its last record says');
+      assert.equal(A({ coordinator: mine, up: true, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own choice says nothing about an attached loop');
+      assert.equal(A({ coordinator: own, up: true, prefs: { keepRunning: true, watcher: true } }).on, true, 'Test Lab\'s own session follows the choice');
+      assert.equal(A({ coordinator: own, up: false, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own session, stopped, tests nothing: not shown as on');
+      { const blind = (o) => A({ coordinator: mine, seeWatcher: false, ...o }); assert.equal(blind({ up: true }).on, false); assert.equal(blind({ up: true, asked: { job: 'a1', on: true, at: 1 } }).on, true, 'a watcher Test Lab cannot see: what was last asked'); assert(/cannot see/.test(blind({ up: true }).note)); assert.equal(blind({ up: false, asked: { job: 'a1', on: true, at: 1 } }).on, false); }
+      { // a session first seen by its name while its start was still returning is still marked as Test Lab's own
+        const { rememberIn, remember } = require('../src/coordination.js'); const mf = path.join(home, 'own-note.json'); rememberIn(mf);
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, false);
+        remember({ job: 'feedf00d', name: 'QA Loop' }, { owned: true }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'the start\'s own mark was dropped');
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'seen again: still its own'); rememberIn(null);
+      }
+      const at = 1e12; const ask = { job: 'a1', on: true, at };
+      assert.equal(A({ coordinator: mine, up: true, asked: ask, now: at + 1000 }).pending, 'on');
+      { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }
+      assert(!/mode:|--add-dir|--permission/.test(coord.continueOwnArgs({ sessionId: 's' }).join(' ')), 'an attached session is continued without Test Lab\'s prompt');
+      let runs = 0; let co = { by: 'coordinator', name: 'My loop', on: true };
+      const pipeA = createPipeline({ dir: `${dir}/stateA`, projects, vault, engine: { start: (o) => { runs += 1; return createFakeEngine().start(o); } }, jiraFor: () => client, onChange: () => {}, autoRunner: () => co });
+      pipeA.setOn(pid, true); await pipeA.poll(pid); pipeA.tick(); await wait(300);
+      assert(pipeA.status(pid).tickets.some((x) => x.state === 'queued') && pipeA.status(pid).on, 'tickets are listed while the coordinator watches');
+      assert.equal(runs, 0, 'Test Lab started its own run beside the coordinator');
+      co = { ...co, on: false }; assert.equal(pipeA.status(pid).on, false, 'the switch shows the coordinator, not the stored choice');
+      co = null; pipeA.tick(); await wait(300); assert.equal(runs, 1, 'without a coordinator the built-in runner works as before');
+      pipeA.setOn(pid, false); pipeA.close();
+    }
     // the folder: where the owner's project memory applies, containing every project
     const H = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-fold-')); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
     for (const x of [repoA, repoB]) fs.mkdirSync(x, { recursive: true });
