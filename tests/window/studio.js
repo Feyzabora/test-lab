@@ -422,6 +422,9 @@ module.exports = (win, app, getProduct = () => null) => {
         log('5k confirm and draft with bugs and a comment:', c);
         const cc = JSON.parse(c);
         if (cc.items.join(' | ') !== "File bug: B1 total | File bug: B2 badge | Comment on SHOP-9, naming the new bugs' keys" || !/keys of the new bugs are added/.test(cc.draft)) throw new Error(`the confirm or the draft does not say the comment names the new bugs: ${c}`); }
+      { // a draft held for a secret says so in the confirm too, for the comment, its files and a bug
+        const c = JSON.parse(await js(`(() => { const box = document.createElement('div'); const of = (d) => { box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, { text: 'Failed.', sha: 'abcdef0123456789', attachments: [], ...d }); return [...box.querySelectorAll('[data-confirm-secrets] .s-warn')].map((x) => x.textContent); }; return JSON.stringify([of({}), of({ secrets: ['The comment has what looks like a secret: a value for API_TOKEN.'], defects: [{ summary: 'B1', hold: 'Its text has what looks like a secret: a value for pw.', secret: { was: null } }, { summary: 'B2', hold: 'Not confirmed.' }] })]); })()`));
+        log('5l confirm of a draft with a secret:', JSON.stringify(c)); if (c[0].length || c[1].length !== 2 || !/API_TOKEN/.test(c[1][0]) || !/A bug: Its text.*pw/.test(c[1][1])) throw new Error(`the confirm does not warn of a secret: ${JSON.stringify(c)}`); }
       { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
