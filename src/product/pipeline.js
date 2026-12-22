@@ -39,7 +39,7 @@ const netTurn = (turn) => { const m = /^\s*API Error\b:?\s*([^\n]*)/i.exec(Strin
 // turn's text; when it resets comes from its own record (turn.limit) or that text, else it is asked again in half an hour.
 const LIMITED = /^\s*(you['’]ve hit your\b[^\n]{0,60}\blimit|you['’]re out of (extra )?usage|claude (ai |code )?usage limit reached|(5-hour|weekly|usage|session) limit reached)/i;
 function limitTurn(turn, at = Date.now()) {
-  const text = String(turn.text ?? ''); if (!(LIMITED.test(text) && text.length <= 600) && !(turn.limit && turn.ok === false)) return null;
+  const text = String(turn.text ?? ''); if (!(LIMITED.test(text) && text.length <= 600) && !(turn.limit && (turn.ok === false || turn.failed))) return null;
   let until = Number(turn.limit?.resetsAt) || Number(/\|\s*(\d{10,13})\b/.exec(text)?.[1]) || 0; if (until && until < 1e11) until *= 1000;
   if (!until) { const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*(?:\(|$)/i.exec(text); if (m) { const d = new Date(at); d.setHours((Number(m[1]) % (m[3] ? 12 : 24)) + (/pm/i.test(m[3] ?? '') ? 12 : 0), Number(m[2] ?? 0), 0, 0); if (d.getTime() <= at) d.setDate(d.getDate() + 1); until = d.getTime(); } }
   return until > at && until < at + 8 * 86400e3 ? until : at + 30 * 60e3;
@@ -543,9 +543,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       onChange(pid, { runId, event: ev });
     };
     const onTurnEnd = async (turn) => {
-      slot.cost = turn.cost ?? slot.cost; slot.unanswered = false;
+      slot.cost = turn.cost ?? slot.cost; if (!slot.stopped) slot.unanswered = false;
       const full = limitTurn(turn); if (full && !slot.stopped) { slot.limited = full; if (autoOn(pid)) slot.wait = { cause: 'limit', reason: limitText(full), until: full }; return { finish: true }; }
-      if (turn.ok) for (const p of projects.all().projects) if (load(p.id).limit) update(p.id, (st) => { delete st.limit; }); // Claude answers again
+      if (turn.ok && !turn.failed) for (const p of projects.all().projects) if (load(p.id).limit) update(p.id, (st) => { delete st.limit; }); // Claude answers again
       const net = netTurn(turn); if (net && autoOn(pid) && !slot.stopped) { slot.wait = { cause: 'network', reason: `The run lost its connection to Claude (${net}).` }; return { finish: true }; }
       if (slot.askedIds) return turn.ok && turn.background > 0 ? null : { finish: true };
       if (fs.existsSync(outFile)) {

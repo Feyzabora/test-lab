@@ -179,7 +179,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           else for (const b of Array.isArray(c) ? c : []) if (b.type === 'tool_result') emit({ kind: 'tool-result', id: b.tool_use_id, error: !!b.is_error, text: clip(resultText(b.content), 1500) });
         } else if (m.type === 'result') {
           emit({ kind: 'turn', ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? null, text: clip(m.result ?? '', 2000) });
-          const next = await onTurnEnd?.({ ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? 0, background, text: String(m.result ?? ''), ...(limit ? { limit } : {}) });
+          const next = await onTurnEnd?.({ ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? 0, background, text: String(m.result ?? ''), ...(m.is_error ? { failed: true } : {}), ...(limit ? { limit } : {}) });
           if (next?.say) { input.push(userTurn(next.say)); emit({ kind: 'you', text: next.say, system: true }); }
           else if (next?.finish) { closed = true; input.end(); }
         }

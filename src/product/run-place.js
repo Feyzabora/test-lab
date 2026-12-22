@@ -30,7 +30,7 @@ for a in "$@"; do
   esac
 done
 case "$sub" in
-  ''|devices|version|help|start-server|connect|disconnect|pair|mdns|keygen|host-features|track-devices|--version|--help) exec ${real} "$@";;
+  ''|devices|version|help|start-server|connect|pair|mdns|keygen|host-features|track-devices|--version|--help) exec ${real} "$@";;
 esac
 no() { echo "Test Lab: adb did not run. $1 One phone is used by one run at a time. Name the phone in a command of its own, adb -s <udid> get-state: Test Lab gives it to this run when it is free." >&2; exit 1; }
 [ -z "$other" ] || no "-d, -e and -t do not say which phone is meant."
@@ -70,7 +70,9 @@ function stopAllNow(id, file) { const nap = new Int32Array(new SharedArrayBuffer
 // root: Test Lab's own folder for these. adb(): the real one (device.js findAdb). env: what a run starts from
 function createPlaces({ root, adb = () => null, env: base = process.env } = {}) {
   const none = { env: {}, hold() {}, drop() {}, end: async () => {}, endNow() {} }; if (!root || process.platform === 'win32') return { open: () => none, sweep: async () => {} };
-  const real = (env) => { const said = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT].filter(Boolean).map((d) => path.join(d, 'platform-tools', 'adb')).find(isFile); const x = said ?? adb(); if (!x) return null; const file = typeof x === 'string' ? x : x.file; return { file, line: typeof x === 'string' ? q(x) : `env ELECTRON_RUN_AS_NODE=1 ${[x.file, ...(x.pre ?? [])].map(q).join(' ')}` }; };
+  // env: the project's own variables; an SDK it names is the one its runs use. The rest is findAdb's to say, which in a
+  // window check is only ever the stand-in
+  const real = (env) => { const said = (base.TEST_LAB_ADB || base.TEST_LAB_HARNESS ? [] : [env.ANDROID_HOME, env.ANDROID_SDK_ROOT]).filter(Boolean).map((d) => path.join(d, 'platform-tools', 'adb')).find(isFile); const x = said ?? adb(); if (!x) return null; const file = typeof x === 'string' ? x : x.file; return { file, line: typeof x === 'string' ? q(x) : `env ELECTRON_RUN_AS_NODE=1 ${[x.file, ...(x.pre ?? [])].map(q).join(' ')}` }; };
   const isOurs = () => { try { const s = fs.lstatSync(root); return s.isDirectory() && (!process.getuid || s.uid === process.getuid()); } catch { return false; } };
   function open(name, { env: own = {}, adb: withAdb = true } = {}) { // adb: false: phones are not shared here, so adb is left alone
     if (!/^[\w.-]+$/.test(name)) return none;
@@ -79,7 +81,7 @@ function createPlaces({ root, adb = () => null, env: base = process.env } = {}) 
   }
   function make(name, own, withAdb) {
     const dir = path.join(root, name); const held = path.join(dir, 'held'); const groups = path.join(dir, 'groups'); const from = { ...base, ...own }; const env = { [MARK]: name, CLAUDE_ENV_FILE: path.join(dir, 'env.sh') };
-    fs.mkdirSync(held, { recursive: true, mode: 0o700 }); const lines = []; const a = withAdb ? real(from) : null;
+    fs.mkdirSync(held, { recursive: true, mode: 0o700 }); const lines = []; const a = withAdb ? real(own) : null;
     if (a) {
       const sdk = path.basename(path.dirname(a.file)) === 'platform-tools' ? path.dirname(path.dirname(a.file)) : null; const home = path.join(dir, 'sdk'); const bin = path.join(home, 'platform-tools'); fs.mkdirSync(bin, { recursive: true });
       const link = (at, to, not) => { for (const n of fs.readdirSync(at)) if (n !== not) { try { fs.symlinkSync(path.join(at, n), path.join(to, n)); } catch { /* there already */ } } };
