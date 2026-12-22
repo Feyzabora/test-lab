@@ -151,8 +151,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, project: pub(r.project) };
   }));
   // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }. Nothing that waits is sent by it.
+  // coordDoneTo takes the Done statuses the person picked: { pid, action: 'coordDoneTo', on: ['Done'] }
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    if (action === 'coordDoneTo' && Array.isArray(on)) { const d = projects.setPermissions(p.id, { coordDoneTo: on }); if (!d.ok) return d; onProjectsChanged(); return { ok: true, project: pub(d.project) }; }
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;

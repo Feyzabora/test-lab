@@ -208,6 +208,9 @@ function writeResult(dir, name, out) {
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, max); } catch { return 0; }
+  return takeFiles(dir, names, propose);
+}
+async function takeFiles(dir, names, propose, refused = () => {}) {
   for (const n of names) taking.add(path.join(dir, n));
   for (const n of names) {
     const file = path.join(dir, n);
@@ -220,18 +223,33 @@ async function takeProposals(dir, propose, max = 20) {
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       const { ticket, ...bug } = input;
       out = (await propose(key, bug, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n })) ?? { ok: false, error: 'Not proposed' }; // a file's own date can be set to anything, the time it was put there cannot
-    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { refused(n, out.error); } catch { /* only said */ } }
     try { writeResult(dir, n, out); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
     taking.delete(file);
   }
   return names.length;
 }
+// The Jira requests: as the proposals, with their order minded. A move asked for on its own is taken last, after settleMs,
+// and never while another request for its ticket lies there, so a comment written beside it is dealt with first. A file
+// that is still being written (new, and no JSON yet) is left for the next look. refused(name, error): one that never
+// reached ask().
+async function takeRequests(dir, ask, { settleMs = 5000, max = 20, refused = () => {} } = {}) {
+  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
+  const files = names.map((name) => {
+    const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
+    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { /* not readable, or not whole */ }
+    x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
+  });
+  const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs));
+  const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max);
+  return takeFiles(dir, order.map((x) => x.name), ask, refused);
+}
 // What the owner allowed Test Lab to do on its own, for the coordinator to read. Written by Test Lab whenever it differs
 // from what is on disk, so an edit by anybody else is put right; Test Lab never reads a permission from it.
 // How the coordinator asks for a comment or a move: in its prompt, and in the permissions file for one that already runs.
-const jiraRequestText = (dir, may) => `Ask Test Lab for a Jira comment or status move: you never write to Jira yourself and never get its credentials. When the owner asks for one, write one JSON file per action in ${dir}, named <TICKET>-<anything>.json: {"ticket":"SHOP-101","action":"comment","text":"<Markdown>","attachments":["<absolute path>"]} or {"ticket":"SHOP-101","action":"move","from":"<the status Jira shows now>","to":"<target status>"}. Only tickets a Test Lab project has, and nothing on GitHub. A comment opens with its verdict line ("✓ Passed: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …") and has no local paths and no secrets; Test Lab adds the project's closing line. Evidence is a file inside the project, and somebody must have reviewed and masked it: then <file>.reviewed.json next to it holds {"reviewed":true,"sha256":"<of the file>"}; write that mark only after you really looked at the whole file. Test Lab checks the request and writes <same name>.result.json: "state" is "done", "waiting" (for the owner's click; "note" says why) or later "declined", or "ok" is false with the "error". Read it and tell the owner what happened; do not ask twice for the same thing. Whether it goes out without a click is the owner's setting ("${may}" in permissions.json); a move to a Done status needs its own.`;
+const jiraRequestText = (dir, may) => `Ask Test Lab for a Jira comment or status move: you never write to Jira yourself and never get its credentials. When the owner asks for one, write one JSON file per request in ${dir}, named <TICKET>-<anything>.json. A comment: {"id":"<new and unique, such as a UUID>","at":"<the time now, UTC, from the date command>","ticket":"SHOP-101","action":"comment","text":"<Markdown>","attachments":["<absolute path>"]}. A comment and the move that follows it, in ONE file: the same with "move":{"from":"<the status Jira shows now>","to":"<target status>"}; Test Lab posts the comment first and moves the ticket only once it is there. A move to a Done status is always asked that way. A move alone: {"id":…,"at":…,"ticket":…,"action":"move","from":…,"to":…}; it waits while a comment asked for on that ticket is not posted. Every request needs its own new "id", works once, and is not taken when it is older than a day or the ticket's status changed since. Any ticket of a Test Lab project's Jira project will do, also one Test Lab has not seen: never add it to the queue for this, that would start a run. Nothing on GitHub. A comment opens with its verdict line ("✓ Passed: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …") or, on a bug ticket, "Not a bug: …"; it has no local paths and no secrets; Test Lab adds the project's closing line. At most 10 files go with it, each inside the project, and somebody must have reviewed and masked it: then <file>.reviewed.json next to it holds {"reviewed":true,"sha256":"<of the file>"}; write that mark only after you really looked at the whole file. A ticket is not moved to Done while its own run goes on or its draft waits for the owner. Test Lab checks the request and writes <same name>.result.json: "state" is "done", "waiting" (for the owner's click; "note" says why) or later "declined", or "ok" is false with the "error". Read it and tell the owner what happened; do not ask twice for the same thing. Whether it goes out without a click is the owner's setting ("${may}" in permissions.json; "moveToDone" lists the Done statuses the owner picked).`;
 // what one project lets happen without a click, for that file
-const permissionEntry = (p, text) => { const m = p.workflow.permissions; return { name: p.name, projectKey: p.jira.projectKey, text, may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr, proposedBugs: m.defects && m.proposed !== false }, coordinatorMay: { comment: m.coordComment, attachUnreviewed: m.coordUnreviewed, move: m.coordMove, moveToDone: m.coordDone } }; };
+const permissionEntry = (p, text) => { const m = p.workflow.permissions; return { name: p.name, projectKey: p.jira.projectKey, text, may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr, proposedBugs: m.defects && m.proposed !== false }, coordinatorMay: { comment: m.coordComment, attachUnreviewed: m.coordUnreviewed, move: m.coordMove, moveToDone: m.coordDone ? m.coordDoneTo ?? [] : [] } }; };
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests'), 'coordinatorMay'), projects }, null, 2);
@@ -375,4 +393,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, writeResult, permissionEntry, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, takeRequests, writeResult, permissionEntry, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

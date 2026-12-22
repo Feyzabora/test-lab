@@ -412,18 +412,19 @@ async function proposeFor(key, input, when) {
   for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
-// A comment or a status move the coordinator asks for: only on a ticket a project here has, checked and sent by the
+// A comment or a status move the coordinator asks for: only on a ticket of a project's Jira project, known here or not, checked and sent by the
 // pipeline (src/product/requests.js). The outcome is written beside the request, again when the owner decides.
 const JIRA_REQUESTS = 'jira-requests';
 async function requestFor(key, input, when) {
-  for (const p of product?.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.request(p.id, key, input, when);
-  return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer.` };
+  const all = product?.projects.all().projects ?? []; const p = all.find((x) => product.pipeline.status(x.id).tickets.some((t) => t.key === key)) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`));
+  if (p) return product.pipeline.request(p.id, key, input, when);
+  const error = `${key} is not in the Jira project of a Test Lab project on this computer.`; product?.pipeline.requestRefused(null, key, error); return { ok: false, error };
 }
-const requestDecided = ({ file, ...out }) => { const d = coordDir(); if (d && file) coord.writeResult(path.join(d, JIRA_REQUESTS), file, out); };
+const requestDecided = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out)); };
 function takeProposals() {
   const d = coordDir(); if (!d) return;
   coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ });
-  coord.takeProposals(path.join(d, JIRA_REQUESTS), requestFor).catch(() => { /* next tick */ });
+  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { refused: (name, error) => product?.pipeline.requestRefused(null, name, error) }).catch(() => { /* next tick */ });
 }
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,

@@ -146,6 +146,11 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     comments: async (key, max = 20) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`))?.comments ?? [])
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
     transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, category: t.to?.statusCategory?.key ?? null })),
+    // when the status last changed, or null when it never did (the newest 100 changes are looked through)
+    statusChanged: async (key) => {
+      const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'status', expand: 'changelog' })}`);
+      return (i?.changelog?.histories ?? []).filter((h) => (h.items ?? []).some((x) => x.field === 'status' || x.fieldId === 'status')).map((h) => h.created).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+    },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     // Defect reporting, after approval only: a sub-task under the ticket or an issue of its own, linked back.
     // a summary up to Jira's 255 characters goes whole (proposed and edited bugs are refused above it, never cut)

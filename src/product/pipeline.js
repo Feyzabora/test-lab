@@ -864,7 +864,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   // what the coordinator asks for in Jira: a comment or a move, sent by the same client with the same look-ups (requests.js)
-  const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, masker, commentWarnings, saidError, startedAt, onRequest,
+  const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, commentWarnings, saidError, startedAt, onRequest,
+    // what of the ticket's own run is unfinished, in words, or null
+    busy: (pid, key) => { const s = load(pid).tickets[key]?.state; return live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you'].includes(s) ? 'has a run in progress' : s === 'paused' ? 'has a paused run' : s === 'posting' ? 'has a draft being posted' : s === 'awaiting-approval' ? 'has a draft that waits for the owner' : null; },
     vetAttachments: (list, project) => vetAttachments(list, project, path.join(dir, project.id, 'out')) });
 
   const timer = setInterval(tick, 30_000);
@@ -970,7 +972,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   return {
-    poll, run, tick, propose, request: requests.ask, decideRequest: requests.decide,
+    poll, run, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote,
     // the person's approval; it takes its turn with what is being filed on its own for the same ticket
     post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
     resume: (pid, key) => run(pid, key, { resume: true }),
