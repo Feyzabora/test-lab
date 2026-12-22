@@ -141,13 +141,15 @@ async function command(argv) {
   if (!udid || !['take', 'beat', 'release', 'hold', 'guard'].includes(what) || (given !== undefined && !TOKEN.test(given))) { process.stdout.write(`Use: node ${COMMAND} take <udid> <ticket> | beat <udid> <token> | release <udid> <token> | hold <udid> <ticket> -- <command> | status\n"take" prints the token.\n`); return 2; }
   const token = given ?? (['take', 'hold'].includes(what) ? crypto.randomBytes(6).toString('hex') : null); const me = { holder: token ? `${COORDINATOR}:${token}` : COORDINATOR }; const ticket = rest[0] || null;
   const hint = (r) => (!token && r.why === 'not-yours' && isCoordinator(r.lease?.holder) ? { ...r, text: `${r.text} If that is you, add the token "take" printed.` } : r);
-  if (what === 'take') return say(await take(dir, udid, { ...me, ticket }), `Taken: ${udid} is yours, and nobody else's, another agent of yours included. Refresh it at least every 5 minutes with "beat ${udid} ${token}" and let go when you are done with "release ${udid} ${token}".`);
+  process.stdout.on('error', () => {}); // nobody listens any more: go on, the phone must be let go
+  if (what === 'take') { // stopped while it takes: whoever stopped it may never have read the token
+    let stop = false; for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stop = true; });
+    const r = await take(dir, udid, { ...me, ticket }); await sleep(0); if (stop) { if (r.ok) await release(dir, udid, me); return 143; }
+    return say(r, `Taken: ${udid} is yours, and nobody else's, another agent of yours included. Refresh it at least every 5 minutes with "beat ${udid} ${token}" and let go when you are done with "release ${udid} ${token}".`); }
   if (what === 'beat') return say(hint(await beat(dir, udid, me)), 'Refreshed.');
   if (what === 'release') return say(hint(await release(dir, udid, me)), 'Released.');
   if (!cmd) { process.stdout.write('hold needs a command after --\n'); return 2; }
-  if (what === 'guard') return guard(dir, udid, me, cmd, args);
-  const got = await take(dir, udid, { ...me, ticket }); if (!got.ok) return say(got, '');
-  return hold(dir, udid, me, token, [cmd, ...args]);
+  return what === 'guard' ? guard(dir, udid, { ...me, ticket: rest[1] || null }, cmd, args) : hold(dir, udid, me, token, ticket, [cmd, ...args]);
 }
 // hold → guard → the command. Neither can stop the command after it was killed itself (SIGKILL), so each watches the other:
 // whoever is left stops the command, with all that command started, and only then lets go of the phone.
@@ -155,9 +157,10 @@ const spawn = (...a) => require('node:child_process').spawn(...a); const WIN = p
 const groupOn = (pid) => { try { process.kill(WIN ? pid : -pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
 const signal = (pid, s) => { try { if (WIN) spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-pid, s); } catch { /* gone */ } };
 async function stopGroup(pid) { if (!pid) return; signal(pid, 'SIGTERM'); for (const end = Date.now() + PATIENCE_MS; groupOn(pid) && Date.now() < end;) await sleep(25); if (groupOn(pid)) signal(pid, 'SIGKILL'); for (const end = Date.now() + PATIENCE_MS; groupOn(pid) && Date.now() < end;) await sleep(10); }
-async function hold(dir, udid, me, token, line) {
+// The guard takes the phone, and only once it watches hold: stopped or killed at any moment, one of the two is there to let go.
+async function hold(dir, udid, me, token, ticket, line) {
   // the guard is in a group of its own: what is sent to hold's group (Ctrl-C) reaches it through hold only
-  const g = spawn(process.execPath, [__filename, 'guard', udid, token, '--', ...line], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], detached: true, windowsHide: true, env: process.env }); let child = null;
+  const g = spawn(process.execPath, [__filename, 'guard', udid, token, ...(ticket ? [ticket] : []), '--', ...line], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], detached: true, windowsHide: true, env: process.env }); let child = null;
   g.on('message', (m) => { child = m?.pid ?? child; });
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { try { g.send({ signal: s }); } catch { /* it is gone, and so is hold in a moment */ } });
   const [code, killed] = await new Promise((resolve) => { g.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve([127, true]); }); g.on('exit', (c, s) => resolve([c ?? 143, !!s])); });
@@ -165,12 +168,15 @@ async function hold(dir, udid, me, token, line) {
   await release(dir, udid, me); return code;
 }
 async function guard(dir, udid, me, cmd, args) {
-  if (!process.connected) return 1; // hold is gone already
-  const child = spawn(cmd, args, { stdio: 'inherit', shell: false, detached: true, windowsHide: true }); let over = false; let lost = null; let beatAt = Date.now();
-  if (child.pid) process.send({ pid: child.pid }, () => {});
+  let stop = null; let child = null; const on = (s) => { stop ??= s; if (child?.pid) signal(child.pid, s); };
+  process.on('message', (m) => { if (m?.signal) on(m.signal); }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => on(s));
+  const orphan = new Promise((resolve) => { process.on('disconnect', resolve); if (!process.connected) resolve(); }); orphan.then(() => { stop ??= 'SIGTERM'; });
+  await sleep(0); if (stop) return 143;
+  const got = await take(dir, udid, me); if (!got.ok) { process.stdout.write(`${got.text}\n`); return 1; }
+  await sleep(0); if (stop) { await release(dir, udid, me); return 143; }
+  child = spawn(cmd, args, { stdio: 'inherit', shell: false, detached: true, windowsHide: true }); let over = false; let lost = null; let beatAt = Date.now();
+  if (child.pid && process.connected) process.send({ pid: child.pid }, () => {});
   const ended = new Promise((resolve) => { child.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve(127); }); child.on('exit', (c, s) => resolve(c ?? (s ? 143 : 1))); });
-  process.on('message', (m) => { if (m?.signal && child.pid) signal(child.pid, m.signal); }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { if (child.pid) signal(child.pid, s); });
-  const orphan = new Promise((resolve) => { process.on('disconnect', resolve); });
   const timer = setInterval(async () => {
     if (over) return; const e = read(dir).leases?.[udid]; if (e && typeof e.holder === 'string' && e.holder !== me.holder) lost = heldText(udid, e);
     else if (Date.now() - beatAt >= BEAT_MS) { beatAt = Date.now(); let r = await beat(dir, udid, me); if (r.why === 'gone') r = await take(dir, udid, me); if (!r.ok && ['held', 'not-yours'].includes(r.why)) lost = r.text; }

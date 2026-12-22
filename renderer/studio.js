@@ -377,7 +377,7 @@ function permsStep(b) {
 }
 function permsSummary(b) {
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'four fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -723,10 +723,10 @@ function bugsHtml(t, bugs) {
 // Queued, and why it does not run now: a phone in use or not connected, no network. It goes on by itself with auto-run.
 function waitingHtml(t) {
   const w = t.wait; const go = w.resume ? 'continues where it stopped' : 'starts by itself'; const on = !!studio.status?.on;
-  return `<section class="pin q" id="pin" data-pin="waiting"><div class="pin-h"><span class="what warn">Waiting</span><span class="aside">${w.since ? `since ${esc(ago(w.since))}` : ''}${w.tries > 1 ? ` · tried ${w.tries} times` : ''}</span></div><div>${esc(w.reason ?? t.error ?? '')}</div><div class="faint">${on ? `It ${go} when that is over; other tickets go on.` : `Auto-run is off, so it waits for you: ▶ ${w.resume ? 'continues it' : 'starts it'}.`}</div></section>`;
+  return `<section class="pin q" id="pin" data-pin="waiting"><div class="pin-h"><span class="what warn">Waiting</span><span class="aside">${w.since ? `since ${esc(ago(w.since))}` : ''}${w.tries > 1 ? ` · tried ${w.tries} times` : ''}</span></div><div>${esc(w.reason ?? t.error ?? '')}</div><div class="faint">${on ? `It ${go} when that is over${w.cause === 'limit' ? '; until then no ticket runs' : '; other tickets go on'}.` : `Auto-run is off, so it waits for you: ▶ ${w.resume ? 'continues it' : 'starts it'}.`}</div></section>`;
 }
 // What the last run decided itself instead of asking, while auto-run was on: it wrote these down with its verdict
-function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3>${l.map((x) => `<div class="pw">${esc(x)}</div>`).join('')}</section>` : ''; }
+function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
   const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
@@ -736,7 +736,7 @@ function answersHtml(t) {
 function pinHtml(t, active) {
   const d = t.draft;
   const asks = requestsOf(t, active);
-  if (asks.length) return `<section class="pin q" id="pin" data-pin="question">${asks.map(requestHtml).join('')}${t.parked ? '<div class="faint">The run is set aside until you answer, so other tickets go on. It then continues where it stopped.</div>' : ''}</section>`;
+  if (asks.length) return `<section class="pin q" id="pin" data-pin="question">${asks.map(requestHtml).join('')}${t.parked ? `<div class="faint">${t.parked.restarted ? 'Test Lab was restarted while this was open. ' : ''}The run is set aside until you answer, so other tickets go on. It then continues where it stopped.</div>` : ''}</section>`;
   if (t.state === 'queued' && t.wait) return waitingHtml(t);
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';

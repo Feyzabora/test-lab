@@ -10,7 +10,7 @@ const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, routineOn, ACTIONS } = require('./projects');
 const { needOf } = require('./device');
 const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place');
-const { routineAnswer, routineBrief, keptSubject } = require('./routine');
+const { routineAnswer, routineBrief, keptSubject, gapsOf } = require('./routine');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets } = require('./secrets');
@@ -29,7 +29,7 @@ const inHandOf = (t) => IN_HAND.includes(t?.state) || (t?.state === 'queued' && 
 // run that was cut off, and after giveUp of them it stops; steady: a run that lived this long starts that count again;
 // tellAfter, tellWait: the person hears once, after so many tries or so long a wait; grace: a phone may be off adb this
 // long (a restart); blind: with no network found for this long it is tried all the same.
-const TIMING = { tick: 30e3, beat: 60e3, park: 120e3, backoff: [60e3, 120e3, 300e3, 900e3, 1800e3, 3600e3], tellAfter: 3, tellWait: 30 * 60e3, giveUp: 8, grace: 45e3, steady: 10 * 60e3, blind: 30 * 60e3 };
+const TIMING = { tick: 30e3, beat: 60e3, park: 120e3, backoff: [60e3, 120e3, 300e3, 900e3, 1800e3, 3600e3], tellAfter: 3, tellWait: 30 * 60e3, giveUp: 8, grace: 45e3, steady: 10 * 60e3, blind: 30 * 60e3, limitFloor: [0, 60e3, 300e3, 900e3, 1800e3], limitCalm: 10 * 60e3 };
 const ROUTINE_MAX = 20; // answers a run gets by itself; one that asks more has lost its way
 // The network, or Claude, was out of reach. In a turn's text only the runtime's own error counts, not what the run says
 // about the application it tests.
@@ -38,14 +38,20 @@ const netTurn = (turn) => { const m = /^\s*API Error\b:?\s*([^\n]*)/i.exec(Strin
 
 // Claude's usage limit: the plan is used up until a set time, for every run on this computer. The runtime says so in the
 // turn's text; when it resets comes from its own record (turn.limit) or that text, else it is asked again in half an hour.
+// A key's own limit (429) names no time and is over soon. { until, short: the time says little, so the first wait is a minute, api }
 const LIMITED = /^\s*(you['’]ve hit your\b[^\n]{0,60}\blimit|you['’]re out of (extra )?usage|claude (ai |code )?usage limit reached|(5-hour|weekly|usage|session) limit reached)/i;
+const LIMITED_KEY = /^\s*API Error\b[^\n]{0,40}(\b429\b|rate.?limit)/i;
 function limitTurn(turn, at = Date.now()) {
-  const text = String(turn.text ?? ''); if (!(LIMITED.test(text) && text.length <= 600) && !(turn.limit && (turn.ok === false || turn.failed))) return null;
+  const text = String(turn.text ?? ''); const says = LIMITED.test(text) && text.length <= 600; const api = !says && LIMITED_KEY.test(text) && !turn.limit?.resetsAt; if (!says && !api && !(turn.limit && (turn.ok === false || turn.failed))) return null;
+  if (api) return { until: at, short: true, api: true };
   let until = Number(turn.limit?.resetsAt) || Number(/\|\s*(\d{10,13})\b/.exec(text)?.[1]) || 0; if (until && until < 1e11) until *= 1000;
-  if (!until) { const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*(?:\(|$)/i.exec(text); if (m) { const d = new Date(at); d.setHours((Number(m[1]) % (m[3] ? 12 : 24)) + (/pm/i.test(m[3] ?? '') ? 12 : 0), Number(m[2] ?? 0), 0, 0); if (d.getTime() <= at) d.setDate(d.getDate() + 1); until = d.getTime(); } }
-  return until > at && until < at + 8 * 86400e3 ? until : at + 30 * 60e3;
+  if (!until) {
+    const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*(?:\(|$)/i.exec(text);
+    if (m) { const d = new Date(at); d.setHours((Number(m[1]) % (m[3] ? 12 : 24)) + (/pm/i.test(m[3] ?? '') ? 12 : 0), Number(m[2] ?? 0), 0, 0); if (d.getTime() <= at && at - d.getTime() < 60 * 60e3) return { until: d.getTime(), short: true }; if (d.getTime() <= at) d.setDate(d.getDate() + 1); until = d.getTime(); } // a time that has just gone by is today's
+  }
+  return { until: until > at && until < at + 8 * 86400e3 ? until : at + 30 * 60e3 };
 }
-const limitText = (until) => { const d = new Date(until); const p = (n) => String(n).padStart(2, '0'); return `Claude's usage limit is reached. The queue goes on when it resets, at ${p(d.getHours())}:${p(d.getMinutes())}${d.toDateString() === new Date().toDateString() ? '' : ` on ${d.getDate()}-${d.getMonth() + 1}`}.`; };
+const limitText = ({ until, api }) => { const d = new Date(until); const p = (n) => String(n).padStart(2, '0'); const at = `${p(d.getHours())}:${p(d.getMinutes())}${d.toDateString() === new Date().toDateString() ? '' : ` on ${d.getDate()}-${d.getMonth() + 1}`}`; return api ? `Claude takes no more requests with this key for now (429). The queue tries again at ${at}.` : `Claude's usage limit is reached. The queue goes on when it resets, at ${at}.`; };
 
 // What each kind of stage asks of the run.
 const PURPOSE_BRIEF = {
@@ -124,6 +130,7 @@ const autoBrief = (routine) => `
 
 Auto-run is on, so the owner may be away: ask as little as you can.
 - A choice this brief leaves to you, and that can be undone: take the safest option inside its rules, do not ask, and list it in the verdict file under one more key, "assumptions": a list of sentences, each saying what you chose and why. Test Lab shows them to the owner.
+- A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, orders, sends or changes anything, or of which you are not sure: do not repeat it, ask.
 - Never decide by yourself anything about a live environment, credentials or accounts, orders or payments, posting, git, deleting, the settings of a phone or this computer, or a permission, and never count something that was not tested, or a failed check, as good. Those are the owner's: ask.
 - Before you ask, finish everything the question does not block; then ask once, with all you need to know.${routine ? `\n- ${routineBrief()}` : ''}`;
 
@@ -303,7 +310,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
   const live = new Map(); // project id -> { key, runId, handle, requests: Map }
   const file = (pid) => path.join(dir, pid, 'state.json');
-  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, told: j.told ?? {}, ...(typeof j.auto === 'boolean' ? { auto: j.auto } : {}), ...(Number(j.limit) ? { limit: Number(j.limit) } : {}), tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, told: {}, tickets: {} }; } };
+  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, told: j.told ?? {}, ...(typeof j.auto === 'boolean' ? { auto: j.auto } : {}), ...(Number(j.limit) ? { limit: Number(j.limit), limitN: Number(j.limitN) || 0, limitApi: !!j.limitApi } : {}), tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, told: {}, tickets: {} }; } };
   const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
   const RELEASED = { posted: 'posted', rejected: 'you decided not to post it', stopped: 'stopped by you', paused: 'paused by you', failed: 'the run did not finish', interrupted: 'Test Lab was closed while it ran' };
   const update = (pid, fn) => {
@@ -333,16 +340,30 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (!known) notify({ kind: 'unfinished', id: `${pid}:${key}:waits:${what}:${w.since}`, target: { screen: 'ticket', pid, key }, title: `${key} is waiting, Test Lab keeps trying`, body: `${w.reason} It continues by itself when that is over; tickets that do not need it go on.` });
   }
 
+  // The questions of a run that nobody had answered when the app closed, from the run's own record: that is there after a
+  // crash too, and an earlier Test Lab wrote it the same way.
+  function leftOpen(pid, run) {
+    let lines; try { lines = fs.readFileSync(eventsFile(pid, run.id), 'utf8').split('\n'); } catch { return []; }
+    const open = new Map(); const shut = new Set(); // shut: closed without an answer, by the end of the run or because the run went on
+    for (const l of lines) {
+      if (!/"kind":"(question|permission|request-closed|say|tool|auto-answer)"/.test(l)) continue; let e; try { e = JSON.parse(l); } catch { continue; }
+      if (e.kind === 'question' || e.kind === 'permission') open.set(e.id, e); else if (e.kind === 'request-closed') { if (e.answered) open.delete(e.id); else shut.add(e.id); } else if (e.kind === 'auto-answer') open.delete(e.id); else if (!e.agent) for (const id of shut) open.delete(id);
+    }
+    return [...open.values()];
+  }
   // a run that was in flight when the app closed did not finish; this start says so, once per run (it is marked now,
   // so the next start does not tell again)
   for (const p of projects.all().projects) {
-    const cut = [];
+    const cut = []; const asking = [];
     update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || (t.state === 'needs-you' && !t.parked)) {
-      if (t.state === 'needs-you' && t.runs?.at(-1)) t.runs.at(-1).open = true; // it was asking: what it had written is no verdict
+      const run = t.runs?.at(-1); const asked = run ? leftOpen(p.id, run) : []; if (run && (t.state === 'needs-you' || asked.length)) run.open = true; // it was asking: what it had written is no verdict
+      // still asked: it does not go on, and takes no phone, before it has its answer
+      if (run?.sessionId && asked.length) { t.state = 'needs-you'; t.error = null; t.parked = { at: now(), runId: run.id, restarted: true, requests: asked.map((x) => ({ ...x, id: `${run.id}:${x.id}` })) }; asking.push(t); continue; }
       // with auto-run on it continues by itself; a question set aside is still asked
       if ((st.auto ?? st.on) && t.runs?.at(-1)) { const again = later(t, { cause: 'closed', reason: 'Test Lab was closed while this ran.' }, t.runs.at(-1)); if (again) continue; }
       t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; cut.push(t);
     } });
+    for (const t of asking) notify({ kind: 'needs-you', id: `${p.id}:${t.key}:${t.parked.runId}:still-asked`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key} is still waiting for you`, body: `Test Lab was restarted. ${t.parked.requests[0].kind === 'permission' ? `Allow: ${t.parked.requests[0].text}` : t.parked.requests[0].questions?.[0]?.question ?? ''}` });
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
   }
 
@@ -429,25 +450,28 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
   // when a run's work began: a resumed one continues the runs before it
   const beganAt = (t, run) => { let first = run; while (first?.resumedFrom) { const b = t.runs.find((r) => r.id === first.resumedFrom); if (!b) break; first = b; } return first?.startedAt ?? null; };
+  // a run and those it continues, by id
+  const chainOf = (t, runId) => { const chain = new Set(); for (let id = runId; id && !chain.has(id); id = t?.runs?.find((x) => x.id === id)?.resumedFrom) chain.add(id); return chain; };
   // slot.first: the verdict it had given before it was asked for ids or continued; only ids are taken from what came after
   function finishRun(pid, key, runId, outFile, cost, failure, slot = {}) {
     const paused = slot.stopped === 'pause'; const first = slot.first ?? null;
     // with a question open, or cut off by something it waits for, what the run has written so far is not its verdict yet
     const open = !!(slot.parked || slot.wait || slot.unanswered); const last = open ? null : readVerdict(outFile); let v = first ?? last; const valid = !!v;
-    const project = projects.get(pid); const knew = limitedUntil();
+    const project = projects.get(pid);
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; if (open) run.open = true; run.verdict = valid && !slot.parked && !slot.wait ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); }
       if (project && slot.parked) { t.state = 'needs-you'; t.error = null; t.parked = slot.parked; t.tried = { ...(t.tried ?? {}), spent: (t.tried?.spent ?? 0) + (cost ?? 0) }; return; }
       if (project && slot.wait?.cause === 'limit' && autoOn(pid)) { // no failed try: every ticket waits for the same moment
-        const until = slot.wait.until; const spent = (t.tried?.spent ?? 0) + (cost ?? 0); st.limit = until; t.tried = { ...(t.tried ?? {}), spent };
+        const until = slot.wait.until; const spent = (t.tried?.spent ?? 0) + (cost ?? 0); st.limit = until; st.limitN = slot.wait.n; st.limitApi = slot.wait.api; t.tried = { ...(t.tried ?? {}), spent };
         t.state = 'queued'; t.error = slot.wait.reason; t.wait = { cause: 'limit', reason: slot.wait.reason, resume: !!run?.sessionId, tries: t.tried.tries ?? 0, spent, told: true, since: now(), nextAt: new Date(until).toISOString() }; return;
       }
       if (project && slot.wait) { if (autoOn(pid)) later(t, slot.wait, run, { limit: project.agent.budgetUsd }); else { t.state = 'failed'; t.error = `${slot.wait.reason} ▶ continues the run where it stopped.`; } return; }
       t.tried = null; if (valid) delete st.told.network;
       if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : slot.limited ? `${limitText(slot.limited).split('. ')[0]}; it resets later. ▶ continues the run where it stopped.` : failure || 'The run ended without a verdict.'; return; }
       const mask = masker(secretsOf(project));
-      const changed = first && failure ? ['The run had already given its verdict and was stopped, or broke off, before it had added the missing defect ids, so it waits for you.'] : [];
+      const changed = first && failure && !['stop', 'pause'].includes(slot.stopped) ? ['The run had already given its verdict and was stopped, or broke off, before it had added the missing defect ids, so it waits for you.'] : [];
+      if (slot.stopped === 'stop' || slot.stopped === 'pause') changed.push(`You ${paused ? 'paused' : 'stopped'} this run after it had written its verdict, so nothing goes out by itself.`);
       if (first && last) {
         const differs = verdictChanges(maskDeep(mask, first), maskDeep(mask, last));
         if (differs.length) changed.push(`The run had already given its verdict; after that it may only add missing defect ids, but its second answer changed more. The first verdict stands and waits for you. Different: ${differs.join('; ')}.`);
@@ -457,15 +481,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const assumed = (Array.isArray(v.assumptions) ? v.assumptions : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(x.trim(), 400)); if (assumed.length && run) run.assumptions = assumed;
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
-      const text = stage.posts.comment ? clip(`${leadWithVerdict(v.comment.trim(), v.verdict, v.summary)}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
+      // what Test Lab answered by itself with "leave it open": in every comment, by Test Lab, and held when the verdict does not name it
+      const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, slot.issueText ?? ''); changed.push(...gaps.holds);
+      const open_ = gaps.lines.length ? `\n\n**Not tested**\n\n${gaps.lines.map((x) => `- ${x}`).join('\n')}` : '';
+      const said = stage.posts.comment ? leadWithVerdict(v.comment.trim(), v.verdict, v.summary) : null; const text = stage.posts.comment ? clip(`${clip(said, 30000 - open_.length - (pr.comments.disclose?.length ?? 0) - 10)}${open_}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && pr.defects.issueType
         ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null, ...(b.id ? { defect: b.id } : {}) })) : [];
       const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile), earlierDirs(pid, t, run)) : { out: [], refused: [] };
       let move = stage.posts.move ? (v.verdict === 'pass' ? stage.onPass : v.verdict === 'fail' ? stage.onFail : null) : null;
       if (move && pr.moves.never.includes(move)) move = null;
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
-      const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
-      const warnings = text ? commentWarnings(text, pr, v.verdict) : [];
+      const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: `${clip(v.prComment.trim(), 10000)}${open_}` } : null;
+      const warnings = text ? [...commentWarnings(said, pr, v.verdict), ...commentWarnings(text, { ...pr, comments: { ...pr.comments, maxWords: 0 } }, v.verdict)].filter((x, i, l) => l.indexOf(x) === i) : []; // Test Lab's own lines do not count as the run's words
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
@@ -482,7 +509,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       t.state = 'awaiting-approval'; t.error = null;
     });
     live.delete(pid);
-    const t = load(pid).tickets[key]; tellAnswers(pid, key, runId); if (t?.wait?.cause === 'limit') { if (!knew) notify({ kind: 'unfinished', id: `limit:${slot.wait.until}`, target: { screen: 'ticket', pid, key }, title: 'Claude\'s usage limit is reached', body: `${t.wait.reason} Every waiting ticket goes on then; nothing was lost.` }); } else if (t?.wait) tellWait(pid, key);
+    const t = load(pid).tickets[key]; tellAnswers(pid, key, runId); if (t?.wait?.cause === 'limit') { if (!slot.wait.again) notify({ kind: 'unfinished', id: `limit:${slot.wait.until}`, target: { screen: 'ticket', pid, key }, title: slot.wait.api ? 'Claude takes no more requests for now' : 'Claude\'s usage limit is reached', body: `${t.wait.reason} Every waiting ticket goes on then; nothing was lost.` }); } else if (t?.wait) tellWait(pid, key);
     if (t?.state === 'awaiting-approval') {
       // what the person allowed goes out now, once, from the draft just made; the rest waits in the approval box
       if (!t.draft.warnings.length && aloneNow(pid, t.draft).length) inLine(`${pid}:${key}`, () => sendAlone(pid, key));
@@ -538,7 +565,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (closed) return giveUp('Test Lab is closing');
     try { fs.mkdirSync(outDir, { recursive: true }); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true }); } catch (err) { return giveUp(err.message); }
     const outFile = path.join(outDir, 'verdict.json');
-    slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, desk, first: null };
+    slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, desk, first: null, issueText: `${issue.summary}\n${issue.description ?? ''}` };
     // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
     // person's own new question, and gets a verdict of its own.
     if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? (before.open ? null : readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json'))); slot.askedIds = false; if (slot.first) keepFirst(pid, runId, slot.first); }
@@ -552,7 +579,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (closed || log.writableEnded) return; // a late word from a session that has ended; what ends with the app is sorted out at the next start
       log.write(`${JSON.stringify(ev)}\n`);
       if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });
-      if (ev.kind === 'say' && !ev.agent) slot.said = String(ev.text ?? '');
+      if (ev.kind === 'say' && !ev.agent) { slot.said = String(ev.text ?? ''); slot.fresh = true; }
       if (ev.kind === 'question' && answerRoutine(pid, slot, ev, log)) return;
       if (ev.kind === 'question' || ev.kind === 'permission') { slot.askedAt ??= Date.now(); slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ kind: 'needs-you', id: `${runId}:${ev.id}`, target: { screen: 'ticket', pid, key }, delayMs: NEED_DELAY_MS, still: () => slot.requests.has(ev.id), title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
       if (ev.kind === 'request-closed') { if (!ev.answered) slot.unanswered = true; slot.requests.delete(ev.id); if (!slot.requests.size) slot.askedAt = null; if (!slot.requests.size && !slot.parked) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
@@ -560,8 +587,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     };
     const onTurnEnd = async (turn) => {
       slot.cost = turn.cost ?? slot.cost; if (!slot.stopped) slot.unanswered = false;
-      const full = limitTurn(turn); if (full && !slot.stopped) { slot.limited = full; if (autoOn(pid)) slot.wait = { cause: 'limit', reason: limitText(full), until: full }; return { finish: true }; }
-      if (turn.ok && !turn.failed) for (const p of projects.all().projects) if (load(p.id).limit) update(p.id, (st) => { delete st.limit; }); // Claude answers again
+      const full = limitTurn(turn);
+      if (full && !slot.stopped) {
+        // one that comes back soon after it was over is the same one: told once, and asked about later each time
+        const was = lastLimit(); const again = !!was && Date.now() <= was.until + T.limitCalm; const n = again ? was.n + 1 : full.short ? 1 : 0; full.until = Math.max(full.until, Date.now() + T.limitFloor[Math.min(n, T.limitFloor.length - 1)]);
+        slot.limited = full; if (autoOn(pid)) slot.wait = { cause: 'limit', reason: limitText(full), until: full.until, n, api: !!full.api, again }; return { finish: true };
+      }
+      if (turn.ok && !turn.failed) for (const p of projects.all().projects) if (load(p.id).limit) update(p.id, (st) => { delete st.limit; delete st.limitN; delete st.limitApi; }); // Claude answers again
       const net = netTurn(turn); if (net && autoOn(pid) && !slot.stopped) { slot.wait = { cause: 'network', reason: `The run lost its connection to Claude (${net}).` }; return { finish: true }; }
       if (slot.askedIds) return turn.ok && turn.background > 0 ? null : { finish: true };
       if (fs.existsSync(outFile)) {
@@ -589,7 +621,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
-      const prompt = `${main}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
+      const prompt = `${main}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
     } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
     slot.handle.done.then(async (r) => {
@@ -616,18 +648,22 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // The run stops here and continues by itself later (w), or when the person has answered (parked).
   function cutRun(slot, w) { if (slot.stopped || slot.wait || !slot.handle) return; slot.stopped = 'wait'; slot.wait = { cause: w.cause, udid: w.udid, reason: w.reason }; slot.handle.stop().catch(() => {}); }
   function parkRun(slot) { if (slot.stopped || slot.wait) return; slot.stopped = 'park'; slot.parked = { at: now(), runId: slot.runId, requests: [...slot.requests.values()].map((x) => ({ ...x, id: `${slot.runId}:${x.id}` })) }; slot.handle.stop().catch(() => {}); }
+  const NOT_ANSWERED = 'Not answered. Ask it again if you still need it; do not decide it yourself.';
+  // continued by the person with questions still open: the run is told which
+  const unanswered = (p) => (p?.requests?.length ? `\n\nYou were waiting for the owner. What you asked, and what came of it:\n${p.requests.map((q) => (q.kind === 'permission' ? `- You asked to use ${q.tool}: ${q.text}\n  ${q.answer ? (q.answer.allow ? 'The owner allowed it; ask once more before you do it' : 'The owner said no; do not do it') : NOT_ANSWERED}` : q.questions.map((x) => `- You asked: ${x.question}\n  ${q.answer?.[x.question] ? `The owner answered: ${q.answer[x.question]}` : NOT_ANSWERED}`).join('\n'))).join('\n')}` : '');
   const cutText = (key, w) => ((w.from ?? w.cause) === 'answered'
-    ? `You were waiting for the QA owner while verifying ${key}, and Test Lab went on with other tickets meanwhile. Here is the answer:\n${w.said.join('\n')}\n\nDo not ask it again.`
+    ? `You were waiting for the QA owner while verifying ${key}, ${w.restarted ? 'and Test Lab was restarted meanwhile' : 'and Test Lab went on with other tickets meanwhile'}. Here is the answer:\n${w.said.join('\n')}\n\nDo not ask again what was answered.`
     : (w.from ?? w.cause) === 'closed' ? `Test Lab was closed while you were verifying ${key}, so this conversation stopped part-way.` : `Test Lab stopped you while you were verifying ${key}, for this reason: ${w.reason} That is over now.`);
   // A routine question gets the default it marks, when the person allowed that; the answer is kept on the ticket.
   function answerRoutine(pid, slot, ev, log) {
     const p = projects.get(pid); const st = load(pid); if (!autoOn(pid) || !p || !routineOn(p, ev.at) || slot.stopped || !slot.handle) return false;
     // counted over the whole of the run: what was continued by itself is the same run. The word check also reads what the
     // run said before it asked: that says what the fixed question is about
-    const t = st.tickets[slot.key]; const chain = new Set(); for (let id = slot.runId; id && !chain.has(id); id = t?.runs?.find((x) => x.id === id)?.resumedFrom) chain.add(id); const given = (t?.answers ?? []).filter((x) => chain.has(x.runId)); if (given.length >= ROUTINE_MAX) return false;
-    const a = routineAnswer(ev); if (a.waits || given.filter((x) => x.kind === a.kind).length >= a.max || keptSubject(slot.said ?? '') || !slot.handle.answer(ev.id, a.answers)) return false;
+    const t = st.tickets[slot.key]; const chain = chainOf(t, slot.runId); const given = (t?.answers ?? []).filter((x) => chain.has(x.runId)); if (given.length >= ROUTINE_MAX) return false;
+    const said = String(slot.said ?? '').trim(); const about = slot.fresh ? said : ''; slot.fresh = false; // said once, for one question
+    const a = routineAnswer(ev); if (a.waits || (a.gap && !about) || given.filter((x) => x.kind === a.kind).length >= a.max || keptSubject(said) || !slot.handle.answer(ev.id, a.answers)) return false;
     const e = { kind: 'auto-answer', at: now(), id: ev.id, list: a.list, why: a.why, text: a.list.map((x) => `${x.question} → ${x.answer}`).join(' · ') }; log.write(`${JSON.stringify(e)}\n`);
-    update(pid, (x) => { const t = x.tickets[slot.key]; if (t) t.answers = [...(t.answers ?? []), { at: e.at, runId: slot.runId, kind: a.kind, list: a.list, why: a.why }].slice(-100); });
+    update(pid, (x) => { const t = x.tickets[slot.key]; if (t) t.answers = [...(t.answers ?? []), { at: e.at, runId: slot.runId, kind: a.kind, ...(about ? { said: clip(about, 400) } : {}), list: a.list, why: a.why }].slice(-100); });
     onChange(pid, { runId: slot.runId, event: ev }); onChange(pid, { runId: slot.runId, event: e }); return true;
   }
   // The answer to a question that was set aside: the ticket goes back in the queue and its run continues with it.
@@ -636,8 +672,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     update(pid, (st) => {
       const t = Object.values(st.tickets).find((x) => x.state === 'needs-you' && x.parked?.requests.some((q) => q.id === id && !q.answer)); if (!t) return;
       key = t.key; t.parked.requests.find((q) => q.id === id).answer = payload ?? {}; all = t.parked.requests.every((q) => q.answer); if (!all) return;
-      const said = t.parked.requests.map((q) => (q.kind === 'permission' ? `- You asked to use ${q.tool}: ${q.text}\n  The owner ${q.answer.allow ? 'allowed exactly this, once' : `said no${q.answer.reason ? `: ${mask(String(q.answer.reason))}` : ''}; do not do it`}.` : q.questions.map((x) => `- You asked: ${x.question}\n  The owner answered: ${mask([q.answer[x.question] ?? Object.values(q.answer)[0] ?? 'no answer'].flat().join(', '))}`).join('\n')));
-      t.state = 'queued'; t.error = 'Answered. The run continues when it is its turn.'; t.wait = { cause: 'answered', reason: t.error, resume: true, said, grants: t.parked.requests.filter((q) => q.kind === 'permission' && q.answer.allow && q.sig).map((q) => q.sig), since: now(), tries: t.tried?.tries ?? 0, spent: t.tried?.spent ?? 0 }; delete t.parked;
+      const said = t.parked.requests.map((q) => (q.kind === 'permission' ? `- You asked to use ${q.tool}: ${q.text}\n  The owner ${q.answer.allow ? 'allowed exactly this, once' : `said no${q.answer.reason ? `: ${mask(String(q.answer.reason))}` : ''}; do not do it`}.` : q.questions.map((x) => `- You asked: ${x.question}\n  ${(() => { const a = q.answer[x.question] ?? (q.questions.length === 1 ? Object.values(q.answer)[0] : null); return a == null || a === '' ? NOT_ANSWERED : `The owner answered: ${mask([a].flat().join(', '))}`; })()}`).join('\n')));
+      t.state = 'queued'; t.error = 'Answered. The run continues when it is its turn.'; t.wait = { cause: 'answered', reason: t.error, resume: true, said, ...(t.parked.restarted ? { restarted: true } : {}), grants: t.parked.requests.filter((q) => q.kind === 'permission' && q.answer.allow && q.sig).map((q) => q.sig), since: now(), tries: t.tried?.tries ?? 0, spent: t.tried?.spent ?? 0 }; delete t.parked;
     });
     if (!key) return { ok: false, error: 'That request is no longer open' };
     if (all) { if (autoOn(pid)) tick(); else run(pid, key).catch(() => {}); }
@@ -995,7 +1031,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // (state.auto keeps the coordinator's last one: at the start of Test Lab that session is not read yet.)
   const autoOn = (pid) => { const co = autoOf(projects.get(pid)); return co ? !!co.on : load(pid).on; };
   // until when Claude's usage limit holds every run back, or 0: one plan for all projects of this computer
-  const limitedUntil = () => { const l = projects.all().projects.map((p) => load(p.id).limit ?? 0).filter((x) => x > Date.now()); return l.length ? Math.max(...l) : 0; };
+  function lastLimit() { const l = projects.all().projects.map((p) => load(p.id)).filter((x) => x.limit).sort((a, b) => b.limit - a.limit)[0]; return l ? { until: l.limit, n: l.limitN, api: l.limitApi } : null; }
+  const limitedUntil = () => { const l = lastLimit(); return l && l.until > Date.now() ? l : null; };
   // Why a queued ticket cannot start now ({ cause, reason, udid }), or null. Looking costs nothing: no agent is started
   // to find out. Phones of this project's own run count as free: the run ends (or is set aside) before the next starts.
   async function stands(project, st, t, see) {
@@ -1250,4 +1287,4 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
 }
 
-module.exports = { createPipeline, inHandOf, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
+module.exports = { createPipeline, inHandOf, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf, limitTurn };

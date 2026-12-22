@@ -720,7 +720,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* the posted record folded to one line; Outcome; Evidence's head; the one bug list */
 #pin .posted-fold > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; list-style-position: inside; }
 #pin .posted-fold .pw { padding: 2px 0; } #pin .posted-fold .pw a[data-list] { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.s-answers { margin-top: 14px; } .s-answers h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.s-answers { margin-top: 14px; } .s-answers ul { margin: 0; padding-left: 18px; } .s-answers li { margin-bottom: 6px; } .s-answers h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 .s-outcome { margin-top: 14px; } .s-outcome h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 .s-outcome .md > :first-child { margin-top: 0; font-weight: 600; }
 .ev-head { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-bottom: 4px; }

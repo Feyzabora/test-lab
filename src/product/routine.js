@@ -5,17 +5,18 @@
 // only add a wait. A tool's permission prompt is not a question and is never answered here.
 'use strict';
 // What belongs here: a choice that changes nothing outside the run and can be undone. Never a live environment,
-// credentials, orders, posting, git, deleting, phone or system settings, a permission, or taking a gap or a verdict as good.
+// credentials, orders, posting, git, deleting, phone or system settings, a permission, or taking a gap or a verdict as good. Nor
+// repeating a step: Test Lab cannot see whether a step only reads. gap: what is left open must be named by the verdict.
 // max: how often one run gets the answer; then the person is asked.
 const KINDS = [
-  { id: 'retry-step', header: 'Retry', max: 3, question: '[retry-step] A step that only reads or looks did not work. Run it once more?', options: [{ label: 'Run it once more (Recommended)', description: '' }, { label: 'Stop here and ask the owner', description: '' }], when: 'a step that changes nothing failed for a technical reason (a timeout, a page that did not load)' },
   { id: 'wait-longer', header: 'Wait', max: 6, question: '[wait-longer] Something this run started is still busy. Wait ten more minutes?', options: [{ label: 'Wait ten more minutes (Recommended)', description: '' }, { label: 'Stop waiting and ask the owner', description: '' }], when: 'a build, a test or an expert of this run takes longer than you expected' },
-  { id: 'other-scenarios', header: 'Go on', max: 5, question: '[other-scenarios] One scenario cannot go on now. Go on with the others and leave this one open?', options: [{ label: 'Go on with the others (Recommended)', description: 'The open one is named as not tested' }, { label: 'Wait for the owner', description: '' }], when: 'one scenario is blocked and others are not; the blocked one is reported as not tested' },
-  { id: 'extra-check', header: 'Extra', max: 5, question: '[extra-check] An extra check that nobody asked for is not possible now. Leave it out and write that down?', options: [{ label: 'Leave it out and write that down (Recommended)', description: '' }, { label: 'Ask the owner first', description: '' }], when: 'a check that neither the ticket nor the workflow asks for cannot be made; it is named in the comment' },
+  { id: 'other-scenarios', gap: true, header: 'Go on', max: 5, question: '[other-scenarios] One scenario cannot go on now. Go on with the others and leave this one open?', options: [{ label: 'Go on with the others (Recommended)', description: 'The open one is named as not tested' }, { label: 'Wait for the owner', description: '' }], when: 'one scenario is blocked and others are not; the blocked one is reported as not tested' },
+  { id: 'extra-check', gap: true, header: 'Extra', max: 5, question: '[extra-check] An extra check that nobody asked for is not possible now. Leave it out and write that down?', options: [{ label: 'Leave it out and write that down (Recommended)', description: '' }, { label: 'Ask the owner first', description: '' }], when: 'a check that neither the ticket nor the workflow asks for cannot be made; it is named in the comment' },
 ];
 const freeze = (x) => { if (x && typeof x === 'object') { Object.values(x).forEach(freeze); Object.freeze(x); } return x; }; freeze(KINDS);
 // The questions as the run is shown them, ready to copy into AskUserQuestion
-const routineBrief = () => `The owner lets Test Lab answer these questions at once, and no others. To ask one, say in a message first what it is about, then call AskUserQuestion with exactly this input, nothing changed or added; any other wording waits for the owner. An answer gives no permission the brief does not give.\n${KINDS.map((k) => `- When ${k.when}:\n  ${JSON.stringify({ questions: [{ question: k.question, header: k.header, multiSelect: false, options: k.options }] })}`).join('\n')}`;
+const routineBrief = () => `The owner lets Test Lab answer these questions at once, and no others. To ask one, say in a message first what it is about, then call AskUserQuestion with exactly this input, nothing changed or added; any other wording waits for the owner. An answer gives no permission the brief does not give.\n${KINDS.map((k) => `- When ${k.when}:\n  ${JSON.stringify({ questions: [{ question: k.question, header: k.header, multiSelect: false, options: k.options }] })}`).join('\n')}
+  Right before other-scenarios or extra-check, say in one sentence of your own what stays open and why; without it the question waits for the owner. What it leaves open must be named in the verdict file, under one more key, "notTested": a list with for every such question {"question": "other-scenarios-1", "what": "<what was not tested, in the words you used before the question>", "criterion": true or false: whether the ticket asks for it}. The number counts the questions of that kind over your whole run, from 1. Test Lab puts them in the comment; a verdict that leaves one out waits for the owner, and so does a pass with a scenario of the ticket not tested.`;
 const KEPT = [
   ['a live environment', /\b(prod(uction|uctie)?|prd|live|real (users?|customers?|data|money)|customer data)\b|pre-?prod/i],
   ['credentials or sign-in', /\b(pass(word|code|phrase|key)s?|credentials?|secrets?|tokens?|(api|access|private) ?keys?|sign(ed|ing|s)?[- ]?(in|up|on)|log(ged|ging|s)?[- ]?(in|on)|logins?|accounts?|users?|auth\w*|2fa|mfa|otp|captcha|pins?|certificates?|cookies?|keychain|verification code|identit\w+)\b/i],
@@ -35,7 +36,7 @@ function routineAnswer(ev) {
   const l = Array.isArray(ev.questions) ? ev.questions : []; const same = (o, p) => o?.label === p.label && String(o?.description ?? '') === p.description;
   const kind = l.length === 1 && !ev.more ? KINDS.find((k) => l[0]?.question === k.question && l[0].header === k.header && !l[0].multi && Array.isArray(l[0].options) && l[0].options.length === k.options.length && k.options.every((p, i) => same(l[0].options[i], p))) : null;
   if (!kind) return wait('it is not one of the questions Test Lab defines');
-  const no = marked(ev); return no.waits ? no : { kind: kind.id, max: kind.max, answers: { [kind.question]: kind.options[0].label }, list: [{ question: kind.question, answer: kind.options[0].label }], why: 'this is one of the few questions Test Lab defines itself, each with a fixed safe answer, and you let it answer them while auto-run is on' };
+  const no = marked(ev); return no.waits ? no : { kind: kind.id, ...(kind.gap ? { gap: true } : {}), max: kind.max, answers: { [kind.question]: kind.options[0].label }, list: [{ question: kind.question, answer: kind.options[0].label }], why: 'this is one of the few questions Test Lab defines itself, each with a fixed safe answer, and you let it answer them while auto-run is on' };
 }
 const keptSubject = (text) => KEPT.find(([, re]) => re.test(text))?.[0] ?? null;
 // the second look: { waits } when the text marks no single default or may touch a kept subject
@@ -55,4 +56,21 @@ function marked(ev) {
   }
   return {};
 }
-module.exports = { routineAnswer, routineBrief, keptSubject, KINDS };
+// What automatic answers left open. answers: this run's, in order ({ kind, said }); v: its verdict; issue: the ticket's text.
+// lines: for the comment, whatever the verdict says of them. holds: why the draft waits for the person.
+const COMMON = new Set('about after again also another because before blocked cannot check checked checks could does doing done extra from have here into left look none nothing only open other possible scenario scenarios should some something step steps test tested testing tests that them then there these this ticket under were what when which will with without would'.split(' '));
+const content = (s) => new Set((String(s ?? '').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !COMMON.has(w)));
+const shared = (a, b) => { const y = [...content(b)]; return [...content(a)].filter((w) => y.some((z) => z === w || (w.length > 5 && z.length > 5 && (z.startsWith(w.slice(0, -2)) || w.startsWith(z.slice(0, -2)))))).length; };
+const line = (s, n = 300) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+function gapsOf(answers, v, issue = '') {
+  const lines = []; const holds = []; const count = {}; const pass = v?.verdict === 'pass'; const named = (Array.isArray(v?.notTested) ? v.notTested : []).filter((x) => x && typeof x === 'object' && typeof x.what === 'string' && content(x.what).size); const used = new Set();
+  for (const a of answers) {
+    if (!KINDS.find((k) => k.id === a.kind)?.gap) continue; const id = `${a.kind}-${(count[a.kind] = (count[a.kind] ?? 0) + 1)}`; const e = named.find((x) => x.question === id && !used.has(x)); if (e) used.add(e);
+    if (!e || shared(e.what, a.said) < Math.min(2, content(e.what).size)) { lines.push(line(a.said)); holds.push(e ? `For the question ${id}, which Test Lab answered by itself, the verdict names something else ("${line(e.what, 120)}") than the run had said: "${line(a.said, 200)}".` : `The verdict does not say what was left open after the question ${id}, which Test Lab answered by itself. The run had said: "${line(a.said, 200)}".`); continue; }
+    lines.push(line(e.what)); if (!pass) continue; const size = content(e.what).size;
+    if (a.kind === 'other-scenarios') holds.push(`This pass leaves a scenario open: ${line(e.what, 200)}.`); else if (e.criterion === true || (size && shared(e.what, issue) >= Math.max(1, size * 0.6))) holds.push(`This pass leaves out something the ticket asks for: ${line(e.what, 200)}.`);
+  }
+  for (const e of named) if (!used.has(e)) { lines.push(line(e.what)); if (pass && e.criterion === true) holds.push(`This pass leaves out something the ticket asks for: ${line(e.what, 200)}.`); }
+  return { lines: [...new Set(lines)], holds };
+}
+module.exports = { gapsOf, routineAnswer, routineBrief, keptSubject, KINDS };

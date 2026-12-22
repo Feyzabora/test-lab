@@ -9,7 +9,7 @@ const PERMS = [
   ['pr', 'Comment on pull requests', 'comment on pull requests', "The run's note goes on the ticket's pull request, once none of its bugs waits for you."],
 ];
 // Not something that leaves the computer, so not in the lists of what is sent: a run's question answered by itself
-const ROUTINE = ['routine', 'Answer routine questions with the safe default while auto-run is on', 'Four fixed questions only: run a step that only reads once more, wait ten more minutes, go on with the other scenarios while one is blocked, leave out an extra check nobody asked for. Every other question waits for you, whatever it says (a live site, a sign-in, orders, posting, deleting), and so does every permission. Each answer is shown on the ticket.'];
+const ROUTINE = ['routine', 'Answer routine questions with the safe default while auto-run is on', 'Three fixed questions only: wait ten more minutes, go on with the other scenarios while one is blocked, leave out an extra check nobody asked for. What was left open is in the comment, and a pass with a scenario left open waits for you. Every other question waits for you, whatever it says (a live site, a sign-in, orders, posting, deleting), and so does every permission. Each answer is shown on the ticket.'];
 // what a ticket's run waits on: of the run in progress, or of one set aside so other tickets could go on
 const requestsOf = (t, active) => active?.requests?.length ? active.requests : (t?.parked?.requests ?? []).filter((q) => !q.answer);
 // A project that reports bugs in the comment: runs file none, whatever the switch says; only proposed bugs become tickets
