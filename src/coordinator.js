@@ -119,6 +119,41 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   return twice({ action: 'start', why: 'none running' });
 }
 
+// Who auto-run is for one project: the coordinator session, when it is the one that works this project's tickets, or
+// null: Test Lab's own runner. Never both, so the switch, the coordinator and the queue cannot disagree. Pure.
+//   pipeline    the project's checkout has the QA pipeline the coordinator's ticket watcher runs
+//   serves      the project's checkout is the coordinator's (a loop without the pipeline's files, once it watches)
+//   up          Claude Code lists the session as live
+//   asked       { job, on, at }: what Test Lab last asked an attached session to do
+// A session Test Lab started follows the owner's choice (prefs.watcher). An attached one, started outside Test Lab, is
+// shown as it is: on only while it really runs its watcher.
+const ASK_MS = 5 * 60e3;
+//   seeWatcher  Test Lab knows the watcher's script, so it can see it run; without that an attached session's switch
+//               shows what the owner last asked of it
+function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, prefs, asked = null, seeWatcher = true, now = Date.now() }) {
+  const watching = !!coordinator && up && !!coordinator.watching;
+  const own = !coordinator || coordinator.owned !== false;
+  if (!pipeline && !(serves && (watching || (coordinator && own && prefs?.watcher)))) return null;
+  if (!coordinator) return prefs?.keepRunning && !prefs.stoppedByUser ? { by: 'coordinator', name: NAME, job: null, owned: true, up: false, on: !!prefs.watcher, pending: null, note: prefs.watcher ? 'It watches Jira once it has started.' : null } : null;
+  const who = coordinator.name ?? 'The coordinator';
+  const mine = asked && asked.job === coordinator.job ? asked : null;
+  if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
+  // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
+  const on = up && (own ? !!prefs?.watcher || watching : watching);
+  const waits = !own && up && asked && asked.job === coordinator.job && asked.on !== on;
+  const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
+  const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
+    : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
+      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. The console shows what it says.` : null;
+  return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };
+}
+// What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.
+const askWatcher = (on) => (on
+  ? 'Test Lab: the owner switched auto-run on in Test Lab, for this session. Start the QA pipeline: run this project\'s ticket watcher and work the tickets it hands you, under the instructions and posting rules you already have. If it is already running, leave it as it is.'
+  : 'Test Lab: the owner switched auto-run off in Test Lab, for this session. Finish the ticket stage you hold, if any, then stop the ticket watcher and claim nothing new until the owner switches it on again. Everything else stays as it is.');
+// Start, pressed for a stopped session that was started outside Test Lab: its own conversation goes on, without Test Lab's prompt.
+const continueOwnArgs = (stopped) => ['--bg', '--resume', stopped.sessionId, 'The owner continued this session from Test Lab. Your task, instructions and rules are unchanged: carry on where you stopped.'];
+
 // Tickets Test Lab's project runs hold right now, for the coordinator to leave alone.
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 function projectHolds(projects) { // [{ name, status: pipeline.status(pid) }]
@@ -330,4 +365,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

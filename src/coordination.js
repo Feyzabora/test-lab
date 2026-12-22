@@ -166,7 +166,9 @@ function lastCoordinator(workspace, home) {
 // The note keeps whatever else is in the file; only the session it names changes. `owned` is set only when Test Lab
 // started that session itself: a session found by its name or folder (the person's own loop) is shown, never owned.
 function remember(c, { owned = false } = {}) {
-  if (!memoryFile || !c?.job || remembered === c.job) return;
+  // the same session again changes nothing, except Test Lab marking as its own one that was first seen by its name
+  // (found while its start was still returning)
+  if (!memoryFile || !c?.job || (remembered === c.job && !(owned && !ownedJob(c.job)))) return;
   remembered = c.job;
   try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, owned: !!owned, at: new Date().toISOString() })); } catch { /* next time */ }
 }
@@ -194,4 +196,4 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   };
 }
 
-module.exports = { sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessions, sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };

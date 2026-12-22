@@ -202,6 +202,69 @@ module.exports = (win, app, product) => {
         const h = await health();
         log('a1 the person\'s own stopped loop remembered: starts in 5 s of checks:', bgs().length, '| status:', h.status, '|', h.why ?? h.label);
         check(bgs().length === 0, `Test Lab continued or replaced a session it did not start: ${bgs().map((c) => c.argv.slice(0, -1).join(' ')).join(' | ')}`);
+        // Start is the person's click: the session goes on in its own conversation, without Test Lab's prompt
+        const r = await js("window.lab.loopControl('start')"); await wait(600); const got = bgs().at(-1)?.argv ?? [];
+        log('a2 Start pressed:', r.ok ? 'ok' : r.error, '|', got.slice(0, -1).join(' '), '|', String(got.at(-1)).slice(0, 60));
+        check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
+      } else if (which === 'attached') {
+        const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
+        const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
+        const asks = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).argv.at(-1)); } catch { return []; } };
+        const acted = () => calls().filter((c) => c.argv.includes('--bg') || ['stop', 'respawn', 'kill'].includes(c.argv[0])).map((c) => c.argv.slice(0, 3).join(' '));
+        const note = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')); } catch { return {}; } };
+        const line = () => js("document.querySelector('#status')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        const flip = () => js("document.querySelector('#autorun').click()");
+        const pressed = () => js("document.querySelector('#autorun')?.getAttribute('aria-pressed')");
+        const pid = await until(() => js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)'), 8000, 'a project');
+        const status = () => js(`window.lab.studio.status(${JSON.stringify(pid)})`);
+        win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
+        // b1 Settings → Coordinator lists the sessions in the project's folders; attach changes only which one is used
+        await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings → Coordinator');
+        await js("document.querySelector('#sheet [data-chat=sessions]').click()");
+        const list = await until(() => js("document.querySelector('#coord-sessions')?.innerText"), 8000, 'the session list');
+        check(/My loop/.test(list) && !/elsewhere/.test(list), `the list is not the project's sessions: ${list}`);
+        await js("document.querySelector('#coord-sessions').scrollIntoView({ block: 'center' })"); await wait(200); await shot('coordinator-sessions');
+        await js(`document.querySelector('#sheet [data-job=${J}]').click()`);
+        await until(async () => note().job === J && (await js("document.querySelector('#coord-kind')?.innerText ?? ''")).startsWith('Attached'), 8000, 'attached');
+        await shot('coordinator-attached-settings');
+        log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
+        check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
+        await js('closeSheet()');
+        // b2 auto-run on: one message to that session; the switch does not claim it is on before it is
+        await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
+        check(await pressed() === 'false', 'auto-run shows on while the attached session does not watch');
+        await flip(); await until(() => asks().length, 8000, 'the ask'); await wait(900);
+        log('b2 auto-run on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
+        check(asks().length === 1 && /switched auto-run on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
+        check(await pressed() === 'false' && /asking My loop/.test(await line()), 'the switch claims more than the session does');
+        // b3 the session starts its watcher: the switch follows by itself, and Test Lab starts no run of its own
+        setJob({ fan: [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME}.mjs watch` }] });
+        await until(async () => await pressed() === 'true', 8000, 'auto-run on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
+        const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
+        log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
+        check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
+        // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
+        await js('showLoop()'); await wait(400);
+        const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
+        check(!/SHOP-150/.test(await row()), 'SHOP-150 is on the Loop page before the loop claimed it');
+        const cur = path.join(process.env.TEST_LAB_WORKSPACE, '.achilles', 'pipeline', 'current.json');
+        fs.writeFileSync(cur, JSON.stringify({ run: 'pipe-151', ticket: 'SHOP-150', subtask: 'SHOP-151', stage: '2', claimedAt: new Date().toISOString() }));
+        try { await until(async () => /SHOP-150.*SHOP-151 in progress/.test(await row()), 20000, 'the loop\'s ticket on the open Loop page'); await shot('loop-in-progress'); log('b4 Loop page, lane 2:', await row()); } finally { fs.rmSync(cur, { force: true }); }
+        // b5 off: asked once more; stopped: refused in words, nothing started
+        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto-run off/.test(asks()[1]) && !acted().length, 'off was not asked');
+        setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
+        await flip(); await wait(1200);
+        const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
+        log('b5 off asked; then stopped and switched on →', err);
+        check(/My loop is stopped/.test(err) && asks().length === 2 && !acted().length, 'a stopped attached session was started or asked');
+        // b6 Test Lab's own session instead: a new one, its own, and the same switch drives it
+        const own = await js('window.lab.coordinatorOwn()'); await until(() => note().job !== J, 8000, 'its own session');
+        check(own.ok && note().owned === true && bgs().length === 1 && bgs()[0].argv.includes('--name') && !bgs()[0].argv.includes('--resume'), `Test Lab did not start its own session: ${own.error ?? ''}`);
+        await until(async () => (await health()).status === 'ready', 8000, 'its own ready'); await js('loadStatus().then(renderStudio)');
+        await flip(); await until(async () => await pressed() === 'true' && /mode: watching/.test(bgs().at(-1).argv.at(-1)), 15000, 'its own watching');
+        const back = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`);
+        log('b6 own session:', note().name, '| switch →', bgs().at(-1).argv.at(-1).split('\n')[0], '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
+        check(!back.ok && /still running/.test(back.error) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'stopped', 'two loops could run at once');
       } else if (which === 'stopped') {
         await wait(3500);
         const h = await health();
