@@ -53,11 +53,11 @@ function createPhones({ dir = () => null, adb = async () => null, beatMs = 60e3,
       return null;
     }
     const gate = (command, x) => within(check(command, x), 100e3, { deny: 'Test Lab could not make sure of the phone in time, so the command did not run. Try it again.' });
-    const end = () => { over = true; clearInterval(timer); timer = null; desks.delete(desk); };
+    const end = () => { over = true; clearInterval(timer); timer = null; };
     const desk = {
       gate, takeAny, holds: () => [...held.keys()],
-      async letGo(reason = 'the run ended') { end(); for (const udid of held.keys()) place?.drop(udid); await place?.end(); for (const [udid, at] of [...held]) { held.delete(udid); const r = await L.release(at, udid, who); if (r.ok) onRelease({ udid, project, ticket, reason }); } },
-      letGoNow(reason = 'Test Lab was closed') { end(); for (const udid of held.keys()) place?.drop(udid); place?.endNow(); for (const [udid, at] of [...held]) { held.delete(udid); try { if (L.releaseNow(at, udid, who).ok) onRelease({ udid, project, ticket, reason }); } catch { /* it runs out by itself */ } } },
+      async letGo(reason = 'the run ended') { end(); for (const udid of held.keys()) place?.drop(udid); await place?.end(); for (const [udid, at] of [...held]) { held.delete(udid); const r = await L.release(at, udid, who); if (r.ok) onRelease({ udid, project, ticket, reason }); } desks.delete(desk); }, // only now: the app may close while this waits
+      letGoNow(reason = 'Test Lab was closed') { end(); desks.delete(desk); for (const udid of held.keys()) place?.drop(udid); place?.endNow(); for (const [udid, at] of [...held]) { held.delete(udid); try { if (L.releaseNow(at, udid, who).ok) onRelease({ udid, project, ticket, reason }); } catch { /* it runs out by itself */ } } },
     };
     desks.add(desk); return desk;
   }
