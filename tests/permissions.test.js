@@ -25,7 +25,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     const vault = createVault({ file: `${dir}/vault.json`, safeStorage }); vault.set('jira:token', 'stub-token');
     const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) };
     const L = { dir, vault, seal, notes: [], projects: createProjects({ file: `${dir}/projects.json`, seal }) };
-    const saved = L.projects.save(base({ notes: o.fail ? '[fake:fail]' : '', ...o.project }), permissions ? { permissions } : undefined); assert(saved.ok, JSON.stringify(saved)); L.pid = saved.project.id;
+    const saved = L.projects.save(base({ notes: o.fail ? '[fake:fail] [fake:confirmed]' : '', ...o.project }), permissions ? { permissions } : undefined); assert(saved.ok, JSON.stringify(saved)); L.pid = saved.project.id;
     L.open = (state = `${dir}/state`, more = {}) => createPipeline({ dir: state, projects: L.projects, vault, engine: createFakeEngine(), jiraFor: o.jiraFor ?? (() => client), githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), onChange: () => {}, notify: (n) => L.notes.push(n), ...more });
     L.pipe = L.open(); return L;
   }
@@ -34,7 +34,9 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   const since = (n) => jira.writes.slice(n); const kinds = (l) => l.map((w) => w.kind);
   const settled = (L, pipe) => until(() => { for (const q of pipe.status(L.pid).active?.requests ?? []) pipe.answer(L.pid, q.id, { x: 'staging' }); return ['awaiting-approval', 'posted'].includes(tk(L, pipe)?.state) && tk(L, pipe); }, 'the run to settle');
   // one run of the ticket, until what goes by itself has gone
-  async function runs(L, pipe = L.pipe) {
+  const tidy = () => { for (const k of Object.keys(jira.issues)) if (Number(k.split('-')[1]) >= 500) delete jira.issues[k]; }; // bugs earlier checks filed
+  async function runs(L, pipe = L.pipe, { keep = false } = {}) {
+    if (!keep) tidy();
     jira.issues[KEY].fields.status.name = 'Ready for QA'; pipe.requeue(L.pid, KEY); await pipe.poll(L.pid); const n = L.notes.length; const r = await pipe.run(L.pid, KEY); assert(r.ok, JSON.stringify(r));
     await until(() => { for (const q of pipe.status(L.pid).active?.requests ?? []) pipe.answer(L.pid, q.id, { x: 'staging' }); return L.notes.slice(n).some((x) => ['approval', 'alone', 'post-failed'].includes(x.kind)); }, 'the run to end');
     await until(() => tk(L, pipe).state !== 'posting', 'the sends to end'); await wait(30); return tk(L, pipe);
@@ -220,6 +222,47 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     const hook = o.hooks.PreToolUse.find((x) => /Write/.test(x.matcher) && /Edit/.test(x.matcher)).hooks[0]; const denied = async (f) => (await hook({ tool_input: { file_path: f } }))?.hookSpecificOutput?.permissionDecision === 'deny';
     for (const f of [`${L.dir}/projects.json`, 'projects.json', `${L.dir}/vault.json`, `${L.dir}/projects/p1/state.json`]) assert(await denied(f), f); for (const f of [`${L.dir}/projects/p1/notes.md`, `${L.dir}/other.json`]) assert(!(await denied(f)), f);
     console.log('P8 the run, the assistant (with every message) and the coordinator (its file) are told the setting as it is; no session edits Test Lab\'s files');
+  }
+  // P9 what waits although its switch is on: a bug nobody confirmed, evidence that is not there, a possible duplicate. Each
+  // is a check of its own (all are run, and every one that fails is named). The other bug of the draft still goes.
+  {
+    const bad = []; const only = process.env.P9; const rec = (id) => `${T}/repo/.achilles/defect-confirmations/${KEY}/${KEY}-${id}.json`; const D1 = 'Discount code applies twice'; const D2 = 'Total not rounded';
+    // edit(v, r): the verdict the run wrote and the confirmations, changed before the run ends
+    const lab9 = (edit, o = {}) => { const L = lab(o.on ?? ALL, { fail: true, ...o }); L.pipe.close(); L.pipe = L.open(`${L.dir}/state`, { engine: { start: (x) => createFakeEngine().start({ ...x, onTurnEnd: async (y) => { const out = x.prompt.match(/write the verdict file at:?\s*(\S+verdict\.json)/i)[1]; const v = JSON.parse(fs.readFileSync(out, 'utf8')); edit?.(v, (id, fn) => { const j = JSON.parse(fs.readFileSync(rec(id), 'utf8')); fn(j); fs.writeFileSync(rec(id), JSON.stringify(j)); }); fs.writeFileSync(out, JSON.stringify(v)); return x.onTurnEnd(y); } }) } }); return L; };
+    const check = async (name, fn) => { if (only && !name.startsWith(only)) return; try { await fn(); } catch (e) { bad.push(name); console.log(`  P9 ${name}: ${String(e.message).split('\n')[0].slice(0, 260)}`); } finally { jira.fails.search = 0; jira.during(null); } };
+    // one bug waits with its reason, the other is filed; the comment and the move wait, the person is told, and can post it all
+    const oneWaits = (edit, why, { waits = D2, prep = null } = {}) => async () => {
+      const L = lab9(edit); tidy(); prep?.(); const n = jira.writes.length; const t = await runs(L, L.pipe, { keep: true }); const sent = since(n);
+      assert.deepEqual(sent.map((w) => w.summary ?? w.kind), [waits === D2 ? D1 : D2], 'only the other bug goes'); assert.equal(t.state, 'awaiting-approval'); assert.deepEqual(t.draft.defects.map((x) => x.summary), [waits]); assert.match(t.draft.defects[0].hold ?? '', why);
+      const told = L.notes.filter((x) => x.kind === 'approval'); assert.equal(told.length, 1, 'told once'); assert(told[0].body.includes(waits) && why.test(told[0].body), `the notification says why: ${told[0].body}`); assert(t.hold.some((h) => /comment waits for your decision on 1 bug/.test(h)), `${t.hold}`);
+      const p = await L.pipe.post(L.pid, KEY, t.draft.sha); assert(p.ok, JSON.stringify(p)); assert.deepEqual(kinds(since(n)).sort(), ['attachment', 'comment', 'issue', 'issue', 'move', 'pr-comment'], 'approved by hand it all goes'); L.pipe.close();
+    };
+    await check('1a no confirmation recorded', oneWaits(() => fs.rmSync(rec('D2')), /No independent confirmation/));
+    for (const v of ['not-a-bug', 'spec-ambiguity', 'real-in-source', 'blocked']) await check(`1b the check said ${v}`, oneWaits((_, r) => r('D2', (j) => { j.verdict = v; }), new RegExp(v)));
+    await check('1c a bug without its defect id', oneWaits((v) => { delete v.bugs[1].id; }, /No independent confirmation/));
+    await check('1d confirmed by an earlier run', oneWaits((_, r) => r('D2', (j) => { j.recordedAt = '2026-01-01T00:00:00Z'; }), /earlier run/));
+    await check('1e the first of two waits', oneWaits(() => fs.rmSync(rec('D1')), /No independent confirmation/, { waits: D1 }));
+    await check('1f bugs reported in the comment only', async () => {
+      const o = { project: { practices: { defects: { mode: 'comment', issueType: '', linkType: 'Relates', labels: [] } } } }; const G = lab9(null, o); const g = jira.writes.length; await runs(G); assert.deepEqual(kinds(since(g)), ['comment', 'attachment', 'move', 'pr-comment'], 'confirmed: it goes'); G.pipe.close();
+      const L = lab9(() => fs.rmSync(rec('D2')), o); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(kinds(since(n)), []); assert(t.hold.some((h) => h.includes(D2) && /No independent confirmation/.test(h)), `${t.hold}`); L.pipe.close();
+    });
+    await check('2a the evidence of a bug is not on disk', oneWaits((_, r) => r('D2', (j) => { j.evidence = ['evidence/gone.png']; }), /gone\.png/));
+    await check('2b the confirmation names no evidence', oneWaits((_, r) => r('D2', (j) => { j.evidence = []; }), /no evidence/));
+    await check('2c the evidence of a bug was refused', oneWaits((v, r) => { const f = path.join(T, 'elsewhere.png'); fs.writeFileSync(f, 'x'); v.attachments.push(f); r('D2', (j) => { j.evidence = [f]; }); }, /elsewhere\.png \(outside the project\)/));
+    const commentWaits = (edit, why) => async () => { const L = lab9(edit); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(kinds(since(n)).filter((k) => k !== 'pr-comment'), ['issue', 'issue'], 'the bugs go, the comment, its files and the move wait'); assert(t.hold.some((h) => why.test(h)), `${t.hold}`); assert(L.notes.some((x) => x.kind === 'approval' && why.test(x.body))); assert((await L.pipe.post(L.pid, KEY, t.draft.sha)).ok); assert.equal(since(n).length, 6); L.pipe.close(); };
+    await check('2d the comment cites a refused file', commentWaits((v) => { const f = path.join(T, 'clip.webm'); fs.writeFileSync(f, 'x'); v.attachments.push(f); v.comment += '\n\nSee clip.webm.'; }, /clip\.webm/));
+    await check('2e the comment cites a file nobody attached', commentWaits((v) => { v.comment += '\n\nSee total-wrong.png.'; }, /total-wrong\.png/));
+    await check('2f the comment points at the attachments and one was refused', commentWaits((v) => { v.comment += '\n\nThe screenshots are attached.'; }, /hosts \(outside the project\)/));
+    const put = (key, summary, status = 'To Do', parent) => { jira.issues[key] = { key, id: key.slice(5), fields: { summary, status: { name: status }, issuetype: { name: 'Bug' }, labels: [], ...(parent ? { parent: { key: parent } } : {}) } }; };
+    await check('3a an open issue with nearly the same title', oneWaits(null, /SHOP-901/, { prep: () => put('SHOP-901', 'Order total is not rounded') }));
+    await check('3b a closed one already on this ticket', oneWaits(null, /SHOP-902/, { prep: () => put('SHOP-902', 'Total rounded wrongly', 'Done', KEY) }));
+    await check('3c the search fails', async () => { const L = lab9(); const n = jira.writes.length; jira.fails.search = 99; const t = await runs(L); assert.deepEqual(kinds(since(n)), []); assert(t.draft.defects.every((x) => /could not be searched/.test(x.hold))); assert(L.notes.some((x) => x.kind === 'approval' && /could not be searched/.test(x.body))); L.pipe.close(); });
+    await check('3d a proposed bug that is there already', async () => { const L = lab(ALL); await runs(L); put('SHOP-903', 'Cart badge is stale after removing an item'); const n = jira.writes.length; const r = await bugTool({ pipeline: L.pipe, pid: L.pid, key: KEY }).handler({ summary: 'Cart badge stale after removing item', steps: ['Open the cart'], actual: 'Old count.', evidence: [] }); assert.equal(since(n).length, 0); assert(/SHOP-903/.test(r.text), r.text); assert(/SHOP-903/.test(tk(L).draft.defects[0].hold)); L.pipe.close(); });
+    await check('3e turned off while Jira is searched', async () => { let L; const slow = { ...client, searchAll: async (...a) => { L.projects.setPermissions(L.pid, NONE); return client.searchAll(...a); } }; L = lab9(null, { jiraFor: () => slow }); const n = jira.writes.length; await runs(L); assert(!L.projects.get(L.pid).workflow.permissions.defects, 'Jira was searched'); assert.equal(since(n).length, 0); L.pipe.close(); });
+    // and what is not a reason: a closed issue elsewhere, a title that only shares a word
+    await check('4 nothing to hold', async () => { const L = lab9(); tidy(); put('SHOP-904', 'Total not rounded', 'Done'); put('SHOP-905', 'Total weight missing'); const n = jira.writes.length; await runs(L, L.pipe, { keep: true }); assert.equal(since(n).length, 6); L.pipe.close(); });
+    tidy(); if (bad.length) throw new Error(`P9: ${bad.length} failed: ${bad.join(' | ')}`);
+    console.log('P9 waits with its reason, told, the other bug filed: no confirmation of this run with verdict bug; evidence refused or gone; a possible duplicate, or no search. A comment that cites missing evidence waits too');
   }
   jira.close(); fs.rmSync(T, { recursive: true, force: true }); console.log('all permission checks passed'); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

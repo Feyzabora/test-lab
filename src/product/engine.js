@@ -196,7 +196,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
   let sessions = 0;
-  function start({ prompt, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
+  function start({ prompt, cwd = null, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -222,6 +222,12 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       // evidence in the run's own folder, and a path outside it the pipeline must refuse to attach
       let shot = null; if (out) { shot = require('node:path').join(require('node:path').dirname(out), 'step-1.png'); fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex')); }
       if (out) fs.writeFileSync(out, JSON.stringify({ build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : 'Works as described.', comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(prompt) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? `**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.` : `**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.`), bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [], attachments: shot ? [shot, '/etc/hosts'] : [], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` }));
+      // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
+      if (out && cwd && /\[fake:confirmed\]/.test(prompt)) {
+        const nodePath = require('node:path'); const v = JSON.parse(fs.readFileSync(out, 'utf8')); const at = nodePath.join(cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });
+        v.bugs.forEach((b, i) => { b.id = `D${i + 1}`; fs.writeFileSync(nodePath.join(at, `${key}-${b.id}.json`), JSON.stringify({ ticket: key, 'defect-id': `${key}-${b.id}`, verdict: 'bug', actual: b.title, evidence: [shot], recordedAt: new Date().toISOString() })); });
+        fs.writeFileSync(out, JSON.stringify(v));
+      }
       emit({ kind: 'turn', ok: true, subtype: 'success', cost: 0, text: `VERDICT: ${fail ? 'fail' : 'pass'}` });
       await onTurnEnd?.({ ok: true, subtype: 'success', cost: 0, background: 0, text: '' });
       return { ok: true };

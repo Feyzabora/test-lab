@@ -57,6 +57,15 @@ module.exports = (win, app, product) => {
       await click('[data-s=next]'); await until(`!!document.querySelector('[data-perms]')`); const say = await js(`[...document.querySelectorAll('[data-perms]')].map((l) => l.innerText).join(' | ')`); await shot('5b-review'); log('5 setup again, prefilled:', pre, '| review:', say);
       check(/Without asking you: create bug tickets\. .*Only after you approve: post comments on tickets, move tickets and comment on pull requests\./.test(say), 'the review does not follow the switches'); const was = product().projects.get(pid).workflow.permissions.since.defects;
       await click('[data-s=create]'); await until(`!studio.builder`, 15_000); log('5b saved:', JSON.stringify(stored())); check(JSON.stringify(stored()) === JSON.stringify({ defects: 'true', comment: 'false', move: 'false', pr: 'false' }) && product().projects.get(pid).workflow.permissions.since.defects === was, 'the setup did not keep the permissions');
+      // 6 the same with bugs nobody confirmed: nothing is filed; the draft's row, the Bugs tab and the notification say why
+      { const p = product().projects.get(pid); check(product().projects.save({ ...p, notes: '[fake:fail]' }).ok, 'the project was not saved'); const J = await js(`studio.status.tickets.find((t) => t.state === 'queued').key`); const n = (await writes()).length; const t0 = Date.now();
+        pipe.requeue(pid, J); const q = await pipe.run(pid, J); check(q.ok, `the second run did not start: ${JSON.stringify(q)}`);
+        for (;;) { const s = pipe.status(pid); for (const y of s.active?.requests ?? []) pipe.answer(pid, y.id, { x: 'staging' }); if (s.tickets.find((x) => x.key === J).state === 'awaiting-approval') break; if (Date.now() - t0 > 20_000) throw new Error('the second run did not end'); await wait(60); } await wait(300);
+        await js(`(async () => { await openStudio(); studio.sel = '${J}'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await until(`document.querySelectorAll('#pin .s-defect').length === 2`);
+        const rows = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#pin .s-defect')].map((x) => /No independent confirmation is recorded for this bug/.test(x.innerText)))`)); const top = await text('#pin [data-hold]'); await shot('6-held');
+        await click('#studio [data-tab=bugs]'); await until(`!!document.querySelector('[data-bug-hold]')`); const tab = await js(`document.querySelectorAll('[data-bug-hold]').length`); await shot('6b-bugs-tab');
+        const note = (global.testLabNotifications ?? []).filter((x) => x.title.startsWith(`${J}:`)).at(-1); log('6 held:', JSON.stringify(rows), '| top:', top, '| Bugs tab:', tab, '| notified:', note?.title, '-', note?.body);
+        check((await writes()).length === n && rows.every(Boolean) && tab === 2 && /waits for you: No independent confirmation/.test(top) && /No independent confirmation/.test(note?.body ?? ''), 'a bug nobody confirmed was filed, or nothing says why it waits'); }
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
     app.quit();
   });

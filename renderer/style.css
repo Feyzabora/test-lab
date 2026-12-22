@@ -760,3 +760,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .perm > .toggle { flex: none; width: 74px; }
 .s-done { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
 .s-done .s-part:first-child, .s-hold { margin-top: 0; }
+.s-bug > summary:has(.s-bug-hold) { flex-wrap: wrap; }
+.s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
+.s-bug > summary:has(.s-bug-hold) .grow { display: none; }
+.s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }
