@@ -9,6 +9,7 @@ const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
+const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
 const { createGithub } = require('./github');
 const { createAchilles } = require('./achilles');
@@ -29,7 +30,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -55,7 +56,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   // automatic posting carried over from an earlier Test Lab (or a file made to look like it): never without a word
   for (const p of projects.carried) notify({ kind: 'alone', id: `carried:${p.id}:${Date.now()}`, target: { screen: 'settings' }, title: `${p.name}: Test Lab may post on its own`, body: 'Automatic posting is now four permissions, all on for this project. Change them in Settings → Permissions.' });
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');

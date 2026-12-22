@@ -203,7 +203,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
   let sessions = 0;
-  function start({ prompt, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -220,7 +220,10 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       emit({ kind: 'task', state: 'started', task: 'a1', agent: 'orchestrator', text: `achilles ${key}` });
       await wait(150); emit({ kind: 'task', state: 'started', task: 'a2', agent: 'inspector', text: 'Reading the change and the running app' });
       if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
-      const answers = await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
+      if (/\[Android\]/.test(prompt) && onCommand) { const no = await onCommand('adb shell getprop ro.product.model', { cwd }); emit({ kind: 'say', agent: 'author', text: no?.deny ? `The phone could not be used: ${no.deny}` : 'Read the phone\'s model.' }); if (stopped) return { ok: true }; }
+      if (/\[fake:routine\]/.test(prompt)) { const a = await ask('question', { questions: [{ question: 'Which viewport should the first pass use?', header: 'Viewport', multi: false, options: [{ label: 'Desktop (Recommended)', description: 'Most visitors have one' }, { label: 'Mobile', description: '' }] }] }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: `First pass on ${Object.values(a ?? {})[0] ?? 'Desktop'}.` }); }
+      const said = /The owner answered: (\S+)/.exec(prompt)?.[1]; // a run continued with the answer it was waiting for
+      const answers = said ? { said } : await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
       if (stopped) return { ok: true };
       if (leak) emit({ kind: 'tool-result', id: 'leak', error: false, text: Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') });
       emit({ kind: 'say', agent: 'orchestrator', text: `Verifying on ${Object.values(answers ?? {})[0] ?? 'staging'}.` });

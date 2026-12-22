@@ -8,6 +8,10 @@ const PERMS = [
   ['move', 'Move tickets', 'move tickets', 'The ticket moves when the run ends, after the comment; while the comment waits, the move waits too.'],
   ['pr', 'Comment on pull requests', 'comment on pull requests', "The run's note goes on the ticket's pull request, once none of its bugs waits for you."],
 ];
+// Not something that leaves the computer, so not in the lists of what is sent: a run's question answered by itself
+const ROUTINE = ['routine', 'Answer routine questions with the safe default while auto-run is on', 'Only a question that marks one option as its default. Questions about a live environment, credentials or sign-in, orders or spending, posting to Jira or GitHub, deleting, or permissions wait for you, and so does anything unclear. Each answer is shown on the ticket.'];
+// what a ticket's run waits on: of the run in progress, or of one set aside so other tickets could go on
+const requestsOf = (t, active) => active?.requests?.length ? active.requests : (t?.parked?.requests ?? []).filter((q) => !q.answer);
 const permWords = (on, want) => PERMS.filter(([a]) => !!on?.[a] === want).map(([, , w]) => w);
 // "a, b and c"
 const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] ?? '');
@@ -18,8 +22,8 @@ function permSends({ workflow, stages = [], practices }) {
 }
 // attr: how the switch says which one it is to the page it is on
 function permRows(on, sends, attr) {
-  return PERMS.map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
-      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div></div></div>`).join('');
+  return [...PERMS, [ROUTINE[0], ROUTINE[1], null, ROUTINE[2]]].map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
+      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}${sends[a] || a === 'routine' ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div></div></div>`).join('');
 }
 // What happens to the draft of a run that is about to start
 const thenWhat = (may) => { const on = permWords(may, true); return on.length ? `As you allowed, Test Lab will then ${andList(on)} without asking, where the checks find nothing; the rest waits for your approval.` : 'Nothing reaches Jira until you approve that draft.'; };

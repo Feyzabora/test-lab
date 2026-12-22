@@ -22,7 +22,7 @@ const VERDICTS = ['pass', 'fail', 'blocked'];
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 // Test Lab has this ticket: also one whose run was cut off and continues by itself
 const inHandOf = (t) => IN_HAND.includes(t?.state) || (t?.state === 'queued' && !!t.wait?.resume);
-// Auto-run keeps going (docs in README, "Auto-run"). tick: how often the queue is looked at; beat: a held phone's
+// Auto-run keeps going. tick: how often the queue is looked at; beat: a held phone's
 // heartbeat; park: how long a question may keep the next ticket waiting; backoff: the wait before each further try of a
 // run that was cut off, and after giveUp of them it stops; steady: a run that lived this long starts that count again;
 // tellAfter, tellWait: the person hears once, after so many tries or so long a wait; grace: a phone may be off adb this
@@ -1044,7 +1044,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   return {
-    poll, run, tick, propose, leftovers: () => ready,
+    poll, run, tick, propose, leftovers: () => ready, isOn: (pid) => load(pid).on,
     // The ticket assistant's place at the phones, for as long as one answer takes: the same lease, the same rules.
     desk(pid, key) {
       const project = projects.get(pid); if (!project || !phones.on()) return { gate: null, letGo: async () => {} }; let desk = null;

@@ -89,7 +89,7 @@ function which(use, { held = [], phones = [], states = null }) {
 /* ---------- adb ---------- */
 // Test Lab only ever asks adb which phones it sees. Window checks name a stand-in (TEST_LAB_ADB) or have none.
 function findAdb(env = process.env) {
-  if (env.TEST_LAB_ADB) return env.TEST_LAB_ADB; if (env.TEST_LAB_HARNESS) return null;
+  if (env.TEST_LAB_ADB) return env.TEST_LAB_ADB.endsWith('.js') ? { file: process.execPath, pre: [env.TEST_LAB_ADB], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } } : env.TEST_LAB_ADB; if (env.TEST_LAB_HARNESS) return null;
   const exe = process.platform === 'win32' ? 'adb.exe' : 'adb'; const home = env.HOME ?? os.homedir();
   const dirs = [...[env.ANDROID_HOME, env.ANDROID_SDK_ROOT, path.join(home, 'Library', 'Android', 'sdk'), path.join(home, 'Android', 'Sdk'), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Android', 'Sdk')].filter(Boolean).map((d) => path.join(d, 'platform-tools')), ...String(env.PATH ?? '').split(path.delimiter).filter(Boolean)];
   return dirs.map((d) => path.join(d, exe)).find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } }) ?? null;
@@ -97,7 +97,7 @@ function findAdb(env = process.env) {
 // () → Map(serial → state), or null when adb gives no answer
 function createAdb(bin, { timeout = 8000 } = {}) {
   const b = typeof bin === 'function' ? bin : () => bin;
-  return () => new Promise((resolve) => { const x = b(); if (!x) { resolve(null); return; } const { file, pre = [], timeout: t = timeout } = typeof x === 'string' ? { file: x } : x; execFile(file, [...pre, 'devices'], { timeout: t, windowsHide: true }, (err, out) => resolve(err || !/List of devices/.test(out) ? null : new Map([...String(out).matchAll(/^(\S+)\t(\S+)/gm)].map((m) => [m[1], m[2]])))); });
+  return () => new Promise((resolve) => { const x = b(); if (!x) { resolve(null); return; } const { file, pre = [], timeout: t = timeout, env } = typeof x === 'string' ? { file: x } : x; execFile(file, [...pre, 'devices'], { timeout: t, windowsHide: true, ...(env ? { env } : {}) }, (err, out) => resolve(err || !/List of devices/.test(out) ? null : new Map([...String(out).matchAll(/^(\S+)\t(\S+)/gm)].map((m) => [m[1], m[2]])))); });
 }
 const offAdb = (states, udid) => !!states && !/^emulator-\d+$/.test(udid) && !/^[0-9A-F]{8}-[0-9A-F]{16}$|^[0-9a-f]{40}$/i.test(udid) && states.get(udid) !== 'device';
 
