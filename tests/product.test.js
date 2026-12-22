@@ -196,7 +196,7 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     const twice = outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }] }, posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, key: 'X-9', name: 'a.png' }] } });
     assert.deepEqual(twice.map((f) => [f.name, f.times]), [['a.png', 2]]);
     // a bug names the run's defect it is: proposed (defect) and in the run's own list (id), kept on what is filed
-    assert(started.prompt.includes('"id" (the run\'s defect id'), 'the run is asked to give each bug its defect id');
+    assert(started.prompt.includes('every bug needs its "id": the defect id'), 'the run is asked to give each bug its defect id');
     console.log('4t what went out keeps its files (gone ones said); tested = the run\'s record:', JSON.stringify(t.tested));
   }
   assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
@@ -1172,6 +1172,39 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
     const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by QA Loop/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
+    // 20b auto-run and the coordinator are one: where the coordinator works the project, this runner starts nothing
+    {
+      const A = (o) => coord.autoRunner({ pipeline: true, prefs: { keepRunning: true, watcher: false, stoppedByUser: false }, ...o });
+      const mine = { job: 'a1', name: 'My loop', owned: false }; const own = { job: 'b2', name: 'QA Loop', owned: true };
+      assert.equal(A({ coordinator: null, pipeline: false }), null, 'no pipeline in the checkout: the built-in runner');
+      assert.equal(A({ coordinator: own, up: true, pipeline: false, serves: true }), null, 'a coordinator in ready mode does not take auto-run from a project without a pipeline');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, pipeline: false, serves: true }).on, true, 'a loop that watches this checkout is the auto-run, pipeline files or not');
+      assert.equal(A({ coordinator: null, prefs: { keepRunning: false } }), null, 'no coordinator and none kept: the built-in runner');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true }).on, true, 'an attached loop that watches: auto-run is on');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: false }).on, false, 'stopped: off, whatever its last record says');
+      assert.equal(A({ coordinator: mine, up: true, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own choice says nothing about an attached loop');
+      assert.equal(A({ coordinator: own, up: true, prefs: { keepRunning: true, watcher: true } }).on, true, 'Test Lab\'s own session follows the choice');
+      assert.equal(A({ coordinator: own, up: false, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own session, stopped, tests nothing: not shown as on');
+      { const blind = (o) => A({ coordinator: mine, seeWatcher: false, ...o }); assert.equal(blind({ up: true }).on, false); assert.equal(blind({ up: true, asked: { job: 'a1', on: true, at: 1 } }).on, true, 'a watcher Test Lab cannot see: what was last asked'); assert(/cannot see/.test(blind({ up: true }).note)); assert.equal(blind({ up: false, asked: { job: 'a1', on: true, at: 1 } }).on, false); }
+      { // a session first seen by its name while its start was still returning is still marked as Test Lab's own
+        const { rememberIn, remember } = require('../src/coordination.js'); const mf = path.join(home, 'own-note.json'); rememberIn(mf);
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, false);
+        remember({ job: 'feedf00d', name: 'QA Loop' }, { owned: true }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'the start\'s own mark was dropped');
+        remember({ job: 'feedf00d', name: 'QA Loop' }); assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).owned, true, 'seen again: still its own'); rememberIn(null);
+      }
+      const at = 1e12; const ask = { job: 'a1', on: true, at };
+      assert.equal(A({ coordinator: mine, up: true, asked: ask, now: at + 1000 }).pending, 'on');
+      { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }
+      assert(!/mode:|--add-dir|--permission/.test(coord.continueOwnArgs({ sessionId: 's' }).join(' ')), 'an attached session is continued without Test Lab\'s prompt');
+      let runs = 0; let co = { by: 'coordinator', name: 'My loop', on: true };
+      const pipeA = createPipeline({ dir: `${dir}/stateA`, projects, vault, engine: { start: (o) => { runs += 1; return createFakeEngine().start(o); } }, jiraFor: () => client, onChange: () => {}, autoRunner: () => co });
+      pipeA.setOn(pid, true); await pipeA.poll(pid); pipeA.tick(); await wait(300);
+      assert(pipeA.status(pid).tickets.some((x) => x.state === 'queued') && pipeA.status(pid).on, 'tickets are listed while the coordinator watches');
+      assert.equal(runs, 0, 'Test Lab started its own run beside the coordinator');
+      co = { ...co, on: false }; assert.equal(pipeA.status(pid).on, false, 'the switch shows the coordinator, not the stored choice');
+      co = null; pipeA.tick(); await wait(300); assert.equal(runs, 1, 'without a coordinator the built-in runner works as before');
+      pipeA.setOn(pid, false); pipeA.close();
+    }
     // the folder: where the owner's project memory applies, containing every project
     const H = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-fold-')); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
     for (const x of [repoA, repoB]) fs.mkdirSync(x, { recursive: true });
@@ -1378,6 +1411,20 @@ const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE =
     assert.deepEqual([r.steps, r.expected, r.stepsFrom], [['Open the order list'], 'The newest order is first', 'spec'], 'steps read from a result\'s annotations');
     assert.deepEqual(det.scenarios.find((x) => x.id === 'TCCK-000301').steps.length, 3, 'the ticket detail carries the steps to the window');
     console.log('20 scenario steps: recorded step/expected annotations first, else derived from step captions (labelled), else not recorded; hooks are no steps');
+  }
+  // 21 the fresh-install check installs into a home of its own: Achilles' install script registers its folder in Claude
+  // Code's settings, and that must never be the owner's. A stand-in npm notes the environment it gets and stops there.
+  if (process.platform !== 'win32') {
+    const { spawnSync } = require('node:child_process'); const at = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-npm-')); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
+    fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nif (process.argv[2] === 'config') { console.log(${JSON.stringify(path.join(at, 'cache'))}); process.exit(0); }\nrequire('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: require('os').homedir(), claude: process.env.CLAUDE_CONFIG_DIR ?? null })); process.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
+    const got = JSON.parse(fs.readFileSync(seen, 'utf8')); const real = os.userInfo().homedir; assert.equal(got.args[0], 'ci');
+    const within = (p, root) => { const x = path.relative(root, p); return x === '' || (!x.startsWith('..') && !path.isAbsolute(x)); };
+    assert(/testlab-fresh-/.test(got.home) && !within(got.home, path.join(real, '.claude')) && got.home !== real, `npm ci runs in the home ${got.home}`); assert(got.claude && within(got.claude, got.home), `Claude Code's settings of npm ci: ${got.claude}`);
+    // and it refuses to start when either is the real one, also through a link
+    const { ownHome } = require('./own-home.js'); const base = path.join(at, 'base'); fs.mkdirSync(path.join(base, 'home', '.claude'), { recursive: true }); fs.symlinkSync(real, path.join(base, 'linked')); const good = { HOME: path.join(base, 'home'), CLAUDE_CONFIG_DIR: path.join(base, 'home', '.claude') };
+    assert.doesNotThrow(() => ownHome(good, base)); for (const bad of [{ HOME: real }, { HOME: path.join(base, 'linked') }, { HOME: undefined }, { CLAUDE_CONFIG_DIR: path.join(real, '.claude') }, { CLAUDE_CONFIG_DIR: path.join(base, 'linked', '.claude') }, { CLAUDE_CONFIG_DIR: undefined }]) assert.throws(() => ownHome({ ...good, ...bad }, base), /real home|not set/, JSON.stringify(bad));
+    fs.rmSync(at, { recursive: true, force: true }); console.log('21 the fresh-install check: npm ci gets a home and a Claude Code folder of its own, and it refuses the real ones');
   }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

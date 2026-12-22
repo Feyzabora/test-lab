@@ -49,7 +49,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', perms: Object.fromEntries(PERMS.map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {}, carried: from?.workflow.permissions?.proposed === false,
+    notes: from?.notes ?? '', perms: Object.fromEntries(PERMS.map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {},
     agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
@@ -188,8 +188,11 @@ const LOOP_DONE = ['posted', 'rejected', 'removed', 'skipped'];
 function loopKeys(laneId) {
   const p = project(); const mine = (k) => p && String(k).split('-')[0] === p.jira.projectKey;
   const fin = new Set((studio.status?.tickets ?? []).filter((t) => LOOP_DONE.includes(t.state)).map((t) => t.key));
-  return [...new Set((state.model?.items ?? []).filter((i) => i.lane === laneId && i.status !== 'done' && !(mine(i.ticket) && fin.has(i.ticket))).map((i) => i.ticket))];
+  // the ticket the loop has claimed is always shown, whatever Test Lab did with it before; a leftover run folder of a
+  // posted ticket is not. What is in progress comes first
+  return [...new Set((state.model?.items ?? []).filter((i) => i.lane === laneId && i.status !== 'done' && (i.id === 'current' || !(mine(i.ticket) && fin.has(i.ticket)))).sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active')).map((i) => i.ticket))];
 }
+const loopActive = (laneId, key) => (state.model?.items ?? []).find((i) => i.lane === laneId && i.ticket === key && i.status === 'active') ?? null;
 function weekLine() {
   const since = Date.now() - 7 * 864e5; const recent = (at) => at && Date.parse(at) >= since;
   const done = (state.model?.items ?? []).filter((i) => i.status === 'done' && recent(i.at));
@@ -204,7 +207,8 @@ function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto-run puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>`).join(' ')}</span></div>`; }).join('')}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto-run ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+    <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
 
@@ -331,7 +335,7 @@ function builderStep() {
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
     ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>` : ''}
-    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms))}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     <div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>
@@ -369,13 +373,12 @@ function permsStep(b) {
   const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm')}${carriedNow(b) ? '<p class="faint">Bugs the assistant or the coordinator proposes still wait for you (Settings → Permissions).</p>' : ''}</section>`;
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
 }
-const carriedNow = (b) => b.carried && b.perms.defects && !('defects' in b.permsTouched);
 function permsSummary(b) {
   const kept = coordWords(studio.data?.projects?.find((p) => p.id === b.id)?.workflow.permissions); // set in Settings only; the setup keeps them
-  const alone = permWords(b.perms, true); const ask = permWords(b.perms, false);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you${carriedNow(b) ? ', and so do bugs the assistant or the coordinator proposes' : ''}` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}`;
+  const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -383,7 +386,7 @@ function permsSummary(b) {
 function reviewWarnings(b) {
   const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
   const stages = allBuilderStages(b);
-  const alone = permWords(b.perms, true);
+  const alone = permWords(b.perms, true, b.practices);
   if (alone.length) out.push(`Test Lab will ${andList(alone)} without your approval, as soon as a run ends. Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   const owner = new Map();
@@ -742,15 +745,15 @@ function postedHtml(t) {
       return `<div class="pw att">✓ attached ${i >= 0 ? `<a data-list="s-posted" data-i="${i}" title="Open ${esc(w.name)}">${esc(w.name)}</a>` : `${esc(w.name)} <span class="faint">(no longer on disk)</span>`}${w.key ? ` <span class="faint">to ${esc(w.key)}</span>` : ''}${alone}</div>`;
     }
     if (w.kind === 'defect') return `<div class="pw bug">✓ bug ${w.url ? `<a class="jira" data-href="${esc(w.url)}">${esc(w.key ?? '')}</a>` : esc(w.key ?? '')} ${esc(w.title ?? '')}${alone}</div>`;
-    return `<div class="pw dim">✓ ${esc(w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}${w.url ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}${alone}</div>`;
+    return `<div class="pw dim">✓ ${esc(w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind === 'link' ? `linked ${w.key}` : w.kind)}${w.url ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}${alone}</div>`;
   };
   const byItself = writes.some((w) => w.auto);
   const failed = writes.filter((w) => !w.ok);
   const fold = `${p.auto || p.movedTo || p.sha ? `<div class="faint">${[byItself ? (writes.every((w) => w.auto || !w.ok) ? 'done without approval, as you allowed' : 'some of it approved by you, some done without approval') : p.auto ? 'posted without approval (automatic posting was on)' : 'approved by you', p.movedTo ? `moved to "${esc(p.movedTo)}"` : null].filter(Boolean).join(' · ')}${p.sha ? ` <span class="fp" title="The draft that was approved and sent">${shortSha(p.sha)}</span>` : ''}</div>` : ''}${writes.filter((w) => w.ok && (w.kind !== 'comment' || w.auto || w.note)).map(line).join('')}`;
   return `<section class="pin done" id="pin" data-pin="posted">
       <details class="posted-fold" data-keep="posted:${esc(t.key)}"${studio.kept[`posted:${t.key}`] ? ' open' : ''}><summary><span class="what ok">Posted</span> ${esc(agoShort(p.at))} · ${nAtt} attachment${nAtt === 1 ? '' : 's'} · ${nBug} bug${nBug === 1 ? '' : 's'}${p.url ? ` · <a class="jira" data-href="${esc(p.url)}">open in Jira</a>` : ''}</summary>${fold}</details>
-      ${failed.map((w) => `<div class="g fail">✗ ${esc(w.kind === 'defect' ? `bug ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}: ${esc(w.error)}</div>`).join('')}
-      ${failed.some((w) => w.retry) && t.state === 'posted' ? `<div class="frow2"><button class="btn primary" data-s="retry-post" ${studio.busy === 'retry' ? 'disabled' : ''} title="Sends only what Jira refused; what went through is not sent again">${studio.busy === 'retry' ? 'retrying…' : 'Retry posting'}</button></div>` : ''}
+      ${failed.map((w) => `<div class="g fail">✗ ${esc(w.kind === 'defect' ? `bug ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind === 'link' ? `link of ${w.key}${w.title ? ` "${w.title}"` : ''} to ${t.key}` : w.kind)}: ${esc(w.error)}</div>`).join('')}
+      ${failed.some((w) => w.retry) && ['posted', 'rejected'].includes(t.state) ? `<div class="frow2"><button class="btn primary" data-s="retry-post" ${studio.busy === 'retry' ? 'disabled' : ''} title="Sends only what Jira refused; what went through is not sent again">${studio.busy === 'retry' ? 'retrying…' : 'Retry posting'}</button></div>` : ''}
       ${t.error ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}</section>`;
 }
 // The run's outcome, always in view under the state card: the comment, its verdict line first (a comment written by an
@@ -1040,6 +1043,15 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest?.('#studio [data-perm]'); const x = studio.builder; if (!b || !x) return;
   const a = b.dataset.perm; x.perms[a] = !x.perms[a]; x.permsTouched[a] = x.perms[a];
   renderStudio(); $(`#perm-perm-${a}`)?.focus({ preventScroll: true });
+});
+// the setup's "file them as tickets": of the type already chosen, or of Jira's own bug type
+document.addEventListener('click', (e) => {
+  const x = studio.builder; if (!x || !e.target.closest?.('#studio [data-perm-as-tickets]')) return;
+  const d = x.practices.defects; const types = x.disc?.types ?? [];
+  const at = types.find((t) => t.type === d.issueType) ?? types.find((t) => !t.subtask && /^(bug|defect)s?$/i.test(t.type));
+  x.permNote = at ? null : 'Jira has no "Bug" issue type in this project. Choose the type under How you work.';
+  if (at) Object.assign(d, { mode: at.subtask ? 'subtask' : 'issue', issueType: at.type });
+  renderStudio(); $('#perm-perm-defects')?.focus({ preventScroll: true });
 });
 
 // the edits typed into a draft's defects stay with them when others leave the list: those after move up

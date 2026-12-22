@@ -155,6 +155,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       return { key: r?.key ?? null, url: r?.key ? `${base}/browse/${r.key}` : null };
     },
     link: (type, from, to) => call('POST', '/rest/api/3/issueLink', { type: { name: type }, inwardIssue: { key: to }, outwardIssue: { key: from } }),
+    // What a ticket is linked to, to look before a link whose answer was lost is sent again.
+    linked: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`))?.fields?.issuelinks ?? []).map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
     linkTypes: async () => ((await call('GET', '/rest/api/3/issueLinkType'))?.issueLinkTypes ?? []).map((t) => ({ name: t.name, outward: t.outward, inward: t.inward })),
     attach: async (key, file) => {
       const fs = require('node:fs'); const path = require('node:path');

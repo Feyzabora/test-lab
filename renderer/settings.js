@@ -76,14 +76,22 @@ function notificationsHtml() {
 }
 async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
 
+// The sessions to choose from: attach to one that exists, or have Test Lab start its own
+function sessionsHtml(h) {
+  const row = (x) => `<div class="frow2"><b>${esc(x.name)}</b> <span class="dim">${esc(x.job)} · ${x.up ? (x.watching ? 'running, watches Jira' : 'running') : 'stopped'} · ${esc(x.cwd)}</span> ${x.current ? '<span class="g pass" style="width:auto">in use</span>' : `<button type="button" class="btn" data-chat="attach-session" data-job="${esc(x.job)}">attach</button>`}</div>`;
+  return `<div id="coord-sessions">${chat.sessions.length ? chat.sessions.map(row).join('') : '<div class="dim">No Claude Code background session works in your projects\' folders.</div>'}
+    ${h.attached ? '<div class="frow2"><button type="button" class="btn" data-chat="own-session">let Test Lab start its own session</button></div>' : ''}</div>`;
+}
 // Settings → Coordinator: the QA Loop session, the ticket watcher and whether Test Lab keeps one running
 function coordinatorHtml() {
   const h = typeof chat !== 'undefined' ? chat.health : null; if (!h) return '';
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
   const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
   return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
-    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}</span></div>
-    <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'The coordinator watches Jira and claims tickets. Off: it waits for you in the console (ready mode).' : 'Ready mode: the coordinator picks up nothing by itself. On: it watches Jira and claims tickets.')}</div>
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}
+      ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
+      <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
+    <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'Same switch as auto-run in the header. The coordinator watches Jira and claims tickets. Off: it waits for you in the console (ready mode).' : 'Same switch as auto-run in the header. Off: the coordinator picks up nothing by itself. On: it watches Jira and claims tickets.')}</div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
     <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
@@ -124,18 +132,17 @@ function permissionsHtml() {
   const on = p.workflow.permissions ?? {};
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
-    ${permRows(on, permSends(p), 'sheet-perm')}
-    ${on.defects && on.proposed === false ? `<div class="s-warn" data-perm-carried>Carried over from automatic posting: bugs the assistant or the coordinator proposes still wait for you. <button type="button" class="btn" id="perm-proposed" data-sheet-perm="proposed">file those too</button></div>` : ''}
+    ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <h4 id="coord-perms-h">When the coordinator asks</h4>
     <div data-coord-perms role="group" aria-labelledby="coord-perms-h"><p class="dim">The coordinator never writes to Jira; it asks Test Lab, by a file any program on this computer could write. Off, each request waits for one click on its ticket. On, one that passes the checks goes out, whoever wrote it.</p>
     ${coordRows(on, 'sheet-perm')}</div>
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on) => { const alone = [...permWords(on, true), ...coordWords(on)]; return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
-const leavesHtml = (on) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
+const leavesJira = (on, practices) => { const alone = [...permWords(on, true, practices), ...coordWords(on)]; return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions) : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;
@@ -255,10 +262,21 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet-perm]'); if (!b) return;
   const p = sheetProject(); if (!p || sheet.permBusy) return;
   const action = b.dataset.sheetPerm; sheet.permBusy = true;
-  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: action === 'proposed' ? true : b.getAttribute('aria-pressed') !== 'true' });
+  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: b.getAttribute('aria-pressed') !== 'true' });
   sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
   if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-  renderSheet(); if (action === 'proposed') $('#perm-sheet-perm-defects')?.focus({ preventScroll: true });
+  renderSheet();
+  if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
+});
+// "file them as tickets": the project's practice changes, from the next run on
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('#sheet [data-sheet-tickets]'); if (!b) return;
+  const p = sheetProject(); if (!p || sheet.permBusy) return;
+  sheet.permBusy = true; b.disabled = true;
+  const r = await window.lab.studio.fileAsTickets(p.id);
+  sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet(); $('#perm-sheet-perm-defects')?.focus({ preventScroll: true });
   if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
 });
 document.addEventListener('click', async (e) => {

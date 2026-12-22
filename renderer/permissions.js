@@ -16,7 +16,11 @@ const COORD_PERMS = [
   ['coordDone', 'May also move to Done', 'also move tickets to Done for it', 'Off, a move to any status Jira counts as done waits for you.', 'coordMove'],
 ];
 const coordWords = (on) => COORD_PERMS.filter(([a]) => on?.[a]).map(([, , w]) => w);
-const permWords = (on, want) => PERMS.filter(([a]) => !!on?.[a] === want).map(([, , w]) => w);
+// A project that reports bugs in the comment: runs file none, whatever the switch says; only proposed bugs become tickets
+const inComment = (practices) => practices?.defects?.mode === 'comment';
+const PROPOSED_ONLY = 'create tickets for bugs the assistant or the coordinator proposes';
+const permWords = (on, want, practices) => PERMS.filter(([a]) => !!on?.[a] === want).map(([a, , w]) => (a === 'defects' && inComment(practices) ? PROPOSED_ONLY : w));
+const bugLine = 'This project reports bugs in the ticket comment, so the bugs a run finds are not filed as tickets. Only a confirmed bug the assistant or the coordinator proposes is filed at once; one without an independent confirmation waits for you.';
 // "a, b and c"
 const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] ?? '');
 // what the project's stages send at all: a switch never adds to it
@@ -25,13 +29,15 @@ function permSends({ workflow, stages = [], practices }) {
   return { defects: all.some((s) => s.posts?.defects), comment: all.some((s) => s.posts?.comment), move: all.some((s) => s.posts?.move && (s.onPass || s.onFail)), pr: !!practices?.github?.prComments && all.some((s) => s.posts?.pr) };
 }
 // attr: how the switch says which one it is to the page it is on
-function permRows(on, sends, attr) {
+// ticketsAttr: the attribute of the button that makes the project file its bugs as tickets
+function permRows(on, sends, attr, practices, ticketsAttr = '') {
+  const offer = `<div class="s-warn" data-perm-tickets>With this on, the bugs a run finds still go in the comment only. As tickets, each run's confirmed bugs are filed and the comment names their keys. <button type="button" class="btn" id="perm-${attr}-tickets" ${ticketsAttr}>file them as tickets</button></div>`;
   return PERMS.map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
-      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div></div></div>`).join('');
+      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(a === 'defects' && inComment(practices) ? bugLine : line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div>${a === 'defects' && on?.[a] && inComment(practices) ? offer : ''}</div></div>`).join('');
 }
 function coordRows(on, attr) {
   return COORD_PERMS.map(([a, label, , line, needs]) => `<div class="perm${needs ? ' sub' : ''}" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"${needs && !on?.[needs] ? ' disabled' : ''}><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
       <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(line)}</div></div></div>`).join('');
 }
 // What happens to the draft of a run that is about to start
-const thenWhat = (may) => { const on = permWords(may, true); return on.length ? `As you allowed, Test Lab will then ${andList(on)} without asking, where the checks find nothing; the rest waits for your approval.` : 'Nothing reaches Jira until you approve that draft.'; };
+const thenWhat = (may, practices) => { const on = permWords(inComment(practices) ? { ...may, defects: false } : may, true); return on.length ? `As you allowed, Test Lab will then ${andList(on)} without asking, where the checks find nothing; the rest waits for your approval.` : 'Nothing reaches Jira until you approve that draft.'; };

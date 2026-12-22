@@ -134,9 +134,9 @@ function confirmHtml(key, c) {
   const q = c.confirm; if (!q) return '';
   const r = tk.ctx.get(key)?.reach ?? {};
   const what = q.kind === 'replay'
-    ? `<b>Start a fresh run of ${esc(key)} in ${esc(r.project ?? 'its project')}?</b><div class="dim">A new session tests the ticket from the start, with the project's brief. It ends with a draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may))}</div>`
+    ? `<b>Start a fresh run of ${esc(key)} in ${esc(r.project ?? 'its project')}?</b><div class="dim">A new session tests the ticket from the start, with the project's brief. It ends with a draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may, r.practices))}</div>`
     : r.pid && r.running ? `<b>Send this to the running agent?</b><div class="dim">It reads it between its steps, as from you.</div>`
-      : r.pid ? `<b>Continue ${esc(r.project)}'s last run of ${esc(key)} with this?</b><div class="dim">The run's own Claude Code session picks up with your message, knowing everything it did, and resumes its Achilles run rather than starting over. It ends with a new verdict and draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may))}</div>`
+      : r.pid ? `<b>Continue ${esc(r.project)}'s last run of ${esc(key)} with this?</b><div class="dim">The run's own Claude Code session picks up with your message, knowing everything it did, and resumes its Achilles run rather than starting over. It ends with a new verdict and draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may, r.practices))}</div>`
         : `<b>Send this to the coordinator session as a note?</b><div class="dim">It receives it between steps as information, not as an instruction.</div>`;
   return `<div class="c-confirm">${what}${q.text ? `<pre>${esc(q.text)}</pre>` : ''}<div class="frow2"><button class="btn primary" data-tc="yes" ${c.acting ? 'disabled' : ''}>${c.acting ? 'working…' : q.kind === 'replay' ? 'start it' : 'send it'}</button><button class="btn" data-tc="no">cancel</button></div></div>`;
 }
@@ -230,7 +230,7 @@ async function confirmYes(key) {
   else if (r.pid) { res = await S.followUp(r.pid, key, q.text); how = 'continued the run with this'; }
   else { res = await window.lab.sendToCoordinator(q.text); how = 'sent to the coordinator as a note'; }
   c.acting = false; c.confirm = null;
-  if (res?.ok) { if (q.text) c.msgs.push({ role: 'sent', text: q.text, how }); c.msgs.push({ role: 'note', text: q.kind === 'replay' ? 'The run started. The Activity tab follows it.' : r.pid && !r.running ? 'The run continues in its own session; the Activity tab follows it. ' + thenWhat(r.may) : 'Delivered. It reads it between its steps.' }); }
+  if (res?.ok) { if (q.text) c.msgs.push({ role: 'sent', text: q.text, how }); c.msgs.push({ role: 'note', text: q.kind === 'replay' ? 'The run started. The Activity tab follows it.' : r.pid && !r.running ? 'The run continues in its own session; the Activity tab follows it. ' + thenWhat(r.may, r.practices) : 'Delivered. It reads it between its steps.' }); }
   else c.msgs.push({ role: 'note', bad: true, text: `Not done: ${res?.error ?? 'that did not work'}` });
   await loadCtx(key);
   if (typeof refreshRunCtl === 'function') refreshRunCtl(key);
