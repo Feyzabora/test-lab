@@ -11,7 +11,7 @@ module.exports = function startJira() {
   const writes = []; const seen = [];
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // lost.<what>: the write is done but its answer never arrives (the connection is cut)
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0 };
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0 };
   const attached = {}; let onWrite = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; }); req.on('end', async () => {
@@ -56,7 +56,10 @@ module.exports = function startJira() {
       }
       if (p === '/rest/api/3/search/jql') {
         const jql = u.searchParams.get('jql') ?? '';
+        if (fails.search > 0 && /summary ~|linkedIssues/.test(jql)) { fails.search -= 1; return send(400, { errorMessages: ['The search is not available.'] }); }
         let list = Object.values(issues);
+        if (/statusCategory != Done/.test(jql)) list = list.filter((i) => i.fields.status.name !== 'Done');
+        const li = jql.match(/linkedIssues\("([^"]+)"\)/); if (li) list = list.filter((i) => i.fields.parent?.key === li[1] || writes.some((w) => w.kind === 'link' && [w.from, w.to].includes(li[1]) && [w.from, w.to].includes(i.key)));
         const st = jql.match(/status in \(([^)]*)\)/); if (st) { const names = [...st[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.status.name)); }
         const ty = jql.match(/issuetype in \(([^)]*)\)/); if (ty) { const names = [...ty[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.issuetype.name)); }
         const ty1 = jql.match(/issuetype = "([^"]+)"/); if (ty1) list = list.filter((i) => i.fields.issuetype.name === ty1[1]);

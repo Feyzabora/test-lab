@@ -127,6 +127,17 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
     search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),
+    // every issue a query finds; more than max is an error, so nobody takes a part for the whole
+    searchAll: async (jql, max = 500) => {
+      const all = []; let next = null;
+      do {
+        const r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: 100, fields: 'summary,status,issuetype,parent', ...(next ? { nextPageToken: next } : {}) })}`);
+        if (!Array.isArray(r?.issues)) throw new Error('Jira gave no search result');
+        all.push(...r.issues.map(shape)); next = r.nextPageToken ?? null;
+        if (all.length > max || (next && all.length >= max)) throw new Error(`more than ${max} issues match`);
+      } while (next);
+      return all;
+    },
     issue: async (key) => {
       const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`);
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };

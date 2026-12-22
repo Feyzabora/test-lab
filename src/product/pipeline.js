@@ -12,6 +12,7 @@ const { needOf } = require('./device');
 const { createPhones } = require('./phones');
 const { routineAnswer } = require('./routine');
 const { adfText, markdownToAdf } = require('./jira');
+const { bugDoubts, textDoubt, duplicateDoubt } = require('./doubts');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -57,7 +58,7 @@ function practicesBrief(project) {
   if (cr.source === 'other') out.push(`Credentials: ${cr.note || 'ask the person where the test accounts are kept'}. Never print, log or copy their values.`);
   const d = pr.defects;
   out.push(d.mode === 'comment' ? 'Defects: the team reports them in the ticket comment. Describe each one in the comment and also list it under "bugs".'
-    : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. ${project.workflow?.permissions?.defects ? 'Test Lab files them, without the person reading them first while its bug permission is on, so each must stand on its own' : 'Test Lab files them after the person approves'}; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
+    : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. ${project.workflow?.permissions?.defects ? 'Test Lab files them, without the person reading them first while its bug permission is on, so each must stand on its own: one goes out only when this run recorded its independent confirmation (verdict "bug", with evidence that exists) and "id" names it; any other waits for the person' : 'Test Lab files them after the person approves'}; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
   if (d.template) out.push(`A defect body follows this format:\n${d.template}`);
   const c = pr.comments;
   if (c.maxWords) out.push(`The comment is at most ${c.maxWords} words: the verdict, what failed, and what is asked. Detail belongs in defects and attachments.`);
@@ -225,6 +226,8 @@ function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
   const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; const out = [];
   if (d.warnings?.length) return ACTIONS.some(may) ? ['The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : [];
+  if (may('defects')) for (const x of d.defects ?? []) if (x.hold) out.push(`"${x.summary}" waits for you: ${x.hold}`);
+  for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
   if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
   if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
@@ -387,7 +390,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const text = stage.posts.comment ? clip(`${leadWithVerdict(v.comment.trim(), v.verdict, v.summary)}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && v.verdict === 'fail' && pr.defects.issueType
         ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null, ...(b.id ? { defect: b.id } : {}) })) : [];
-      const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile)) : { out: [], refused: [] };
+      const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile), earlierDirs(pid, t, run)) : { out: [], refused: [] };
       let move = stage.posts.move ? (v.verdict === 'pass' ? stage.onPass : v.verdict === 'fail' ? stage.onFail : null) : null;
       if (move && pr.moves.never.includes(move)) move = null;
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
@@ -397,6 +400,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
+      // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
+      let first = run; while (first?.resumedFrom) { const b = t.runs.find((r) => r.id === first.resumedFrom); if (!b) break; first = b; }
+      const doubt = bugDoubts({ repo: project.repo, key, since: first?.startedAt ?? now(), refused });
+      bugs.forEach((b, i) => { const why = doubt(b) ?? (bugs.findIndex((y) => sameTitle(y.title, b.title)) < i ? 'Another bug of this draft has the same title.' : null); const x = defects[i]; if (why) { if (!x) b.hold = why; else x.hold ??= why; } });
+      const unsure = defects.length ? [] : bugs.filter((b) => b.hold).map((b) => `it reports "${b.title}". ${b.hold.replace(/\.$/, '')}`);
+      if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
+      t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused)].filter(Boolean) };
       t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
     });
@@ -492,7 +502,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       const prompt = `${main}${phone ? phoneText(phone) : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
+      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
     } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
     slot.handle.done.then(async (r) => {
       log.end(); if (closed) return;
@@ -503,6 +513,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { ok: true, runId };
   }
 
+  // the folders of the runs this one continues: what they recorded before they stopped is this run's evidence too
+  function earlierDirs(pid, t, run) { const out = []; for (let r = run; r?.resumedFrom && out.length < 50;) { const id = r.resumedFrom; out.push(path.join(dir, pid, 'out', id)); r = t.runs.find((x) => x.id === id); } return out; }
   function envOf(project) {
     const env = {};
     for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
@@ -743,10 +755,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const out = bugs.length ? ['defects'] : []; if (only) return out;
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length; if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
-    if (comment && !tried && may('comment')) out.push('comment');
+    if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
     if ((d.attachments ?? []).length && (d.text != null ? did('comment') && may('comment') : may('defects'))) out.push('evidence');
     if (d.move && !did('move') && may('move') && (!comment || out.includes('comment'))) out.push('move');
-    if (d.pr && !did('pr-comment') && may('pr')) out.push('pr');
+    if (d.pr && !did('pr-comment') && may('pr') && !d.doubts?.pr?.length) out.push('pr');
     return out;
   }
   const inHand = new Map(); // `${pid}:${key}` -> the last thing in line: a run's own sends and proposed bugs take turns
@@ -808,7 +820,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) {
-      if (auto && !bugMayGo(projects.get(pid), d, x, only)) continue;
+      if (auto) {
+        if (!bugMayGo(projects.get(pid), d, x, only)) continue;
+        const why = await duplicateDoubt(jira, { project: project.jira.projectKey, key, title: x.summary, not: [...writes, ...(d.filed ?? [])].map((w) => w.key).filter(Boolean) });
+        if (why) { x.hold = why; continue; }
+        if (!bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
+      }
       if (!(await fileOne(jira, project, key, x, writes, doing, auto))) unfiled.push(x.summary);
     }
     if (d.text && goes('comment')) {
@@ -851,6 +868,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const x = st.tickets[key]; delete x.sending;
       if (auto) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person
+        for (const y of x.draft.defects ?? []) { const h = d.defects.find((z) => z.summary === y.summary)?.hold; if (h) y.hold = h; }
         fold(x, writes); if (moved) x.status = moved;
         if (allGone(x.draft)) closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote(earlyWrites(x.draft)) });
         else { x.state = 'awaiting-approval'; x.error = note; }
@@ -970,7 +988,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (fresh && d && aloneNow(pid, d, { only: r.summary }).length) {
         const s = await sendAlone(pid, key, { only: r.summary }); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
         if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
-        return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
+        return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (load(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === r.summary)?.hold?.replace(/\.$/, '') ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
       }
       const x = d?.defects?.find((y) => y.summary === r.summary);
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: r.summary });
@@ -1019,7 +1037,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const defect = { type: dp.issueType, summary, body, parent: dp.mode === 'subtask' ? key : null, labels: dp.labels, link: dp.mode === 'subtask' ? null : dp.linkType, by: 'assistant', origin, severity: severity || null, ...(defectId ? { defect: defectId } : {}), attachments, at: madeAt ?? now() };
     // with the bug permission on, these still make it wait for a person
     const twin = defectId ? (t0.filedBugs ?? []).find((b) => b.defect === defectId) : null;
-    const hold = twin ? `The run's ${defectId} was already filed as ${twin.key}.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : null;
+    const hold = twin ? `The run's ${defectId} was already filed as ${twin.key}.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : defectId ? bugDoubts({ repo: project.repo, key })({ id: defectId, title: summary, body }) : null; // the run's own defect, proposed: its confirmation counts here too
     if (hold) defect.hold = hold;
     let out = null;
     update(pid, (st) => {
