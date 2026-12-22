@@ -1,5 +1,6 @@
 // Drives the product mode in a real window against the stand-in Jira and the scripted engine.
 // Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
+delete process.env.CLAUDE_CONFIG_DIR; // the app under test gets a home of its own; Claude Code's folder is in it
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const root = path.join(__dirname, '..');
