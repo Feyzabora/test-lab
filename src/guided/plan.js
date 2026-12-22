@@ -27,7 +27,7 @@ function buildPlan(f, { pid, repo, claudeDir, coordDir, dataDir, suggested = [] 
   else ok('claude', 'Claude Code', `${c.version ?? 'installed'}, signed in`);
 
   if (f.folder.exists) ok('folder', 'Exchange folder', f.folder.path);
-  else if (coordDir) add({ id: 'folder', title: 'Make the folder Test Lab and the coordinator exchange files in', where: coordDir, changes: ['makes .testlab/coordination there; in a git checkout, one line in .git/info/exclude keeps it out of git'] });
+  else if (coordDir) add({ id: 'folder', title: 'Make the exchange folder', detail: 'Where Test Lab and the coordinator pass files to each other.', where: coordDir, changes: ['a new folder, .testlab/coordination; in a git checkout, one line in .git/info/exclude keeps it out of git'] });
 
   const d = f.deps; const goodDeps = d.known && !d.missing.length;
   if (goodDeps) ok('deps', 'Dependencies', `${d.wanted} of ${d.wanted} installed`);
@@ -68,7 +68,7 @@ function buildPlan(f, { pid, repo, claudeDir, coordDir, dataDir, suggested = [] 
     else ok('phone', 'Phone', `adb, Appium, ${and(mine)}`);
   }
 
-  const e = f.env; if (e.lacks.length) ask({ id: 'env', title: `Fill in ${e.lacks.length} name${e.lacks.length === 1 ? '' : 's'} in .env`, detail: `${e.example} lists them and ${path.join(repo, '.env')} does not set them. Type the values there yourself; Test Lab does not ask for them.`, names: e.lacks });
+  const e = f.env; if (e.lacks.length) ask({ id: 'env', title: `Fill in ${e.lacks.length} name${e.lacks.length === 1 ? '' : 's'} in .env`, detail: `Listed in ${e.example}, not set in ${path.join(repo, '.env')}. Type the value${e.lacks.length === 1 ? '' : 's'} there yourself; Test Lab does not ask for ${e.lacks.length === 1 ? 'it' : 'them'}.`, names: e.lacks });
   else if (e.example) ok('env', '.env', `sets every name in ${e.example}`);
 
   if (f.trust.trusted) ok('trust', 'Coordinator\'s folder', 'trusted by Claude Code');

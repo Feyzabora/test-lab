@@ -96,6 +96,8 @@ contextBridge.exposeInMainWorld('lab', {
     achillesCheck: (...a) => ipcRenderer.invoke('studio-achilles-check', ...a),
     onChanged: (fn) => ipcRenderer.on('studio-changed', (_e, d) => fn(d)),
   },
+  guided: Object.fromEntries(['info', 'view', 'open', 'recheck', 'approve', 'go', 'stop', 'explain', 'did', 'copy'].map((n) => [n, (...a) => ipcRenderer.invoke(`guided-${n}`, ...a)])),
+  onGuided: (fn) => ipcRenderer.on('guided-changed', (_e, d) => fn(d)),
   onTicketChat: (fn) => ipcRenderer.on('ticket-chat-event', (_e, ev) => fn(ev)),
   onChanged: on('model-changed'),
   onJira: on('jira-status'),

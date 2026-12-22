@@ -1,7 +1,7 @@
 // Test Lab: a desktop window onto the QA loop's files.
 // It never writes under .achilles/. It writes only what the Settings screen saves (the workflow's
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, clipboard, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
 const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
@@ -61,6 +61,7 @@ protocol.registerSchemesAsPrivileged([
 
 let win = null;
 let product = null;
+let guided = null; // the guided setup (src/guided)
 let model = null;
 let digest = '';
 let jira = null;
@@ -547,6 +548,7 @@ app.whenReady().then(() => {
   legacyCoordDir = path.join(app.getPath('userData'), 'coordination');
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
   const heldElsewhere = (key) => {
+    const setting = guided?.holding(); if (setting) return setting; // nor while the guided setup changes what runs use
     if (!model) return null;
     const co = coordination(model);
     return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
@@ -554,6 +556,13 @@ app.whenReady().then(() => {
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
   product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  // "let the coordinator set this up": offered only while the coordinator is used (kept running, or running)
+  const coordUp = async () => { const c = coordination(model).coordinator; return !!c && !!(await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); };
+  guided = require('./guided/wire').setupGuided({ app, ipcMain, safeStorage, clipboard, harness: HARNESS, product, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, co: {
+    cwd: coordWorkspace, dir: coordDir, legacyDir: () => legacyCoordDir, config: claudeConfig, up: coordUp,
+    used: () => { const pr = prefs.read(); return (pr.keepRunning && !pr.stoppedByUser) || !!running?.has(coordination(model).coordinator?.job); },
+    send: async (text) => ((await coordUp()) ? sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: coordination(model).coordinator.sessionId, text }) : { ok: false, error: 'The coordinator is not running.' }),
+  } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -772,5 +781,5 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
+app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); guided?.close(); product?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

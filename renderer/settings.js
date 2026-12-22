@@ -85,6 +85,7 @@ function coordinatorHtml() {
     <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}</span></div>
     <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'The coordinator watches Jira and claims tickets. Off: it waits for you in the console (ready mode).' : 'Ready mode: the coordinator picks up nothing by itself. On: it watches Jira and claims tickets.')}</div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
+    ${guidedRow()}
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
     <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
 }

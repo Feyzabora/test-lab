@@ -136,6 +136,18 @@ Seven short steps:
    - **Pull-request comments**: pre-merge stages may comment on the GitHub pull request Jira links to the ticket, with a GitHub token kept in the keychain.
 7. **Review** states in a few sentences what will happen.
 
+### Let the coordinator set this up
+
+At the end of the setup (also when you run it again, and in Settings → Coordinator) you can have the computer prepared for the QA loop. It is offered only while the coordinator is used, and off unless you turn it on.
+
+1. **Check.** Test Lab looks, and changes nothing: Claude Code and its sign-in, the Achilles plugin, the project's dependencies and Playwright browsers, the lets-code hook that brings messages to the coordinator, adb, Appium and a phone when the project tests an app, the names in `.env.example` that `.env` does not set, the exchange folder, and whether Claude Code trusts the coordinator's folder.
+2. **One list.** What is ready, what Test Lab would do (the exact command, where, and what it changes outside the project), and what only you can do. Untick what you do not want. Your approval counts for exactly that list; when something on it changes, you are asked again.
+3. **The steps**, one by one. A failure stops them with the reason; "try again" goes on from there, also after a restart. Claude Code's settings files are copied to `guided-setup-backups` in Test Lab's data folder before a step changes them.
+4. **A small trial.** The coordinator answers a message, the test runner starts and lists its tests, the phone answers. It writes nothing to Jira and runs no test.
+5. **Ready**, or what is left for you.
+
+Test Lab runs the steps itself, from a fixed list (`src/guided/commands.js`): the lockfile's install (`npm ci`, `yarn install --frozen-lockfile` or `--immutable`, `pnpm install --frozen-lockfile`), `playwright install <browser>`, `claude plugin` for Achilles, and `lets-code claude-hook install`. The coordinator reads the project's setup notes and explains a failure; a command it suggests that is not on the list is shown for you to run. Test Lab never uses sudo, signs in for you, asks for a secret, or changes permissions or trust; `.env` values are blanked from what is shown and kept.
+
 ## The board
 
 The board lists tickets by state: needs you, ready for approval, running, queued, did not finish, posted. A ticket waiting for an answer or an approval shows a blinking sign and an **ACTION NEEDED** badge. For the chosen ticket you see the agent's activity live, answer its questions, allow or refuse a command, send it a message, stop it, and read the draft. **Approve and send** sends exactly what is in the draft (your edits included); until then nothing reaches Jira. "Turn the loop on" makes Test Lab check Jira on its own and run tickets one at a time. Saved filters appear as tabs.
@@ -315,6 +327,8 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | `TEST_LAB_NPM_REGISTRY` | Ask this registry for Achilles updates (unpackaged only). |
 | `TEST_LAB_CLAUDE_BIN` | Use this `claude` binary. |
 | `TEST_LAB_LETS_CODE_BIN` | Use this `lets-code` binary for "send as a note". |
+| `TEST_LAB_GUIDED_BIN` | The guided setup finds its programs (`npm`, `claude`, `lets-code`…) only in this folder (unpackaged only). Under `TEST_LAB_HARNESS` without it, it finds none, so no check starts a real install. |
+| `TEST_LAB_GUIDED_TIMING` | Window checks: shorter waits for the guided setup, as JSON (unpackaged only). |
 | `TEST_LAB_HARNESS` | Load this script with the window, to drive it (unpackaged only). |
 | `TEST_LAB_PIPELINE_NAME` | The name of the terminal QA pipeline the loop views look for. |
 | `TEST_LAB_WORKSPACE` | The checkout the loop views read. |

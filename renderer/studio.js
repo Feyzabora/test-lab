@@ -60,6 +60,7 @@ async function loadStudio() {
   studio.data = r;
   if (!studio.pid || !r.projects.some((p) => p.id === studio.pid)) studio.pid = r.active;
   if (studio.pid) await loadStatus();
+  await refreshGuided();
 }
 async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
@@ -344,6 +345,7 @@ function builderStep() {
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
+    ${guidedChoice(b)}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
 }
 // The QA coordinator runs in the folder that holds the projects; Claude Code must trust it. Asked only when it does not.
@@ -356,7 +358,7 @@ function coordAskHtml() {
     : `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span></div><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">open the console</button></span></div>`;
 }
 // health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
-function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && coordAskHtml() !== (studio.coordAsk ?? '')) renderStudio(); }
+function onCoordHealth() { followHealth(); if (typeof renderStatus === 'function') renderStatus(); if (studio.open && coordAskHtml() !== (studio.coordAsk ?? '')) renderStudio(); }
 function coordinatorSetup() {
   const h = typeof chat !== 'undefined' ? chat.health : null;
   if (!h?.workspace || h.workspaceTrusted || h.keepRunning === false) return '';
@@ -576,6 +578,7 @@ async function createProject() {
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
   await loadStudio(); renderStudio();
+  if (b.guided) openGuided(studio.pid);
   await S().poll(studio.pid); await loadStatus(); renderStudio();
 }
 
@@ -984,7 +987,7 @@ function renderStudio() {
   studio.lastView = view;
   holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${guidedNote()}${studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }

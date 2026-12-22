@@ -212,7 +212,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
   const ticketAgents = createTicketAgents({ engine, pipeline, projects, protect, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
-  return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
+  return { projects, pipeline, jiraFor, ticketAgents, achillesVersion: () => achilles.current().version ?? null, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
 module.exports = { setupProduct, tokenName };

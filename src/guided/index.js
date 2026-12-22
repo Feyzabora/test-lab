@@ -60,7 +60,7 @@ function createGuided(deps) {
 
   /* ---------- check, list, approval ---------- */
   async function recheck(pid) {
-    if (!deps.used()) return { ok: false, error: 'The coordinator is switched off (Settings → Coordinator).' }; if (!deps.project(pid)) return { ok: false, error: 'No such project' };
+    if (!deps.used()) return { ok: false, error: 'The coordinator is switched off (Settings → Coordinator), so this is not offered.' }; if (!deps.project(pid)) return { ok: false, error: 'No such project' };
     if (slot(pid).rec.phase === 'running') return view(pid); const { s, facts } = await look(pid); if (s.rec.phase === 'running') return view(pid);
     Object.assign(s.rec, { phase: 'plan', steps: [], approval: null, note: null, result: null, current: null }); save(pid); if (canTalk(facts)) readNotes(pid); return view(pid);
   }
@@ -153,7 +153,8 @@ function createGuided(deps) {
   /* ---------- smaller things the person can ask for ---------- */
   async function explain(pid, id) {
     const s = live.get(pid); const step = s?.rec.steps.find((x) => x.id === id); if (step?.state !== 'failed') return { ok: false, error: 'That step did not fail.' }; if (s.asking) return { ok: false, error: 'The coordinator is already asked.' };
-    s.asking = id; deps.onChange(pid);
+    s.asking = id; deps.onChange(pid); let f; try { f = (await look(pid)).facts; } catch { f = null; }
+    if (!f?.hook.installed || !f.hook.letsCode || !f.coordinator.up) { s.asking = null; deps.onChange(pid); return { ok: false, error: `The coordinator ${f?.coordinator.up ? 'cannot receive messages yet (that is one of the steps)' : 'is not running'}, so it cannot be asked.` }; }
     s.why = (async () => { try { const r = await talkTo(pid, 'why', { title: step.title, command: step.shown.join('; '), output: [step.reason, ...step.out.slice(-40)].join('\n') }, T.answer); if (r.ok) { step.said = r.answer.note ?? 'It gave no reason.'; suggest(s.rec, r.answer.steps); } else step.said = `No answer: ${r.error}`; if (s.rec.phase !== 'running') { const { plan } = await look(pid); if (s.rec.phase === 'done') s.rec.result = resultOf(s.rec, plan); } } finally { s.asking = null; } save(pid); })().catch(() => {}); return { ok: true };
   }
   async function did(pid, id) { // the person did one of the coordinator's suggestions
