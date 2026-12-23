@@ -413,11 +413,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const readGiven = (pid, runId) => { try { const g = JSON.parse(fs.readFileSync(givenFile(pid, runId), 'utf8')); return Array.isArray(g?.list) ? g : null; } catch { return null; } };
   // The verdict a cut-off run had written, or null: { first, over: the run's record says it had ended }. One that still
   // misses what Test Lab asks for (a bug's id, what was not tested, what a pass covers) is no whole one: that run goes on.
-  // So does a pass whose given list was never saved (a full disk): there is nothing to hold it against.
+  // So does a pass whose given list was never saved (a full disk, an earlier Test Lab): there is nothing to hold it
+  // against. Another verdict without that list is used, and waits for the person.
   function wholeVerdict(pid, run, auto) {
     const v = readVerdict(firstFile(pid, run.id)) ?? readVerdict(path.join(dir, pid, 'out', run.id, 'verdict.json')); if (!v || (auto && !saysGaps(v)) || (v.verdict === 'pass' && (!saysChecked(v) || !readGiven(pid, run.id))) || (Array.isArray(v.bugs) ? v.bugs : []).some((b) => b?.title && !defectNo(b.id))) return null;
     let last = null; try { last = fs.readFileSync(eventsFile(pid, run.id), 'utf8').split('\n').filter((l) => /"kind":"(turn|say|tool)"/.test(l)).at(-1); } catch { /* no record */ }
-    let e = null; try { e = JSON.parse(last); } catch { /* cut off, or none */ } return { first: v, over: e?.kind === 'turn' && e.ok === true };
+    let e = null; try { e = JSON.parse(last); } catch { /* cut off, or none */ } return { first: v, over: e?.kind === 'turn' && e.ok === true && !!readGiven(pid, run.id) };
   }
   // a run that was in flight when the app closed did not finish; this start says so, once per run (it is marked now,
   // so the next start does not tell again)
