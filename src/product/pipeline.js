@@ -572,6 +572,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const checks = checksState(project); const off = checksOff(checks); if (off) { noteHeld(pid, key, off); askChecks(pid, project, off); return { ok: false, held: true, error: off }; }
+    if (Object.keys(load(pid).told).some((k) => k.startsWith('checks:'))) update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; }); // as they were, or looked at: a next change is told again
     const jira = jiraFor(project);
     let issue;
     try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
@@ -1082,6 +1083,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   async function stands(project, st, t, see) {
     const held = holder(t.key); if (held) return { cause: 'held', reason: held }; const w = t.wait;
     const full = see.limit; if (full) return { cause: 'limit', reason: limitText(full) };
+    const off = see.checks(); if (off) return { cause: 'checks', reason: off };
     if (w?.cause === 'network' && !(await see.online()) && Date.now() - Date.parse(w.since) < T.blind) return { cause: 'network', reason: w.reason };
     const need = phones.on() ? needFor(project, t, stageOf(project, t.stage ?? 'main')) : null;
     if (need) { const own = live.get(project.id)?.runId; const no = phones.inUse(need.phones, (h) => h === own) ?? phones.off(need.phones, await see.adb()); if (no) return no; }
@@ -1094,7 +1096,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const same = w?.cause === why.cause && w.udid === why.udid; const back = w?.cause === 'answered' || w?.cause === 'closed' ? { said: w.said, grants: w.grants, from: w.from ?? w.cause } : { said: w?.said, grants: w?.grants, from: w?.from };
       update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'queued') { x.error = why.reason; x.wait = { ...JSON.parse(JSON.stringify(back)), cause: why.cause, ...(why.udid ? { udid: why.udid } : {}), reason: why.reason, resume: !!w?.resume, tries: w?.tries ?? 0, looks: w?.looks ?? 0, spent: w?.spent ?? 0, told: same ? !!w.told : false, since: same ? w.since : now(), ...(w?.nextAt ? { nextAt: w.nextAt } : {}) }; } });
     }
-    if (why.cause !== 'limit') tellWait(pid, key); // told once for all of them when it was reached
+    if (why.cause !== 'limit' && why.cause !== 'checks') tellWait(pid, key); // told once for all of them when it was reached
   }
   // The queue of one project: every waiting ticket shows why it waits; the first that can start does. While a run waits
   // for the person and another ticket could start, or it has a phone others may need, that run is set aside with its question. Where the coordinator picks the
@@ -1104,10 +1106,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pumping.has(pid) || closed) return; pumping.add(pid);
     try {
       await ready; const project = projects.get(pid); const st = load(pid); const co = autoOf(project); if (!project || !autoOn(pid) || closed) return;
-      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil() }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
+      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil(), checks: (() => { let v; return () => (v ??= { off: checksOff(checksState(project)) }).off; })() }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
       const first = (t) => (t.wait?.cause === 'answered' || t.wait?.from === 'answered' ? 0 : 1); let next = null;
       for (const t of Object.values(st.tickets).filter((x) => x.state === 'queued' && (!co || x.wait?.resume)).sort((a, b) => first(a) - first(b) || String(a.queuedAt).localeCompare(String(b.queuedAt)))) {
-        const why = await stands(project, st, t, see); if (closed) return; if (why) noteWait(pid, t.key, why); else next ??= t.key;
+        const why = await stands(project, st, t, see); if (closed) return; if (why?.cause === 'checks') askChecks(pid, project, why.reason); if (why) noteWait(pid, t.key, why); else next ??= t.key;
       }
       const slot = live.get(pid);
       if (slot) { if ((next || slot.desk.holds().length) && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }

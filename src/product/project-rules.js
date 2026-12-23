@@ -73,8 +73,8 @@ function expertParts(r) {
 // ---- which checks there are, and the files they are made of ----
 const canon = (x) => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x);
 const CODE = /\.(sh|bash|zsh|js|cjs|mjs|ts|cts|mts|py|rb|pl|php)$/i; const DATA = /\.(json|jsonc|ya?ml|toml|ini|txt|csv|list|conf|cfg)$/i;
-// Files a run writes as its work, and notes: read by a check perhaps, but not pinned, or every run would ask again
-const WORK = (rel) => /\.mdx?$/i.test(rel) || rel.split('/').slice(0, -1).some((d) => /^(tests?|e2e|specs?|__tests__|docs?|evidence)$/i.test(d) || (d.startsWith('.') && d !== '.claude'));
+// Files a run writes as its work, notes and logs: read by a check perhaps, but not pinned, or every run would ask again
+const WORK = (rel) => /\.(mdx?|log)$/i.test(rel) || rel.split('/').slice(0, -1).some((d) => /^(tests?|e2e|specs?|__tests__|docs?|evidence)$/i.test(d) || (d.startsWith('.') && d !== '.claude'));
 const wordsOf = (command) => (command.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&()<>"'\\])+/g) ?? []).map((w) => w.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g, (_, a, b, c) => a ?? b ?? c));
 const ROOTVAR = /^\$(\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR(?![A-Za-z0-9_]))\/?/;
 const uncomment = (name, text) => (/\.(js|cjs|mjs|ts|cts|mts|php)$/i.test(name) ? text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1') : DATA.test(name) ? text : text.replace(/(^|\s)#[^\n]*/g, '$1'));
@@ -167,7 +167,8 @@ function look(repo) {
 const WORKDIR = (rel) => /^(tests?|e2e|specs?|docs?)$/i.test(rel); // a check kept right in tests/: the folder is the suite itself
 
 const HOW = { changed: 'changed', added: 'new', gone: 'removed' };
-const printOf = (pin, rules = null) => sha(JSON.stringify(canon({ pin, rules: rules?.sha ?? null })));
+// what the person saw, in one line: the click that turns this on names it, and it must still be so
+const printOf = (pin) => sha(JSON.stringify(canon(pin)));
 // What is different from what the person saw: [{ file, how }]
 function changes(pin, now) {
   if (!pin || pin.root !== now.root) return [{ file: 'the project folder', how: 'changed' }]; const out = [];
@@ -278,4 +279,10 @@ function createChecks({ repo, pin, own = [], env = null, limitMs = null, deadlin
   return { judge: async (h) => { try { return await judge(h); } catch (err) { say({ what: 'failed', check: null, tool: h?.tool_name, text: 'Test Lab could not run the checks', agent: null, stopped: true }); return { deny: `The project's own checks could not be run (${plain(err?.message, 200)}), so this did not run.` }; } }, names: () => checks.map((c) => c.name), unused: () => start.unused.length, changed: () => last.changed, state: () => last, stop() { over = true; for (const g of [...going]) g.end({ failed: 'the run has ended' }); } };
 }
 
-module.exports = { readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, createChecks, hookEnv, MAX_RULES };
+// What the window shows before the click: no file's content, only what would run and on what it rests
+function preview(repo) {
+  const now = look(repo); const r = readRules(repo);
+  return { rules: r ? { file: r.file, chars: r.chars ?? 0, cut: !!r.cut, problem: r.problem ?? null } : null, checks: now.checks.map((c) => ({ name: c.name, on: c.matcher && c.matcher !== '*' ? plain(c.matcher, 120) : 'every action', command: plain(c.command, 400) })), unused: now.unused.map((u) => ({ why: u.why, command: u.command ?? '' })), files: now.files, loose: now.loose, problems: now.problems, print: printOf(now.pin) };
+}
+
+module.exports = { preview, readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, createChecks, hookEnv, MAX_RULES };

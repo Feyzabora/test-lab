@@ -11,7 +11,7 @@ const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
-const { createGithub } = require('./github');
+const { createGithub } = require('./github'); const PR = require('./project-rules');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 
@@ -131,9 +131,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, node, npm, git };
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
-    const before = project.id ? projects.get(String(project.id)) : null;
-    const r = projects.save(project, { permissions });
+  // The project's own rules and checks: what they are now, for the person to look at before the click (Settings, the setup)
+  ipcMain.handle('studio-rules-look', safe(({ pid = null, repo = null } = {}) => { const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; return { ok: true, ...PR.preview(at) }; }));
+  // the pin for that click: of what is there now, and only when it is what the person saw
+  const pinFor = (repo, print) => { const now = PR.look(repo); if (now.problems.length) return { error: now.problems[0] }; if (!print || PR.printOf(now.pin) !== print) return { error: 'The project\'s checks changed while you were looking. Look at them again.' }; return { pin: now.pin }; };
+  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
+    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error] };
+    const r = projects.save(project, { permissions, pin: rules?.pin ?? null });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
@@ -153,13 +157,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine', on }. Nothing that waits is sent by it.
-  ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine' | 'rules', on }; 'rules' also names what the person saw. Nothing that waits is sent by it.
+  ipcMain.handle('studio-save-permission', safe(({ pid, action, on, print = null }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
-    const r = projects.setPermissions(p.id, { [action]: on });
+    const rules = action === 'rules' && on ? pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error };
+    const r = projects.setPermissions(p.id, { [action]: on }, { pin: rules?.pin ?? null });
     if (!r.ok) return r;
-    onProjectsChanged();
+    onProjectsChanged(); if (action === 'rules') setImmediate(() => pipeline.tick()); // tickets that waited for this answer
     return { ok: true, project: pub(r.project) };
   }));
   // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on

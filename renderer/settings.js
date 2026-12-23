@@ -5,7 +5,9 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, rules: null, checks: null }); loadNotify(); await loadAppInfo(); seedQueries(); await loadChecks(); await reloadSheet(); loadStatuses(); }
+// whether the project's own checks are still as the person turned them on
+async function loadChecks() { const p = sheetProject(); if (!p) return; const s = await window.lab.studio.status(p.id).catch(() => null); sheet.checks = { [p.id]: s?.checks ?? null }; }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} }; }
@@ -133,7 +135,8 @@ function permissionsHtml() {
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits for you.</p>
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
-    <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
+    <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}
+    ${rulesRow({ on: on.rules, state: sheet.checks?.[p.id], ...sheet.rules }, 'sheet')}</section>`;
 }
 const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
 const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
@@ -264,6 +267,20 @@ document.addEventListener('click', async (e) => {
   if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
   renderSheet();
   if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
+});
+// the project's own rules and checks, here and in the setup: look first, then the click that turns them on names what was seen
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-rules]'); if (!b) return; const setup = b.dataset.rulesAt === 'setup'; const x = setup ? studio.builder : null; const p = setup ? null : sheetProject(); if (setup ? !x : !p) return;
+  const o = setup ? (x.rules ??= {}) : (sheet.rules ??= {}); if (o.busy) return; const act = b.dataset.rules; const S = window.lab.studio; const draw = () => { if (setup) renderStudio(); else renderSheet(); };
+  o.note = null; o.busy = true; draw();
+  try {
+    if (act === 'cancel') o.look = null;
+    else if (act === 'look') { const r = await S.rulesLook(setup ? { repo: x.repo } : { pid: p.id }); if (r.ok) o.look = r; else o.note = r.error; }
+    else if (setup) { x.perms.rules = act === 'on'; x.permsTouched.rules = x.perms.rules; o.print = x.perms.rules ? o.look?.print : null; o.repo = x.perms.rules ? x.repo : null; o.look = null; o.state = null; }
+    else { const r = await S.savePermission({ pid: p.id, action: 'rules', on: act === 'on', print: o.look?.print ?? null }); if (r.ok) { o.look = null; sheet.projects = (await S.state()).projects ?? []; await loadChecks(); } else { o.note = r.error; if (act === 'on') { const again = await S.rulesLook({ pid: p.id }); o.look = again.ok ? again : null; } } }
+  } finally { o.busy = false; }
+  draw(); (document.querySelector(act === 'look' ? `[data-rules-row="${b.dataset.rulesAt}"] [data-rules-look] button` : `#rules-${b.dataset.rulesAt}`))?.focus({ preventScroll: true });
+  if (!setup && typeof loadStudio === 'function' && act !== 'look' && act !== 'cancel') { await loadStudio(); renderStudio(); }
 });
 // "file them as tickets": the project's practice changes, from the next run on
 document.addEventListener('click', async (e) => {

@@ -4,7 +4,7 @@
 // plain line. Loaded by the window (a plain script) and by the product checks (CommonJS).
 (function (root) {
   const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-  const KNOWN = new Set(['you', 'status', 'say', 'note', 'task', 'tool', 'tool-result', 'turn', 'error', 'question', 'permission', 'request-closed']);
+  const KNOWN = new Set(['you', 'status', 'say', 'note', 'task', 'tool', 'tool-result', 'turn', 'error', 'question', 'permission', 'request-closed', 'check']);
   // which plain step an event starts, or null when it belongs to the step already open
   function stepOf(e) {
     if (!KNOWN.has(e.kind)) return 'Working on the ticket';

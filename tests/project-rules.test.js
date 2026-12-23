@@ -91,6 +91,7 @@ const one = async (repo, h, o) => { const c = checksOf(repo, o); const r = await
     assert.deepEqual(ch('gates/hooks/new.sh', 'x'), [{ file: 'gates/hooks/new.sh', how: 'added' }]); assert.deepEqual(ch('scripts/orders.json', null), [{ file: 'scripts/orders.json', how: 'gone' }]); assert.deepEqual(ch('tests/data/pages.json', '{"a":1}'), [], 'what a run writes is not pinned');
     assert.deepEqual(ch('.claude/settings.local.json', settings(hook('Bash', 'true'))), [{ file: '.claude/settings.local.json', how: 'added' }]); assert.deepEqual(ch('.claude/settings.local.json', { permissions: { allow: ['Bash'] } }), [], 'only the hooks of a settings file count, so an allow rule is neither read nor asked about');
     assert.deepEqual(ch('.claude/settings.json', { ...settings(hook('Bash', `${NODE}order.cjs`)), permissions: { allow: ['Bash(*)'] } }), []); assert(ch('.claude/settings.json', { ...settings(hook('Bash', `${NODE}order.cjs`)), disableAllHooks: true }).some((x) => x.file === '.claude/settings.json'));
+    { const p = project({ 'gates/hooks/order.cjs': `require('fs').appendFileSync('gate.log', 'x'); ${GATE}` }); const pin = pinOf(p); put(p, { 'gate.log': 'x' }); assert.deepEqual(R.changes(pin, R.look(p)), [], 'a log it writes asks nothing'); }
     assert.deepEqual(R.changes({ ...s.pin, root: '/elsewhere' }, R.look(repo)), [{ file: 'the project folder', how: 'changed' }]);
     console.log('R6 pinned by content: the hooks in the settings, the hook folder, what they load, the lists they read');
   }

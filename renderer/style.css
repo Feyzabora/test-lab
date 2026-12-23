@@ -765,3 +765,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
 .s-bug > summary:has(.s-bug-hold) .grow { display: none; }
 .s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }
+
+/* the project's own rules and checks: the switch, and what it would use */
+.prules { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0 6px; max-width: 860px; } .prules > .toggle { flex: none; width: 74px; } .prules > div { min-width: 0; }
+.prules-look { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; } .prules-look ul { margin: 0; padding-left: 18px; } .prules-look code { overflow-wrap: anywhere; }
+[data-checks] .pw { overflow-wrap: anywhere; white-space: pre-wrap; }

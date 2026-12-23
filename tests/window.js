@@ -120,8 +120,8 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
+  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'rules', 'auto-run'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'rules', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
@@ -146,6 +146,15 @@ function electronBin() {
       const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { delete p.workflow.permissions; p.workflow.posting = 'auto'; p.notes = '[fake:fail] [fake:confirmed]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; p.workflow.posts = { comment: true, defects: true, move: true, pr: false }; p.workflow.onFail = 'Rework'; p.practices.defects = { ...p.practices.defects, mode: 'comment', issueType: 'Rework' }; } fs.writeFileSync(pf, JSON.stringify(pj));
       const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v));
       extra.permissions = { TEST_LAB_USERDATA: to };
+    }
+    // the project's own rules and checks: its own copy of the project, with a folder that has some
+    if (step === 'rules') {
+      const to = path.join(T, 'userdata-rules'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— rules\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
+      const own = path.join(T, 'rules', 'repo'); const put = (f, x) => { const at = path.join(own, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, typeof x === 'string' ? x : JSON.stringify(x)); };
+      put('CLAUDE.md', '# Rules\n\nNever order twice.\n'); put('playwright.config.ts', ''); put('scripts/orders.json', { specs: ['uk/pay.spec.ts'] }); put('.claude/settings.json', { permissions: { allow: ['Bash(*)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR"/gates/hooks/order.cjs # <b>bold</b>' }] }] } });
+      put('gates/hooks/order.cjs', "const fs = require('fs'); const root = process.env.CLAUDE_PROJECT_DIR; fs.writeFileSync(root + '/ran.log', 'ran'); JSON.parse(fs.readFileSync(root + '/scripts/orders.json', 'utf8'));\nif (/--project=uk/.test(JSON.parse(fs.readFileSync(0, 'utf8')).tool_input.command)) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[orders] this places an order' } }));\n");
+      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { p.repo = own; p.notes = '[fake:checks]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; } fs.writeFileSync(pf, JSON.stringify(pj)); extra.rules = { TEST_LAB_USERDATA: to };
     }
     // auto-run: its own copy of the project in its own workspace, one invented phone on a stand-in adb, and a coordinator
     // that is running already when Test Lab starts

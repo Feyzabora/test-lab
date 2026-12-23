@@ -49,7 +49,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', perms: Object.fromEntries([...PERMS, ROUTINE].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {},
+    notes: from?.notes ?? '', perms: Object.fromEntries([...PERMS, ROUTINE, ['rules']].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {}, rules: { state: from && from.id === studio.pid ? studio.status?.checks ?? null : null },
     agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
@@ -373,11 +373,11 @@ function permsStep(b) {
   const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}${rulesRow({ on: b.perms.rules, ...b.rules }, 'setup')}</section>`;
 }
 function permsSummary(b) {
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li><li data-perms="rules"><b>The project's own rules and safety checks:</b> ${b.perms.rules ? 'used in every run; its check scripts run on this computer and can only refuse' : 'not used'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -526,6 +526,7 @@ async function discover() {
 // Work on the builder that asked: the person may have closed or replaced it while the answer was on its way.
 async function inspectRepo(b = studio.builder) {
   if (!b) return;
+  if (b.rules.repo && b.rules.repo !== b.repo) { b.rules = {}; b.perms.rules = false; delete b.permsTouched.rules; } else b.rules.look = null; // what was turned on was another folder's
   const info = await S().repoDiscover(b.repo);
   if (studio.builder !== b) return;
   b.repoInfo = info;
@@ -574,7 +575,7 @@ async function createProject() {
   practices.defects.labels = b.labelsText.split(',').map((x) => x.trim()).filter(Boolean);
   practices.preMerge.codeRepos = b.codeReposText.split('\n').map((x) => x.trim()).filter(Boolean);
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
-  const r = await S().saveProject({ permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  const r = await S().saveProject({ rulesPrint: b.rules.print ?? null, permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
   studio.busy = null;
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
@@ -595,7 +596,7 @@ function requestHtml(q) {
     return `<div class="q">${got != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn ${got === o.label ? 'primary' : ''}" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (got != null && !x.options.some((o) => o.label === got) ? got : ''))}" placeholder="or type your answer"><button class="btn ${got != null && !x.options.some((o) => o.label === got) ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
   }).join('')}${progress}</div>`;
 }
-const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
+const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'], check: ['task', 'project check'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
@@ -619,6 +620,7 @@ function eventHtml(e) {
   if (e.kind === 'you' && e.system && !studio.showTools) return `<div class="ev you"><span class="who">test lab</span><span class="faint">${esc(ago(e.at))}</span><div class="tx dim">Started the run with the ticket, environments and accounts. <span class="faint">(show commands to read the full brief)</span></div></div>`;
   const [cls, who] = EV[e.kind] ?? ['task', e.kind];
   const name = e.kind === 'task' ? `${e.agent ?? 'expert'} ${e.state}` : e.kind === 'tool' ? (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : e.tool.replace(/^mcp__.*__/, '')) : e.agent ? e.agent : who;
+  if (e.kind === 'check') return `<div class="ev task"><span class="who">project check</span><span class="faint">${esc(ago(e.at))}</span><div class="tx">${esc(`${e.what === 'refused' ? 'refused' : e.what === 'failed' ? `gave no answer${e.stopped ? ', so it did not run' : ''}` : e.what === 'changed' ? 'the checks changed' : 'said'} (${e.agent ?? 'coordinator'}${e.check ? `, ${e.check}` : ''}): ${e.text ?? ''}`)}</div></div>`;
   const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
   return `<div class="ev ${cls}"><span class="who">${esc(name)}</span><span class="faint">${esc(ago(e.at))}</span>${body}</div>`;
 }
@@ -729,6 +731,14 @@ function waitingHtml(t) {
 // What it leaves to the person: listed with its verdict instead of asked
 function decisionsHtml(t) { const l = (t.runs ?? []).at(-1)?.decisions ?? []; return l.length ? `<section class="s-answers" data-decisions aria-label="For you to decide"><h3>For you to decide · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
+// The project's own rules a run had, and what its checks did: refused, could not answer, changed; each thing once
+function checksHtmlOf(t) {
+  const run = (t.runs ?? []).at(-1); if (!run?.rules) return ''; const r = run.rules; const chain = []; for (let x = run; x && !chain.includes(x); x = t.runs.find((y) => y.id === x.resumedFrom)) chain.push(x);
+  const all = new Map(); for (const x of chain.reverse().flatMap((y) => y.refusals ?? [])) { const k = JSON.stringify([x.what, x.check, x.text, x.stopped]); const was = all.get(k); if (was) { was.n += x.n; was.who = [...new Set([...was.who, ...x.who])]; } else all.set(k, { ...x }); }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`; const words = { refused: () => 'Refused', failed: (x) => (x.stopped ? 'No answer, so the command did not run' : 'No answer, and it went on'), changed: (x) => (x.stopped ? 'Checks changed, so commands stopped' : 'Checks changed'), note: () => 'Said by the check' };
+  const had = [r.file ? `${r.file} (${r.chars.toLocaleString('en')} characters${r.cut ? ', cut' : ''})` : r.problem ? `no rules: ${r.problem}` : 'no CLAUDE.md', r.checks.length ? `${plural(r.checks.length, 'check')}: ${r.checks.join(', ')}` : 'no checks', r.unused ? `${plural(r.unused, 'check')} Test Lab cannot use` : null].filter(Boolean).join(' · ');
+  return `<section class="s-answers" data-checks aria-label="The project's own rules"><h3>The project's own rules in this run</h3><div class="dim" data-checks-had>${esc(had)}</div>${[...all.values()].map((x) => `<div class="pw" data-check="${esc(x.what)}"><b>${esc(words[x.what]?.(x) ?? x.what)}</b>${x.check ? ` · ${esc(x.check)}` : ''}: ${esc(x.text)} <span class="faint">${esc(x.who.join(', '))}${x.n > 1 ? ` · ${x.n} times` : ''}</span></div>`).join('')}</section>`;
+}
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
   const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
@@ -788,7 +798,7 @@ function overviewHtml(t, active, canRun) {
     : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
   const pin = pinHtml(t, active);
   return `${runRowHtml(t, active, canRun)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}${checksHtmlOf(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
