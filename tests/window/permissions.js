@@ -2,11 +2,12 @@
 // Permissions, a run's draft with part of it done, "run setup again". The project comes from an earlier Test Lab that
 // posted automatically (tests/window.js seeds it), so the upgrade is seen here too.
 const fs = require('node:fs'); const path = require('node:path');
+const { capture } = require('./capture.js');
 module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `permissions-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const shot = async (name) => { await capture(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `permissions-${name}.png`), (await capture(win)).toPNG()); };
   const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
   const until = async (code, ms = 10_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(100); } throw new Error(`timed out: ${code.slice(0, 100)}`); };
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };

@@ -1,5 +1,6 @@
 // Driven by tests/window.js; fictional data only.
 const fs = require('node:fs'); const path = require('node:path');
+const { capture } = require('./capture.js');
 module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
@@ -122,7 +123,7 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=notify-system]').click()`); await wait(300);
       log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
       if (!(global.testLabOpened ?? []).includes(process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('the system\'s notification settings were not opened');
-      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await capture(win)).toPNG());
       // a notification's click brings what it is about to the front, over whatever was open (here Settings)
       if (!(await js('!!sheet.mode'))) throw new Error('Settings is not open before the click');
       const before = (global.testLabNotifications ?? []).length;
@@ -132,10 +133,10 @@ module.exports = (win, app) => {
       upd.emit('click'); await wait(500);
       const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
       log('17g update notification clicked with Settings open →', JSON.stringify(front));
-      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await capture(win)).toPNG());
       if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });
-  const shot = async (name) => { try { fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `settings-${name}.png`), (await win.webContents.capturePage()).toPNG()); } catch { /* none */ } };
+  const shot = async (name) => { try { fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `settings-${name}.png`), (await capture(win)).toPNG()); } catch { /* none */ } };
 };
