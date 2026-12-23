@@ -662,7 +662,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // the project's rules for this run, read once: every expert gets the text the coordinator got
     let guard = null; const theirs = checks ? PR.readRules(project.repo) : null;
     if (checks) {
-      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
+      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { if (e.what === 'changed' && checks.changed.length && e.text === PR.changedText(checks.changed)) return; /* so before the run: said with its rules */ const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
       const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused(), ...(checks.changed.length ? { changed: checks.changed.slice(0, 20).map((x) => PR.changedText([x])), approvedAt: project.workflow.permissions.since.rules } : {}) }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
     }
     const pm = project.practices.preMerge;
