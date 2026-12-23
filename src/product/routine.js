@@ -64,16 +64,19 @@ const shared = (a, b) => { const y = [...content(b)]; return [...content(a)].fil
 const line = (s, n = 300) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
 // hide(s): the text without its secrets. A line that is cut is cut from that, so that half a secret never passes the check
 // the draft goes through; the reasons never have one.
+// Whether a verdict says what was not tested: a list, empty or with something said in every entry. A plain sentence counts.
+const gapOf = (x) => (typeof x === 'string' ? { what: x } : x); const NOTHING = /^\W*(none|nothing|n\/?a)?\W*$/i;
+const saysGaps = (v) => Array.isArray(v?.notTested) && v.notTested.every((x) => typeof gapOf(x)?.what === 'string' && !!gapOf(x).what.trim());
 function gapsOf(answers, v, issue = '', hide = (s) => s) {
   const full = (s) => (line(s, 1e6).length <= 300 ? line(s) : line(hide(String(s))));
-  const lines = []; const holds = []; const count = {}; const pass = v?.verdict === 'pass'; const named = (Array.isArray(v?.notTested) ? v.notTested : []).filter((x) => x && typeof x === 'object' && typeof x.what === 'string' && content(x.what).size); const used = new Set();
+  const lines = []; const holds = []; const count = {}; const pass = v?.verdict === 'pass'; const named = (Array.isArray(v?.notTested) ? v.notTested : []).map(gapOf).filter((x) => typeof x?.what === 'string' && !NOTHING.test(x.what)); const used = new Set();
   for (const a of answers) {
     if (!KINDS.find((k) => k.id === a.kind)?.gap) continue; const id = `${a.kind}-${(count[a.kind] = (count[a.kind] ?? 0) + 1)}`; const e = named.find((x) => x.question === id && !used.has(x)); if (e) used.add(e);
-    if (!e || shared(e.what, a.said) < Math.min(2, content(e.what).size)) { lines.push(full(a.said)); holds.push(e ? `For the question ${id}, which Test Lab answered by itself, the verdict names something else ("${line(hide(e.what), 120)}") than the run had said: "${line(hide(a.said ?? ''), 200)}".` : `The verdict does not say what was left open after the question ${id}, which Test Lab answered by itself. The run had said: "${line(hide(a.said ?? ''), 200)}".`); continue; }
+    if (!e || !content(e.what).size || shared(e.what, a.said) < Math.min(2, content(e.what).size)) { lines.push(full(a.said)); holds.push(e ? `For the question ${id}, which Test Lab answered by itself, the verdict names something else ("${line(hide(e.what), 120)}") than the run had said: "${line(hide(a.said ?? ''), 200)}".` : `The verdict does not say what was left open after the question ${id}, which Test Lab answered by itself. The run had said: "${line(hide(a.said ?? ''), 200)}".`); continue; }
     lines.push(full(e.what)); if (!pass) continue; const size = content(e.what).size;
     if (a.kind === 'other-scenarios') holds.push(`This pass leaves a scenario open: ${line(hide(e.what), 200)}.`); else if (e.criterion === true || (size && shared(e.what, issue) >= Math.max(1, size * 0.6))) holds.push(`This pass leaves out something the ticket asks for: ${line(hide(e.what), 200)}.`);
   }
-  for (const e of named) if (!used.has(e)) { lines.push(full(e.what)); if (pass && e.criterion === true) holds.push(`This pass leaves out something the ticket asks for: ${line(hide(e.what), 200)}.`); }
+  for (const e of named) if (!used.has(e)) { lines.push(full(e.what)); if (pass && e.criterion !== false) holds.push(e.criterion === true ? `This pass leaves out something the ticket asks for: ${line(hide(e.what), 200)}.` : `This pass leaves something out and does not say whether the ticket asks for it: ${line(hide(e.what), 200)}.`); }
   return { lines: [...new Set(lines)], holds };
 }
-module.exports = { gapsOf, routineAnswer, routineBrief, keptSubject, KINDS };
+module.exports = { gapsOf, saysGaps, routineAnswer, routineBrief, keptSubject, KINDS };

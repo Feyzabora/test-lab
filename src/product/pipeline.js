@@ -10,7 +10,7 @@ const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, routineOn, ACTIONS } = require('./projects');
 const { needOf } = require('./device');
 const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place');
-const { routineAnswer, routineBrief, keptSubject, gapsOf } = require('./routine');
+const { routineAnswer, routineBrief, keptSubject, gapsOf, saysGaps } = require('./routine');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
@@ -283,7 +283,7 @@ function verdictChanges(a, b, hide = (x) => x) {
   const A = Array.isArray(a.bugs) ? a.bugs : []; const B = Array.isArray(b.bugs) ? b.bugs : [];
   if (A.length !== B.length) out.push(`${plural(A.length, 'bug')}, then ${B.length}`);
   else A.forEach((x, i) => { for (const k of keys(x, B[i])) if (!same(x?.[k], B[i]?.[k]) && !(k === 'id' && !defectNo(x?.id))) out.push(`${FIELD_WORDS[k] ?? k} of bug ${i + 1} is now "${short(B[i]?.[k])}"`); });
-  for (const k of keys(a, b)) if (!['verdict', 'bugs'].includes(k) && !same(a[k], b[k])) out.push(`${FIELD_WORDS[k] ?? k} is now "${short(b[k])}"`);
+  for (const k of keys(a, b)) if (!['verdict', 'bugs'].includes(k) && !same(a[k], b[k]) && !(k === 'notTested' && !saysGaps(a))) out.push(`${FIELD_WORDS[k] ?? k} is now "${short(b[k])}"`);
   return out;
 }
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -492,13 +492,15 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       t.tried = null; if (valid) delete st.told.network;
       if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : slot.limited ? `${limitText(slot.limited).split('. ')[0]}; it resets later. ▶ continues the run where it stopped.` : failure || 'The run ended without a verdict.'; return; }
       const mask = masker(secretsOf(project)); const known = knownIn(project);
-      const changed = first && failure && !['stop', 'pause'].includes(slot.stopped) ? ['The run had already given its verdict and was stopped, or broke off, before it had added the missing defect ids, so it waits for you.'] : [];
+      const changed = first && failure && !['stop', 'pause'].includes(slot.stopped) ? ['The run had already given its verdict and was stopped, or broke off, before it had added what was missing, so it waits for you.'] : [];
       if (slot.stopped === 'stop' || slot.stopped === 'pause') changed.push(`You ${paused ? 'paused' : 'stopped'} this run after it had written its verdict, so nothing goes out by itself.`);
       if (first && last) {
         const differs = verdictChanges(maskDeep(mask, first), maskDeep(mask, last), (x) => hideSecrets(x, known));
-        if (differs.length) changed.push(`The run had already given its verdict; after that it may only add missing defect ids, but its second answer changed more. The first verdict stands and waits for you. Different: ${differs.join('; ')}.`);
+        if (differs.length) changed.push(`The run had already given its verdict; after that it may only add what was missing, but its second answer changed more. The first verdict stands and waits for you. Different: ${differs.join('; ')}.`);
         else v = { ...first, bugs: (Array.isArray(first.bugs) ? first.bugs : []).map((b, i) => (b && !defectNo(b.id) && defectNo(last.bugs[i]?.id) ? { ...b, id: last.bugs[i].id } : b)) };
+        if (!saysGaps(first) && saysGaps(last)) v = { ...v, notTested: last.notTested }; // more that is open never makes a verdict better than it was
       }
+      if ((slot.auto || autoOn(pid)) && !saysGaps(v)) changed.push('The verdict does not say what was not tested, not even that it was nothing.');
       v = maskDeep(mask, v);
       const assumed = (Array.isArray(v.assumptions) ? v.assumptions : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(x.trim(), 400)); if (assumed.length && run) run.assumptions = assumed;
       // what the run leaves to the person: shown on the ticket, not in the comment; a pass, or a blocked, does not go out before they saw it
@@ -593,7 +595,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (closed) return giveUp('Test Lab is closing');
     try { fs.mkdirSync(outDir, { recursive: true }); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true }); } catch (err) { return giveUp(err.message); }
     const outFile = path.join(outDir, 'verdict.json');
-    slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, desk, first: null, issueText: `${issue.summary}\n${issue.description ?? ''}` };
+    slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, desk, first: null, auto: autoOn(pid), issueText: `${issue.summary}\n${issue.description ?? ''}` };
     // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
     // person's own new question, and gets a verdict of its own.
     if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? (before.open ? null : readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json'))); slot.askedIds = false; if (slot.first) keepFirst(pid, runId, slot.first); }
@@ -629,9 +631,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         // a bug without its defect id can never be matched to its confirmation: asked for once, and only ids are taken from
         // the answer (finishRun)
         const v = readVerdict(outFile); const bare = (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
-        if (!bare.length) return { finish: true };
+        const gaps = !!v && (slot.auto || autoOn(pid)) && !saysGaps(v); // with auto-run on, what was not tested is part of every verdict
+        if (!bare.length && !gaps) return { finish: true };
         slot.askedIds = true; if (!slot.first) { slot.first = v; keepFirst(pid, runId, v); }
-        return { say: `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/ and write the verdict file at ${outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.` };
+        const ids = bare.length ? `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself.` : null;
+        const open = gaps ? 'The verdict file does not say what was not tested. Add the key "notTested": a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, or an empty list when nothing was left out. Say what is true: a gap you name is no fault.' : null;
+        return { say: `${[ids, open].filter(Boolean).join('\n\n')}\n\nWrite the verdict file at ${outFile} again with ${[ids ? 'those ids' : null, open ? 'that key' : null].filter(Boolean).join(' and ')} added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. Then end with the VERDICT line.` };
       }
       if (!turn.ok) return { finish: true };
       if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
