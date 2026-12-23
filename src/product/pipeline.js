@@ -63,7 +63,7 @@ const PURPOSE_BRIEF = {
   custom: 'Do what the team describes for this stage below.',
 };
 
-function practicesBrief(project) {
+function practicesBrief(project, auto = false) {
   const pr = project.practices; const out = [];
   const td = pr.testData;
   out.push({ existing: 'Test data: use the data and accounts that already exist on the environment. Do not create records others depend on, and do not delete anything.',
@@ -73,7 +73,7 @@ function practicesBrief(project) {
   if (td.notes) out.push(`About test data, the team says: ${td.notes}`);
   const cr = pr.credentials;
   if (cr.source === 'repo-env') out.push(`Credentials: the test accounts and settings for each environment are in the repository's env files (named per environment below). Load them from there; never print, log or copy their values.`);
-  if (cr.source === 'other') out.push(`Credentials: ${cr.note || 'ask the person where the test accounts are kept'}. Never print, log or copy their values.`);
+  if (cr.source === 'other') out.push(`Credentials: ${cr.note || (auto ? 'nobody has said where the test accounts are kept; without them, that is an open point for the owner' : 'ask the person where the test accounts are kept')}. Never print, log or copy their values.`);
   const d = pr.defects;
   out.push(d.mode === 'comment' ? 'Defects: the team reports them in the ticket comment. Describe each one in the comment and also list it under "bugs".'
     : `Defects: the team files each one as ${d.mode === 'subtask' ? `a "${d.issueType}" sub-task of the ticket` : `its own "${d.issueType}" issue, linked to the ticket`}. ${project.workflow?.permissions?.defects ? 'Test Lab files them, without the person reading them first while its bug permission is on, so each must stand on its own: one goes out only when this run recorded its independent confirmation (verdict "bug", with evidence that exists) and "id" names it; any other waits for the person' : 'Test Lab files them after the person approves'}; you list each under "bugs" with a title a developer understands at a glance and a body in the team's format. The comment names them briefly and does not repeat their steps.`);
@@ -85,18 +85,18 @@ function practicesBrief(project) {
   return out.map((l) => `- ${l}`).join('\n');
 }
 
-function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [] }) {
-  const pr = project.practices;
+function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], auto = false }) { // auto: auto-run is on, and what would be asked is listed with the verdict (autoBrief)
+  const pr = project.practices; const ask = (what, listed) => (auto ? listed : what);
   const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
-  const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
+  const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || ask('- none given: ask which environment to use', '- none given: use the one the repository or the ticket names for tests, never a live one; when there is none, that is an open point for the owner');
   const accts = project.accounts.map((a) => `- ${a.label}: username ${a.username}, password in the environment variable ${a.env}_PASSWORD`).join('\n') || (pr.credentials.source === 'keychain' ? '- none given' : '- see Credentials below');
   const props = (project.properties ?? []).map((x) => `- ${x.name}${x.description ? `: ${x.description}` : ''}${x.secret ? ' (secret: read it from the environment, never print, log or write its value)' : ''}`).join('\n');
   const earlier = history.map((h) => `- ${h.name}: ${h.verdict ?? 'no verdict'}${h.summary ? `: ${h.summary}` : ''}${h.bugs?.length ? `\n  defects reported: ${h.bugs.map((b) => `${b.key ? `${b.key} ` : ''}${b.title}`).join('; ')}` : ''}`).join('\n');
   const pm = pr.preMerge;
-  const preMerge = stage.purpose !== 'pre-merge' ? '' : `\nThe change:\n${prs.length ? prs.map((x) => `- ${x.url}${x.branch ? ` (branch ${x.branch})` : ''}${x.status ? `, ${x.status}` : ''}`).join('\n') : '- Jira shows no pull request for this ticket; find the branch from the ticket or ask.'}\n${
+  const preMerge = stage.purpose !== 'pre-merge' ? '' : `\nThe change:\n${prs.length ? prs.map((x) => `- ${x.url}${x.branch ? ` (branch ${x.branch})` : ''}${x.status ? `, ${x.status}` : ''}`).join('\n') : `- Jira shows no pull request for this ticket; find the branch from the ticket${ask(' or ask', '; when there is none, that is an open point for the owner')}.`}\n${
     pm.where === 'preview' ? `Test it on its preview environment: ${pm.previewUrl} (put the pull request's number in place of {number} and its branch in place of {branch}).`
-      : pm.where === 'local' ? `Run it on this computer from the code repositories ${pm.codeRepos.join(', ') || '(none given: ask)'}${pm.start ? ` with: ${pm.start}` : ''}. Check the branch out in a new git worktree under ${path.dirname(outFile)}; never switch, reset or change the person's own checkouts.`
-        : 'Ask the person where this change can be tested before it merges.'}\n`;
+      : pm.where === 'local' ? `Run it on this computer from the code repositories ${pm.codeRepos.join(', ') || ask('(none given: ask)', '(none given: an open point for the owner)')}${pm.start ? ` with: ${pm.start}` : ''}. Check the branch out in a new git worktree under ${path.dirname(outFile)}; never switch, reset or change the person's own checkouts.`
+        : ask('Ask the person where this change can be tested before it merges.', 'Nobody has said where this change can be tested before it merges: find it in the repository or the ticket, or list it as an open point for the owner.')}\n`;
   return `Verify Jira ticket ${issue.key} for the project "${project.name}". Stage: ${stage.name}.
 
 ${PURPOSE_BRIEF[stage.purpose] ?? PURPOSE_BRIEF.custom}${stage.instructions ? `\nThe team's instructions for this stage: ${stage.instructions}` : ''}
@@ -113,11 +113,11 @@ Test accounts:
 ${accts}
 ${props ? `\nIntegration settings, set as environment variables for this run and for anything it starts (tests, scripts, tools). Use them for the platforms they name; pass them on to the orchestrator in the context of delegate_qa by name only:\n${props}\n` : ''}
 How this team works:
-${practicesBrief(project)}
+${practicesBrief(project, auto)}
 ${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}
 Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
-2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
+2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. ${ask('Otherwise ask the person with AskUserQuestion.', 'Otherwise go on with everything it does not block, and list it in the verdict file as an open point for the owner ("ownerDecisions", below).')}
 3. When the hand-back is final, write the verdict file at: ${outFile}
    It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in .achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
@@ -128,12 +128,13 @@ Post nothing anywhere: no Jira comment, no issue, no pull request comment, no pu
 // With auto-run on the owner is usually away: the run decides what is its own to decide, and says so
 const autoBrief = (routine) => `
 
-Auto-run is on, so the owner may be away: ask as little as you can.
-- A choice this brief leaves to you, and that can be undone: take the safest option inside its rules, do not ask, and list it in the verdict file under one more key, "assumptions": a list of sentences, each saying what you chose and why. Test Lab shows them to the owner.
-- A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, sends or changes anything, or of which you are not sure: do not repeat it, ask; for an order, see the next line.
-- Orders and payments on a test environment: follow the project's own rules on what may be ordered and its order budget, and do not ask what they already allow. Ask only when they do not cover it, when it is over that budget, or for anything live. When an order failed or its result is unclear, look first whether it went through; every order counts towards the budget.
-- Never decide by yourself anything about a live environment, credentials or accounts, posting, git, deleting, the settings of a phone or this computer, or a permission, and never count something that was not tested, or a failed check, as good. Those are the owner's: ask.
-- An open question does not stop the run: note it, go on with every scenario and check it does not block, and ask all open points together, once, at the end.${routine ? `\n- ${routineBrief()}` : ''}`;
+Auto-run is on, so the owner may be away: do not wait for them. This goes before anything above, or earlier in this conversation, that tells you to put a question to a person.
+- A choice this brief leaves to you, and that can be undone: take the safest option inside its rules, and list it in the verdict file under one more key, "assumptions": a list of sentences, each saying what you chose and why. Test Lab shows them to the owner.
+- What is truly the owner's: do not put it as a question, because an open question hides your verdict. List it in the verdict file under "ownerDecisions": a list of sentences, each with what has to be decided, the options and the one you advise. Theirs is anything about a live environment, credentials or accounts, posting, git, deleting, the settings of a phone or this computer, or a permission. Never decide such a thing by yourself, and never count something that was not tested, or a failed check, as good.
+- An open point does not stop the run: add it to "ownerDecisions" and go on with every scenario and check it does not block. When nothing else can go on, hand back "blocked", with in the comment what was tested, what was decided and what it waits for.
+- Always name what you did not test, in the verdict file under "notTested": a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, empty when nothing was left out. Test Lab puts it in the comment. A pass that leaves out something the ticket asks for is not a clean pass, and waits for the owner.
+- A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, sends or changes anything, or of which you are not sure: do not repeat it, list it; for an order, see the next line.
+- Orders and payments on a test environment: follow the project's own rules on what may be ordered and its order budget; what they already allow needs no answer. An order is for the owner only when they do not cover it, when it is over that budget, or for anything live. When an order failed or its result is unclear, look first whether it went through; every order counts towards the budget.${routine ? `\n- ${routineBrief()}` : ''}`;
 
 const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop QA tool. You verify exactly one ticket, at one stage of the team's workflow, by delegating to the Achilles orchestrator through the delegate_qa tool, and you report through a verdict file. You never post to Jira, GitHub or any other outside service, and you never push. Passwords are in environment variables: use them through the variable, and never print them or write them into a file.
 
@@ -266,7 +267,7 @@ function holdOf(project, t) {
 }
 // What a run's second verdict says otherwise than its first, in words; [] when it only adds ids to bugs that had none.
 // Spacing, the order of the keys, and nothing written as "" or [] are no difference.
-const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
+const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', ownerDecisions: 'what it leaves to you', notTested: 'what was not tested', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
 function verdictChanges(a, b, hide = (x) => x) {
   const flat = (x) => { const y = typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, flat(x[k])]).filter(([, v]) => v !== undefined)) : x; return y === null || y === '' || (Array.isArray(y) && !y.length) ? undefined : y; };
   const same = (x, y) => JSON.stringify(flat(x)) === JSON.stringify(flat(y)); const keys = (x, y) => [...new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])];
@@ -493,6 +494,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
       v = maskDeep(mask, v);
       const assumed = (Array.isArray(v.assumptions) ? v.assumptions : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(x.trim(), 400)); if (assumed.length && run) run.assumptions = assumed;
+      // what the run leaves to the person: shown on the ticket, not in the comment; a pass, or a blocked, does not go out before they saw it
+      const decide = (Array.isArray(v.ownerDecisions) ? v.ownerDecisions : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(hideSecrets(x.trim(), known), 600)); if (decide.length && run) run.decisions = decide;
+      if (decide.length && v.verdict !== 'fail') changed.push(`The run leaves ${decide.length === 1 ? 'a decision' : `${decide.length} decisions`} to you: ${decide.map((x) => clip(x, 200)).join(' · ')}`);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what Test Lab answered by itself with "leave it open": in every comment, by Test Lab, and held when the verdict does not name it
@@ -634,7 +638,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${cutText(key, w)} Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
-        : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
+        : `${runPrompt({ project, issue, outFile, stage, history, prs, auto: autoOn(pid) })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       const prompt = `${main}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
     } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
@@ -662,7 +666,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // The run stops here and continues by itself later (w), or when the person has answered (parked).
   function cutRun(slot, w) { if (slot.stopped || slot.wait || !slot.handle) return; slot.stopped = 'wait'; slot.wait = { cause: w.cause, udid: w.udid, reason: w.reason }; slot.handle.stop().catch(() => {}); }
   function parkRun(slot) { if (slot.stopped || slot.wait) return; slot.stopped = 'park'; slot.parked = { at: now(), runId: slot.runId, requests: [...slot.requests.values()].map((x) => ({ ...x, id: `${slot.runId}:${x.id}` })) }; slot.handle.stop().catch(() => {}); }
-  const NOT_ANSWERED = 'Not answered. Ask it again if you still need it; do not decide it yourself.';
+  const NOT_ANSWERED = 'Not answered: it is still open. Do not decide it yourself.';
   // continued by the person with questions still open: the run is told which
   const unanswered = (p) => (p?.requests?.length ? `\n\nYou were waiting for the owner. What you asked, and what came of it:\n${p.requests.map((q) => (q.kind === 'permission' ? `- You asked to use ${q.tool}: ${q.text}\n  ${q.answer ? (q.answer.allow ? 'The owner allowed it; ask once more before you do it' : 'The owner said no; do not do it') : NOT_ANSWERED}` : q.questions.map((x) => `- You asked: ${x.question}\n  ${q.answer?.[x.question] ? `The owner answered: ${q.answer[x.question]}` : NOT_ANSWERED}`).join('\n'))).join('\n')}` : '');
   const cutText = (key, w) => ((w.from ?? w.cause) === 'answered'
