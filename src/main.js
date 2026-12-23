@@ -16,7 +16,7 @@ const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
 const { coordination, sessions: allSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
-const handover = require('./handover'); const { hideSecrets } = require('./product/secrets');
+const handover = require('./handover'); const { envSecrets } = require('./product/secrets');
 const coord = require('./coordinator');
 const legacy = require('./legacy');
 const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
@@ -412,11 +412,17 @@ async function attachSession(job) {
 }
 // Test Lab's own session instead of the attached one. The attached one is not stopped for it: the person does that.
 // notes: handover notes the person left for it (src/handover.js), or nothing
-const hideAll = (t) => { const v = product?.vault; const ps = product?.projects.all().projects ?? []; const held = () => (v ? v.names().filter((n) => !/^(permissions:|coordinator:)/.test(n)).map((n) => v.get(n)) : []); return [loopWorkspace(), ...ps.map((p) => p.repo)].filter(Boolean).reduce((x, repo) => require('./guided/scrub').createScrub({ repo, secrets: held })(x), hideSecrets(t)); };
+// Its text without a secret: the check that requests have, with the values of every project and of the folders the two
+// sessions work in, after the plain one for what this process holds itself. -> { text, lines, unread }
+const hideAll = (t) => {
+  const v = product?.vault; const dirs = [...new Set([loopWorkspace(), coordination(model).coordinator?.cwd].filter(Boolean))]; const held = () => (v ? v.names().filter((n) => !/^(permissions:|coordinator:)/.test(n)).map((n) => v.get(n)) : []); const unread = [];
+  const known = [...(product?.pipeline.secretsKnown(unread) ?? []), ...dirs.flatMap((d) => envSecrets(d, unread)), ...held().filter((x) => typeof x === 'string' && x.length >= 6).map((value) => ({ name: 'a kept secret', value }))]; const ps = product?.projects.all().projects ?? [];
+  const plain = (x) => [...new Set([...dirs, ...ps.map((p) => p.repo)].filter(Boolean))].reduce((y, repo) => require('./guided/scrub').createScrub({ repo, secrets: held })(y), x); return { ...handover.hideNotes(t, known, plain), unread: [...new Set(unread)] };
+};
 async function askHandover() {
   const c = coordination(model).coordinator; const dir = coordDir(); if (!c || c.owned !== false || !dir) return { ok: false, error: 'Only a session started outside Test Lab is asked for notes.' };
-  try { ensureCoordDir(); handover.forget(dir); } catch (err) { return { ok: false, error: `Its exchange folder cannot be used (${err.code ?? err.message}).` }; }
-  return sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: handover.askText(dir) });
+  const text = handover.askText(dir); try { ensureCoordDir(); handover.forget(dir); } catch (err) { return { ok: false, error: `Its exchange folder cannot be used (${err.code ?? err.message}).` }; }
+  return sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text });
 }
 async function startOwn(notes = null) {
   const cur = coordination(model).coordinator;
@@ -428,7 +434,7 @@ async function startOwn(notes = null) {
   if (!r.ok) return r;
   if (kept.request && old) try { handover.forget(old); } catch { /* it stays where it is */ }
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
-  return { ok: true, note: 'Test Lab started its own coordinator.' };
+  return { ok: true, note: `Test Lab started its own coordinator.${kept.lines ? ` ${handover.takenOut(kept.lines)}` : ''}` };
 }
 async function setWatcher(on) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on); coSeen = { at: 0, c: null }; tellAuto(); return r; }
 async function switchWatcher(on) {

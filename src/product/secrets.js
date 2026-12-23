@@ -195,10 +195,11 @@ function secretsIn(text, known = [], { until = Infinity, now = Date.now } = {}) 
 // a "key" that is itself a token (a long random run before "=") is not repeated
 const secretsNamed = (name) => name.length > 40 && randomish(name);
 // A text to show in a line or a notification: the values in it covered; all of it, when what is left still has one.
+const HIDDEN = '•••••• (not shown: it has a secret)';
 function hideSecrets(text, known = []) {
   if (typeof text !== 'string' || !secretsIn(text, known).length) return text;
   let t = text.replace(INVISIBLE, ''); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
-  return secretsIn(t, known).length ? '•••••• (not shown: it has a secret)' : t;
+  return secretsIn(t, known).length ? HIDDEN : t;
 }
 
 const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
@@ -262,4 +263,4 @@ function envSecrets(repo, unread = []) {
   return [...out].map(([value, name]) => ({ name, value }));
 }
 
-module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME, TEXT_FILE };
+module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, HIDDEN, IN_TIME, TEXT_FILE };

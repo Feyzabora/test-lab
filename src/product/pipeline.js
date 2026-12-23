@@ -1350,6 +1350,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   return {
+    // every project's secret values, to take them out of a text that is no project's own; never shown
+    secretsKnown: (unread) => projects.all().projects.flatMap((p) => { const k = knownIn(p); unread.push(...k.unread); return k; }),
     poll, run, ask, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote, requestUnread: requests.unread, leftovers: () => ready, isOn: (pid) => autoOn(pid),
     // The ticket assistant's place at the phones, for as long as one answer takes: the same lease, the same rules.
     desk(pid, key) {
