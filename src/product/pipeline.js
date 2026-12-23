@@ -485,6 +485,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // why a file is no evidence of a run that began at `since`, or null. A long video is not attached, but it is evidence.
   const badEvidence = (project, outDir, dirs, since) => (p) => {
     const f = path.isAbsolute(p) ? p : path.join(project.repo, p); const why = vetAttachments([f], project, outDir, dirs).refused[0]?.why; if (why && !why.startsWith('too large')) return why;
+    if (path.basename(f) === 'verdict.json' && [outDir, ...dirs].some((d) => real(d) === real(path.dirname(f)))) return 'the verdict itself';
     try { const st = fs.statSync(f); return !st.size ? 'empty' : st.mtimeMs < since ? 'from before this run' : null; } catch { return 'not found'; }
   };
   // when a run's work began: a resumed one continues the runs before it

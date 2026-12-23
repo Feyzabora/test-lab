@@ -225,6 +225,7 @@ const checks = {
     try {
       const wrong = []; for (const [i, t] of C.GAPS.entries()) { const r = await (await one(C.gapList(t, i), t)).end(); if (r.sent) wrong.push(`posted: ${t}`); } for (const t of C.CLEAN) { const r = await (await one(C.full, t)).end(); if (!r.sent) wrong.push(`held: ${t} (${r.hold})`); }
       for (const [name, l] of Object.entries(C.PARTIAL)) { const r = await (await one(l, 'Checked.')).end(); if (r.sent) wrong.push(`posted: ${name}`); } for (const [name, l] of Object.entries(C.WHOLE)) { const r = await (await one(l, 'Checked.')).end(); if (!r.sent) wrong.push(`held: ${name} (${r.hold})`); } assert.deepEqual(wrong, []);
+      { const r = await one((f) => C.full(f).map((x) => ({ ...x, evidence: [path.join(path.dirname(f('ac.png')), 'verdict.json')] })), 'x'); const e = await r.end(); assert(!e.sent, 'the verdict is no evidence of itself'); }
       // auto-run off and only the comment switch on: it would go out alone just as well
       { const o = { on: false, permissions: { comment: true } }; assert(!(await (await one(C.PARTIAL['a criterion missing'], 'x', o)).end()).sent); assert((await (await one(C.full, 'x', o)).end()).sent); }
       // the brief gives the ids; no list: asked for once with the same ids, and only the list is taken from the answer
