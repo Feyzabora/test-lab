@@ -1,7 +1,7 @@
 // What Test Lab may do on its own: one permission per action, all off unless the person turned it on. Product mode against
 // the stand-in Jira and the scripted engine, invented data only. Run: npm test (after the product checks)
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-perm-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const T = require('./temp.js').own('perm');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createGithub, createPullState = () => null } = require(`${APP}/src/product/github.js`);
 const { createProjects, mayAlone, permissionText } = require(`${APP}/src/product/projects.js`);
 const { createPipeline, draftSha } = require(`${APP}/src/product/pipeline.js`);

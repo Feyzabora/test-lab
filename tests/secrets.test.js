@@ -1,7 +1,7 @@
 // The one check for secrets in what Test Lab sends (src/product/secrets.js): every way a value can stand next to a key's
 // name, known token shapes, and the project's own env values; and ordinary QA text, which must not be held.
 // All values are invented and put together here, so no scanner takes this file for a leak.
-const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert/strict'); const fs = require('node:fs'); const path = require('node:path');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('../src/product/secrets.js');
 const S = ['Zq7Rt9Lm', '2Xw5Vb8N'].join(''); const L = S + S; const bad = [];
 const holds = (list, more = []) => { for (const [t, name] of list) { const r = secretsIn(t, more); if (!r.length) bad.push(`passes: ${t.slice(0, 90)}`); else { if (name && !r.join(' ').includes(name)) bad.push(`does not name ${name}: ${r}`); if (r.join(' ').includes(S.slice(0, 8))) bad.push(`shows the value: ${r}`); } } };
@@ -34,7 +34,7 @@ passes(['✓ Passed: the discount is applied once.\n\nChecked on staging, build 
   '<input type="password" name="password" value="">', '<input type="password" value="••••••••">', '<input type="submit" name="login_password_1" value="Continue2checkout">', '<input name="email" value="qa@example.test">', '<input type="checkbox" name="session" value="keep4weeks">', '<tr><td>Password</td><td>field is empty</td></tr>', '<tr><td>Token</td><td>expired</td></tr>', '<tr><td>Session</td><td>2026-05-01</td></tr>', '<table><tr><th>Password</th><th>Result</th></tr><tr><td>empty</td><td>build7a14b2</td></tr></table>', '| Step | Password | Result |\n|---|---|---|\n| 1 | too short | a1b2c3d4e5 |\n| 2 | SHOP-102 | ok |', '| Token | Seen |\n|---|---|\n| refreshed | 10:12:13 |']);
 
 // the project's own env files: values matched as they are, named by their variable
-const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-secrets-')); const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
+const repo = require('./temp.js').own('secrets'); const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
 put('.env.staging', `BASE_URL=https://staging.example.test\nCOUNTRY=Netherlands\nUSER_EMAIL=qa@example.test\nPROJECT_KEY=PAYMENTS\nexport BUYER_PASSWORD_UK='Blue! horse 9'\nadmin_token = wobbly.fish-3 # rotate\nSESSION_TIMEOUT=300000\nAUTH_MODE=production\nAUTH_URL=https://auth.example.test/login\nPARTNER_CODE=${S}\nTEST_PIN=4821\nEMPTY_SECRET=\nHOOK=https://bot:swordfish@ci.example.test/x\n`);
 put('.env.example', 'API_TOKEN=put-your-token-here\n'); put('packages/web/.env', 'WEB_SECRET=greenapples\nWEB_PASSWORD=wobbly.fish.nine\n'); put('node_modules/x/.env', 'X_SECRET=notthisone\n');
 const env = envSecrets(repo); assert.deepEqual(env.map((x) => x.name).sort(), ['BUYER_PASSWORD_UK', 'HOOK', 'PARTNER_CODE', 'WEB_PASSWORD', 'WEB_SECRET', 'admin_token'], 'which env values count');

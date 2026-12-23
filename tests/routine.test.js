@@ -1,9 +1,9 @@
 // Routine questions: which ones Test Lab may answer for the person with the default the question itself marks, and the
 // switch that allows it (off, sealed like every permission). Invented questions only.
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 const { routineAnswer, routineBrief, keptSubject, gapsOf, KINDS } = require('../src/product/routine.js'); const { createProjects, routineOn } = require('../src/product/projects.js');
 const q = (question, options, o = {}) => ({ kind: 'question', questions: [{ question, header: '', multi: false, options: options.map((x) => (typeof x === 'string' ? { label: x, description: '' } : x)), ...o }] });
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-routine-')));
+const T = require('./temp.js').own('routine');
 // R1 answered: exactly the questions Test Lab defines, word for word, and nothing else
 const asked = (k) => ({ kind: 'question', questions: [{ question: k.question, header: k.header, multi: false, options: k.options.map((o) => ({ ...o })) }] });
 assert.deepEqual(KINDS.map((k) => k.id), ['wait-longer', 'other-scenarios', 'extra-check'], 'nothing that repeats a step: Test Lab cannot see whether a step only reads'); assert.equal(new Set(KINDS.map((k) => k.id)).size, KINDS.length);

@@ -2,7 +2,7 @@
 // capabilities files) and while it runs (the command it is about to give). Invented phones and projects; no real adb.
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const D = require('../src/product/device.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-device-'))); const repo = path.join(T, 'repo');
+const T = require('./temp.js').own('device'); const repo = path.join(T, 'repo');
 const put = (rel, body) => { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof body === 'string' ? body : JSON.stringify(body)); return f; };
 const A = 'FAKE0PIXEL01'; const B = 'FAKE0PIXEL02'; const I = '00000000-0000000000000FAE';
 (async () => {

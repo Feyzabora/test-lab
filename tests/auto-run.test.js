@@ -1,7 +1,7 @@
 // Auto-run keeps going: phones are leased, what clears itself is waited for and continued, a question that waits for the
 // person stops nothing else. The pipeline against the stand-in Jira, a scripted engine, invented phones and a stand-in
 // adb. Each check runs by itself: node tests/auto-run.test.js [A4 …]. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { spawn } = require('node:child_process');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const { spawn } = require('node:child_process');
 const L = require('../src/device-leases.js'); const { createJiraClient } = require('../src/product/jira.js'); const { createProjects } = require('../src/product/projects.js'); const { createPipeline } = require('../src/product/pipeline.js'); const { createEngine } = require('../src/product/engine.js'); const { limitTurn } = require('../src/product/pipeline.js'); const { KINDS, routineAnswer, routineBrief } = require('../src/product/routine.js');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const PHONE = 'FAKE0PIXEL01'; const PHONE2 = 'FAKE0PIXEL02';
 const until = async (fn, why = 'a condition', ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(10); } throw new Error(`timed out waiting for ${why}`); };
@@ -26,7 +26,7 @@ function handEngine() {
   };
   return { start, starts, last: () => starts.at(-1), of: (k) => starts.filter((s) => s.key === k) };
 }
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-auto-'))); let seq = 0; let jira;
+const T = require('./temp.js').own('auto'); let seq = 0; let jira;
 const ISSUES = { 'SHOP-101': '[Android] Checkout with a saved card', 'SHOP-102': '[Web] Discount codes at checkout', 'SHOP-104': '[Android] Cart badge shows wrong count' };
 function lab(o = {}) {
   const dir = o.dir ?? path.join(T, `lab${++seq}`); const coordDir = o.coordDir ?? path.join(dir, 'ws', '.testlab', 'coordination'); const repo = path.join(dir, 'repo'); fs.mkdirSync(path.join(repo, 'tests', 'capabilities'), { recursive: true }); fs.mkdirSync(coordDir, { recursive: true });

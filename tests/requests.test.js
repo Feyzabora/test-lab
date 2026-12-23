@@ -1,7 +1,7 @@
 // The Jira actions the coordinator asks Test Lab for: a comment or a status move, written as a file in its folder. Product
 // mode against the stand-in Jira, invented data only. Run: npm test (REQ=<prefix> runs only the checks that start with it)
-const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-req-')));
+const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const T = require('./temp.js').own('req');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createProjects, permissionText } = require(`${APP}/src/product/projects.js`);
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`); const { createFakeEngine } = require(`${APP}/src/product/engine.js`); const { createVault } = require(`${APP}/src/product/vault.js`);
 const coord = require(`${APP}/src/coordinator.js`); const wait = (ms) => new Promise((r) => setTimeout(r, ms));

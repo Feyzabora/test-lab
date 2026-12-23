@@ -29,7 +29,7 @@ if (process.argv[2] === 'racer') {
 if (process.argv[2] === 'crasher') { const L = require(MODULE); L.lockForTest(process.argv[3]); process.kill(process.pid, 'SIGKILL'); return; }
 
 const L = require(MODULE);
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-lease-'))); let n = 0;
+const T = require('./temp.js').own('lease'); let n = 0;
 const fresh = () => { const d = path.join(T, `d${++n}`); fs.mkdirSync(d); return d; };
 const file = (d) => path.join(d, 'device-leases.json'); const lock = (d) => path.join(d, 'device-leases.json.lock');
 const disk = (d) => JSON.parse(fs.readFileSync(file(d), 'utf8'));

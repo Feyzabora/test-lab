@@ -1,7 +1,8 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // Product mode against a stand-in Jira and the scripted engine. Fictional data only. Run: npm test
 const os = require('node:os');
-const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-'));
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); temp.sweep(); const OWN = temp.own('product', { keep: true });
+const T = process.env.T || path.join(OWN, 't'); fs.mkdirSync(T, { recursive: true }); // a folder the caller gives is never removed
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
 const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
 const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);

@@ -2,9 +2,11 @@
 // Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
 delete process.env.CLAUDE_CONFIG_DIR; // the app under test gets a home of its own; Claude Code's folder is in it
 const { spawnSync } = require('node:child_process');
-const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'))); // real path: a session's folder is recorded as one
+// Removed at the end: a pass leaves nothing, the last three failures stay (TEST_LAB_KEEP=1 keeps the screenshots of a pass)
+const temp = require('./temp.js'); temp.sweep(); let app = null; let stopping = false;
+const T = temp.own('window', { keep: true, onStop: () => new Promise((r) => { stopping = true; if (!app || app.exitCode !== null || app.signalCode) { r(); return; } app.once('exit', r); app.kill('SIGKILL'); }) }); // a real path: a session's folder is recorded as one
 fs.mkdirSync(path.join(T, 'shots'));
 const repo = path.join(T, 'prod1', 'repo'); fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-shop', scripts: { 'db:seed': 'node seed.js' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
@@ -179,9 +181,9 @@ function electronBin() {
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')}`, root], { env: { ...process.env, HOME: appHome, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ADB: '', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = app = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')}`, root], { env: { ...process.env, HOME: appHome, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ADB: '', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
-      child.on('exit', () => resolve(out));
+      child.on('exit', () => { if (!stopping) resolve(out); }); // told to stop: it ends there, with no verdict
     });
     // it quit with a run's question open: that data, as it is, for the restart step
     if (step === 'studio' && fs.existsSync(path.join(T, 'userdata', 'projects'))) {
@@ -195,7 +197,7 @@ function electronBin() {
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
   }
   jira.close();
-  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone; the screenshots stay
-  console.log(failed ? 'WINDOW CHECKS FAILED' : `all window checks passed (screenshots in ${path.join(T, 'shots')})`);
+  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone goes in any case
+  console.log(failed ? `WINDOW CHECKS FAILED (screenshots in ${path.join(T, 'shots')})` : 'all window checks passed');
   process.exit(failed ? 1 : 0);
 })();
