@@ -220,7 +220,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
-  let sessions = 0;
+  let sessions = 0; let limited = false;
   function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
@@ -237,6 +237,8 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       emit({ kind: 'tool', agent: null, tool: 'mcp__achilles__delegate_qa', text: `Verify ${key}`, id: 't1' });
       emit({ kind: 'task', state: 'started', task: 'a1', agent: 'orchestrator', text: `achilles ${key}` });
       await wait(150); emit({ kind: 'task', state: 'started', task: 'a2', agent: 'inspector', text: 'Reading the change and the running app' });
+      // [fake:limit:<ms>]: Claude's usage limit, reached once, in the first run; it resets after that long
+      const lim = !resume && !limited && /\[fake:limit:(\d+)\]/.exec(prompt); if (lim) { limited = true; await onTurnEnd?.({ ok: false, subtype: 'success', failed: true, cost: 0, background: 0, text: "You've hit your limit", limit: { resetsAt: Date.now() + Number(lim[1]) } }); return { ok: true }; }
       if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
       if (/\[Android\]/.test(prompt) && onCommand) { const no = await onCommand('adb shell getprop ro.product.model', { cwd }); emit({ kind: 'say', agent: 'author', text: no?.deny ? `The phone could not be used: ${no.deny}` : 'Read the phone\'s model.' }); if (stopped) return { ok: true }; }
       if (/\[fake:routine\]/.test(prompt)) { const a = await ask('question', { questions: [(({ question, header, options }) => ({ question, header, multi: false, options }))(require('./routine').KINDS.find((k) => k.id === 'other-scenarios'))] }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: `One scenario is open: ${Object.values(a ?? {})[0] ?? 'no answer'}.` }); }

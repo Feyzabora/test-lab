@@ -41,7 +41,7 @@ const netTurn = (turn) => { const m = /^\s*API Error\b:?\s*([^\n]*)/i.exec(Strin
 
 // Claude's usage limit: the plan is used up until a set time, for every run on this computer. The runtime says so in the
 // turn's text; when it resets comes from its own record (turn.limit) or that text, else it is asked again in half an hour.
-// A key's own limit (429) names no time and is over soon. { until, short: the time says little, so the first wait is a minute, api }
+// A key's own limit (429) names no time and is over soon. { until, short: the time says little, so the first wait is a minute, guess: it names none, api }
 const LIMITED = /^\s*(you['’]ve hit your\b[^\n]{0,60}\blimit|you['’]re out of (extra )?usage|claude (ai |code )?usage limit reached|(5-hour|weekly|usage|session) limit reached)/i;
 const LIMITED_KEY = /^\s*API Error\b[^\n]{0,40}(\b429\b|rate.?limit)/i;
 function limitTurn(turn, at = Date.now()) {
@@ -52,7 +52,7 @@ function limitTurn(turn, at = Date.now()) {
     const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*(?:\(|$)/i.exec(text);
     if (m) { const d = new Date(at); d.setHours((Number(m[1]) % (m[3] ? 12 : 24)) + (/pm/i.test(m[3] ?? '') ? 12 : 0), Number(m[2] ?? 0), 0, 0); if (d.getTime() <= at && at - d.getTime() < 60 * 60e3) return { until: d.getTime(), short: true }; if (d.getTime() <= at) d.setDate(d.getDate() + 1); until = d.getTime(); } // a time that has just gone by is today's
   }
-  return { until: until > at && until < at + 8 * 86400e3 ? until : at + 30 * 60e3 };
+  return until > at && until < at + 8 * 86400e3 ? { until } : { until: at + 30 * 60e3, guess: true };
 }
 const limitText = ({ until, api }) => { const d = new Date(until); const p = (n) => String(n).padStart(2, '0'); const at = `${p(d.getHours())}:${p(d.getMinutes())}${d.toDateString() === new Date().toDateString() ? '' : ` on ${d.getDate()}-${d.getMonth() + 1}`}`; return api ? `Claude takes no more requests with this key for now (429). The queue tries again at ${at}.` : `Claude's usage limit is reached. The queue goes on when it resets, at ${at}.`; };
 
@@ -625,7 +625,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const full = limitTurn(turn);
       if (full && !slot.stopped) {
         // one that comes back soon after it was over is the same one: told once, and asked about later each time
-        const was = lastLimit(); const again = !!was && Date.now() <= was.until + T.limitCalm; const n = again ? was.n + 1 : full.short ? 1 : 0; full.until = Math.max(full.until, Date.now() + T.limitFloor[Math.min(n, T.limitFloor.length - 1)]);
+        const was = lastLimit(true); const again = !!was && Date.now() <= was.until + T.limitCalm; const now_ = again && was.until > Date.now(); // still the one another run has just hit
+        const n = now_ ? was.n : again ? was.n + 1 : full.short ? 1 : 0; if (now_ && full.guess) full.until = was.until; full.until = Math.max(full.until, Date.now() + T.limitFloor[Math.min(n, T.limitFloor.length - 1)]);
         slot.limited = full; if (autoOn(pid)) slot.wait = { cause: 'limit', reason: limitText(full), until: full.until, n, api: !!full.api, again }; return { finish: true };
       }
       if (turn.ok && !turn.failed) for (const p of projects.all().projects) if (load(p.id).limit) update(p.id, (st) => { delete st.limit; delete st.limitN; delete st.limitApi; }); // Claude answers again
@@ -1096,7 +1097,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // (state.auto keeps the coordinator's last one: at the start of Test Lab that session is not read yet.)
   const autoOn = (pid) => { const co = autoOf(projects.get(pid)); return co ? !!co.on : load(pid).on; };
   // until when Claude's usage limit holds every run back, or 0: one plan for all projects of this computer
-  function lastLimit() { const l = projects.all().projects.map((p) => load(p.id)).filter((x) => x.limit).sort((a, b) => b.limit - a.limit)[0]; return l ? { until: l.limit, n: l.limitN, api: l.limitApi } : null; }
+  // ending: also what a run that is ending at this moment has just been told
+  function lastLimit(ending = false) { const l = [...projects.all().projects.map((p) => load(p.id)).filter((x) => x.limit), ...(ending ? [...live.values()].map((x) => x.wait).filter((w) => w?.cause === 'limit').map((w) => ({ limit: w.until, limitN: w.n, limitApi: w.api })) : [])].sort((a, b) => b.limit - a.limit)[0]; return l ? { until: l.limit, n: l.limitN, api: l.limitApi } : null; }
   const limitedUntil = () => { const l = lastLimit(); return l && l.until > Date.now() ? l : null; };
   // Why a queued ticket cannot start now ({ cause, reason, udid }), or null. Looking costs nothing: no agent is started
   // to find out. Phones of this project's own run count as free: the run ends (or is set aside) before the next starts.
