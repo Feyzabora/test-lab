@@ -128,12 +128,13 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           stderr: (d) => { lastErr = clip(`${lastErr}${d}`.slice(-600), 600); },
           // the publishing check runs on every Bash call, whoever approves it: in auto mode the classifier may
           // approve a call without canUseTool being asked
-          hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
+          // onFailure 'block': a check that throws, or whose answer cannot be read, refuses the call; by default it would go ahead
+          hooks: { PreToolUse: [{ matcher: 'Bash', timeout: 60, onFailure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
             ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] },
-          // the longest wait inside (a phone restarting) ends well before this timeout: a hook that runs out of time does not refuse
-          ...(onCommand ? [{ matcher: 'Bash|Monitor|PowerShell', timeout: 180, hooks: [async (h) => { try { const r = await onCommand(String(h?.tool_input?.command ?? ''), { cwd: h?.cwd ?? cwd }); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`Test Lab could not check this command (${err?.message ?? err}), so it did not run.`); } }] }] : []),
-          ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', failure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
-          ...(roots ? [{ matcher: 'Read|Glob|Grep', failure: 'block', hooks: [async (h) => {
+          // the longest wait inside (a phone restarting) ends well before this timeout, so the refusal says why
+          ...(onCommand ? [{ matcher: 'Bash|Monitor|PowerShell', timeout: 180, onFailure: 'block', hooks: [async (h) => { try { const r = await onCommand(String(h?.tool_input?.command ?? ''), { cwd: h?.cwd ?? cwd }); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`Test Lab could not check this command (${err?.message ?? err}), so it did not run.`); } }] }] : []),
+          ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', timeout: 60, onFailure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
+          ...(roots ? [{ matcher: 'Read|Glob|Grep', timeout: 60, onFailure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
           }] }] : [])] },
