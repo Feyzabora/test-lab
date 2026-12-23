@@ -51,7 +51,7 @@ const script = (at) => { const fd = fs.openSync(at, 'r'); try { const b = Buffer
 const SKIP = new Set(['node_modules', '.git']); const BIG = 1000; const MOST = 60_000; const LARGE = 200e6;
 async function openView({ store, pin, repo, writeBack = true }) {
   const root = realOf(repo); if (!root) throw new Error('the project folder is not there'); const raw = store.get(pin.meta); if (!raw) throw new Error('the copy of the checks is not as you approved it, or is gone'); const meta = JSON.parse(raw);
-  const tmp = realOf(os.tmpdir()) ?? os.tmpdir(); for (const d of fs.readdirSync(tmp)) { const m = new RegExp(`^${PREFIX}(\\d+)-`).exec(d); if (m && Number(m[1]) !== process.pid) { try { process.kill(Number(m[1]), 0); } catch (e) { if (e.code === 'ESRCH') fs.rmSync(path.join(tmp, d), { recursive: true, force: true }); } } } // left by a Test Lab that was cut off
+  const tmp = realOf(os.tmpdir()) ?? os.tmpdir(); for (const d of fs.readdirSync(tmp)) { const m = new RegExp(`^${PREFIX}(\\d+)-`).exec(d); if (m && Number(m[1]) !== process.pid) { try { process.kill(Number(m[1]), 0); } catch (e) { if (e.code !== 'ESRCH') continue; for (const [pid] of await standingIn(path.join(tmp, d)).catch(() => [])) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } fs.rmSync(path.join(tmp, d), { recursive: true, force: true }); } } } // left by a Test Lab that was cut off
   const base = fs.mkdtempSync(path.join(tmp, `${PREFIX}${process.pid}-`)); const M = mapping(root, base, repo); const fixed = new Map(); const far = new Map(); let gone = false; // fixed: the approved files, as they were laid out
   const close = () => { gone = true; try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next start clears it */ } };
   try {
@@ -70,11 +70,19 @@ async function openView({ store, pin, repo, writeBack = true }) {
   const known = new Set([base, M.R, M.H, path.join(base, 'bin')]); const still = new Map();
   for (const at of fixed.keys()) for (let d = path.dirname(at); inside(d, base) && !(known.has(d) && d !== path.join(base, 'bin')); d = path.dirname(d)) { known.add(d); if (/\/node_modules(\/|$)/.test(d.slice(base.length)) || inside(d, path.join(base, 'bin')) || inside(d, path.join(base, 'prog'))) still.set(d, null); if (d === base || d === path.join(base, 'bin')) break; }
   for (let d = M.R; inside(d, base); d = path.dirname(d)) { known.add(d); if (d === base) break; }
-  for (const d of still.keys()) if (path.basename(d) === 'node_modules') fs.mkdirSync(path.join(d, '.cache'), { recursive: true }); for (const d of [path.join(base, 'bin'), ...still.keys()]) still.set(d, sigOf(fs.statSync(d)));
+  for (const d of still.keys()) if (path.basename(d) === 'node_modules') fs.mkdirSync(path.join(d, '.cache'), { recursive: true }); 
+  for (const d of meta.folders) if (fs.existsSync(path.join(M.R, d))) still.set(path.join(M.R, d), null); // and where a file of the checks could appear: the nearest folder that is there
+  for (const x of [...meta.absent, ...(meta.python ? ['x.py'] : []), 'node_modules/x']) { let d = path.dirname(path.join(M.R, x)); while (!fs.existsSync(d)) d = path.dirname(d); still.set(d, null); }
+  const sigAt = (d) => { try { return sigOf(fs.statSync(d)); } catch { return null; } }; for (const d of [base, path.join(base, 'bin'), ...still.keys()]) still.set(d, sigAt(d));
+  let asking = 0; // checks at work. Test Lab itself writes in such a folder: noted, unless something else did too or a check is at work
+  const writing = new Set(); const mine = (d) => { for (let x = d; ; x = path.dirname(x)) { if (still.has(x)) writing.add(x); if (x === base || fs.existsSync(x)) return; } }; const settle = () => { for (const d of writing) { if (sigAt(d) === still.get(d)) continue; if (asking) stain ??= d; still.set(d, sigAt(d)); } writing.clear(); }; 
+  // trying the checks out, a folder or file a check makes for itself the first time is fine; in a run it is asked again, with that there
+  const had = new Map(); const namesOf = (d) => { try { return fs.readdirSync(d); } catch { return []; } }; const note = () => { if (!writeBack) for (const d of still.keys()) had.set(d, new Set(namesOf(d))); };
+  const moved = () => { for (const [d, sig] of still) if (sigAt(d) !== sig) { if (!writeBack && had.has(d) && namesOf(d).some((n) => !had.get(d).has(n))) { still.set(d, sigAt(d)); had.set(d, new Set(namesOf(d))); continue; } return d; } return null; };
   const CACHES = new Set(['.cache', '.npm', 'Library']); let stain = null;
   function stranger() { // what stands in the private folder outside the project's plain data and was not laid out
     const stack = [base]; while (stack.length) { const d = stack.pop(); let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { return d; } for (const e of l) { const at = path.join(d, e.name); if (d === base && e.name === 'tmp') continue; if (at === M.R) continue; if (fixed.has(at)) continue; if (e.isDirectory() && known.has(at)) { stack.push(at); continue; } if ((d === M.H && CACHES.has(e.name)) || (e.name === '.cache' && path.basename(d) === 'node_modules')) continue; return at; } }
-    for (const [d, sig] of still) { let now; try { now = sigOf(fs.statSync(d)); } catch { now = null; } if (now !== sig) return d; const nm = path.relative(M.R, d); if (!nm.startsWith('..')) for (const e of fs.readdirSync(d, { withFileTypes: true })) { const at = path.join(d, e.name); if (!fixed.has(at) && !known.has(at) && !(e.name === '.cache' && path.basename(d) === 'node_modules')) return at; } }
+    const m = moved(); if (m) return m; for (const d of still.keys()) { if (/\/node_modules(\/|$)/.test(d.slice(base.length))) for (const e of fs.readdirSync(d, { withFileTypes: true })) { const at = path.join(d, e.name); if (!fixed.has(at) && !known.has(at) && !(e.name === '.cache' && path.basename(d) === 'node_modules')) return at; } }
     for (const rel of absent) { try { fs.lstatSync(path.join(M.R, rel)); return path.join(M.R, rel); } catch { /* not there, as it should be */ } }
     const hooks = path.join(M.R, '.git', 'hooks'); if (fs.existsSync(hooks)) return hooks;
     // a package the checks name and that was not installed: nowhere above the private folder either
@@ -86,8 +94,10 @@ async function openView({ store, pin, repo, writeBack = true }) {
   const planted = (rel) => absent.has(rel) || meta.folders.some((d) => rel.startsWith(`${d}/`) && !meta.loose.some((l) => rel === l || (l.endsWith('/') && rel.startsWith(l)))) || (python && /^([^/]+\.py|[^/]+\/__init__\.py)$/.test(rel));
   const synced = new Map(); const linked = new Set(); let left = ''; // rel -> { live, mine }: how a copied file looked on both sides
   const pool = async (list, fn) => { let i = 0; await Promise.all(Array.from({ length: Math.min(24, list.length) }, async () => { while (i < list.length) { const x = list[i]; i += 1; await fn(x); } })); };
+  // another checkout inside the project has a .git file and perhaps a link to the packages: shown, where no file of the checks would find them
+  const aside = (rel) => { const d = `${path.posix.dirname(rel)}/`; return ![...names, ...absent].some((x) => x.startsWith(d)); };
   async function walk(top) { // rel -> { st, dir }
-    const files = []; const dirs = []; let level = ['']; while (level.length) { const next = []; await pool(level, async (d) => { let l; try { l = await fsp.readdir(path.join(top, d), { withFileTypes: true }); } catch { return; } for (const e of l) { const rel = d ? `${d}/${e.name}` : e.name; if (top !== root && e.name === 'node_modules' && !known.has(path.join(top, rel))) stain ??= path.join(top, rel); if (SKIP.has(e.name) || linked.has(rel)) continue; if (e.isDirectory()) { next.push(rel); dirs.push(rel); } else if (e.isFile() || e.isSymbolicLink()) files.push(rel); } }); if (files.length > MOST) throw new Error(`the project has too many files (over ${MOST}) to show to its checks`); level = next; }
+    const files = []; const dirs = []; let level = ['']; while (level.length) { const next = []; await pool(level, async (d) => { let l; try { l = await fsp.readdir(path.join(top, d), { withFileTypes: true }); } catch { return; } for (const e of l) { const rel = d ? `${d}/${e.name}` : e.name; if (top !== root && e.name === 'node_modules' && !synced.has(rel) && !known.has(path.join(top, rel))) stain ??= path.join(top, rel); if (linked.has(rel) || (SKIP.has(e.name) && !(d && ((e.name === '.git' && e.isFile()) || (e.name === 'node_modules' && e.isSymbolicLink() && aside(rel)))))) continue; if (e.isDirectory()) { next.push(rel); dirs.push(rel); } else if (e.isFile() || e.isSymbolicLink()) files.push(rel); } }); if (files.length > MOST) throw new Error(`the project has too many files (over ${MOST}) to show to its checks`); level = next; }
     return { files, dirs };
   }
   // large folders git ignores (reports, recordings) are not copied: a link shows them as they are
@@ -106,29 +116,30 @@ async function openView({ store, pin, repo, writeBack = true }) {
     const cf = path.join(to, 'config'); const text = `[core]\n\trepositoryformatversion = ${ext.length ? 1 : 0}\n\tbare = false\n\tfilemode = false\n\tlogallrefupdates = true\n${process.platform === 'darwin' ? '\tignorecase = true\n\tprecomposeunicode = true\n' : ''}${ext.length ? `[extensions]\n${ext.map(([k, v]) => `\t${k} = ${v}\n`).join('')}` : ''}`; if (!fixed.has(cf)) { fs.writeFileSync(cf, text); fixed.set(cf, sigOf(fs.lstatSync(cf))); }
   }
   const env = () => { const e = {}; for (const k of ['USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ']) if (process.env[k]) e[k] = process.env[k];
-    return { ...e, HOME: M.H, TMPDIR: path.join(base, 'tmp'), PATH: [path.join(base, 'bin'), ...SYSTEM].join(path.delimiter), TERM: 'dumb', CLAUDE_PROJECT_DIR: M.R, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1', NPM_CONFIG_USERCONFIG: '/dev/null', NPM_CONFIG_GLOBALCONFIG: '/dev/null', NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_CACHE: path.join(base, 'tmp', 'npm') }; };
+    return { ...e, HOME: M.H, TMPDIR: path.join(base, 'tmp'), PATH: [path.join(base, 'bin'), ...SYSTEM].join(path.delimiter), TERM: 'dumb', CLAUDE_PROJECT_DIR: M.R, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1', NPM_CONFIG_USERCONFIG: path.join(base, 'npmrc'), NPM_CONFIG_GLOBALCONFIG: '/dev/null', NPM_CONFIG_UPDATE_NOTIFIER: 'false', NPM_CONFIG_CACHE: path.join(base, 'tmp', 'npm') }; };
   const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
   // the link's own words when they lead to the same place here, else a way that does
   const linkText = (from, at, t) => { const w = fs.readlinkSync(from); const to = path.join(M.R, path.relative(root, t)); return !path.isAbsolute(w) && path.resolve(path.dirname(at), w) === to ? w : path.relative(path.dirname(at), to) || '.'; };
   async function bring(rel) {
     const from = path.join(root, rel); const at = path.join(M.R, rel); if (names.has(rel) || planted(rel)) return; let st; try { st = await fsp.lstat(from); } catch { return; } const sig = sigOf(st); const was = synced.get(rel); if (was?.live === sig) return;
     try {
-      await fsp.mkdir(path.dirname(at), { recursive: true }); let link = null; let loose = false; if (st.isSymbolicLink()) { const t = real(from); if (!t) { link = fs.readlinkSync(from); loose = true; } // leads nowhere: shown as it is, and looked at again each time
-        else if (inside(t, root)) link = linkText(from, at, t); else if (!fs.statSync(t).isFile()) return; } // a folder outside the project is not shown
-      if (!link && st.size > LARGE) return; const n = was || fs.existsSync(at) ? `${at}.tl-${crypto.randomBytes(4).toString('hex')}` : at; if (link) await fsp.symlink(link, n); else { await fsp.copyFile(from, n, CLONE); await fsp.chmod(n, 0o600); } if (n !== at) await fsp.rename(n, at); synced.set(rel, { live: loose ? null : sig, mine: sigOf(await fsp.lstat(at)) });
+      mine(path.dirname(at)); await fsp.mkdir(path.dirname(at), { recursive: true }); let link = null; let loose = false; if (st.isSymbolicLink()) { const t = real(from); if (!t) { link = fs.readlinkSync(from); loose = true; } // leads nowhere: shown as it is, and looked at again each time
+        else if (inside(t, root)) link = linkText(from, at, t); else if (path.basename(rel) !== 'node_modules' && !fs.statSync(t).isFile()) return; } // a folder outside the project is not shown
+      if (link && path.basename(rel) === 'node_modules') link = fs.readlinkSync(from); if (!link && st.size > LARGE) return; const n = was || fs.existsSync(at) ? `${at}.tl-${crypto.randomBytes(4).toString('hex')}` : at; if (link) await fsp.symlink(link, n); else { await fsp.copyFile(from, n, CLONE); await fsp.chmod(n, 0o600); } if (n !== at) await fsp.rename(n, at); synced.set(rel, { live: loose ? null : sig, mine: sigOf(await fsp.lstat(at)) });
     } catch (e) { if (e.code === 'ENOSPC') throw e; if (was) { synced.delete(rel); await fsp.rm(at, { force: true }).catch(() => {}); } }
   }
-  let first = true; let asking = 0;
+  let first = true;
   // what stands among the plain data and did not come from the project: a program voids the copy; other data goes, unless a check may be writing it now
   async function tidy() {
+    stain ??= moved();
     const now = await walk(M.R); await pool(now.files, async (rel) => { const at = path.join(M.R, rel); if (fixed.has(at)) return; let st; try { st = await fsp.lstat(at); } catch { return; } if (synced.get(rel)?.mine === sigOf(st)) return;
-      if (planted(rel) || (st.isFile() && st.mode & 0o111)) { stain ??= at; return; } if (asking) return; synced.delete(rel); await fsp.rm(at, { force: true }).catch(() => {}); });
+      if (planted(rel) || (st.isFile() && st.mode & 0o111)) { stain ??= at; return; } if (asking || !writeBack) return; synced.delete(rel); mine(path.dirname(at)); await fsp.rm(at, { force: true }).catch(() => {}); });
   }
   async function sync() { // the project as it is now
-    if (gone) throw new Error('the run has ended'); await tidy(); git(); let now = await walk(root); if (first) { first = false; await pool(now.files.filter((f) => /(^|\/)\.gitignore$/.test(f)), bring); await linkLarge(now); if (linked.size) now = { files: now.files.filter((f) => ![...linked].some((d) => f.startsWith(`${d}/`))), dirs: now.dirs.filter((x) => ![...linked].some((d) => x === d || x.startsWith(`${d}/`))) }; }
-    for (const d of now.dirs) if (!meta.folders.some((f) => d.startsWith(`${f}/`))) fs.mkdirSync(path.join(M.R, d), { recursive: true });
-    await pool(now.files, bring); const there = new Set(now.files); for (const rel of [...synced.keys()]) if (!there.has(rel)) { synced.delete(rel); await fsp.rm(path.join(M.R, rel), { force: true }).catch(() => {}); }
-    asking += 1;
+    if (gone) throw new Error('the run has ended'); await tidy(); if (stain) return; if (!fs.existsSync(path.join(M.R, '.git'))) mine(M.R); git(); let now = await walk(root); if (first) { first = false; await pool(now.files.filter((f) => /(^|\/)\.gitignore$/.test(f)), bring); await linkLarge(now); if (linked.size) now = { files: now.files.filter((f) => ![...linked].some((d) => f.startsWith(`${d}/`))), dirs: now.dirs.filter((x) => ![...linked].some((d) => x === d || x.startsWith(`${d}/`))) }; }
+    for (const d of now.dirs) if (!meta.folders.some((f) => d.startsWith(`${f}/`)) && !fs.existsSync(path.join(M.R, d))) { mine(path.dirname(path.join(M.R, d))); fs.mkdirSync(path.join(M.R, d), { recursive: true }); }
+    await pool(now.files, bring); const there = new Set(now.files); for (const rel of [...synced.keys()]) if (!there.has(rel)) { synced.delete(rel); mine(path.dirname(path.join(M.R, rel))); await fsp.rm(path.join(M.R, rel), { force: true }).catch(() => {}); }
+    settle(); note(); asking += 1;
   }
   async function keep() { // what a check wrote is the project's: its counts and notes go back there
     asking = Math.max(0, asking - 1); if (gone) return; const now = await walk(M.R); await pool(now.files, async (rel) => {

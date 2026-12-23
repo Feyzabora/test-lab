@@ -182,6 +182,7 @@ function look(repo) {
     const at = near(from, l); if (!at || !DATA.test(at) || files.has(nameOf(at))) continue; const rel = nameOf(at); if (WORK(rel)) loose.add(rel); else add(at, { mustBeIn: false });
   }
   for (const c of checks) for (const w of wordsOf(c.command)) if (/^[\w@.+-]+$/.test(w)) words.add(w);
+  if (['npm', 'npx', 'pnpm', 'yarn'].some((x) => words.has(x)) && !files.has('.npmrc')) { if (isFile(path.join(root, '.npmrc'))) add(path.join(root, '.npmrc')); else absent.add('.npmrc'); }
   for (const prog of ['node', 'jq', 'python3']) if ((checks.some((c) => wordsOf(c.command).includes(prog)) || first.some(([p, r]) => r.text != null && !DATA.test(p) && !/\.(js|cjs|mjs|ts|cts|mts)$/i.test(p) && new RegExp(`(^|[\\s"'($|;&])${prog}(?=[\\s"')|;&]|$)`, 'm').test(uncomment(p, r.text)))) && ![...files.keys()].some((f) => path.basename(f) === prog)) uses.add(prog);
   for (const [at, r] of [...code]) if (r.text != null) for (const m of uncomment(at, r.text).matchAll(/(?:^|[\s"'`=(])((?:\/[\w.+@-]+){2,})(?=$|[\s"'`);|&])/gm)) { // a program by its whole path cannot be replaced by a copy, unless its folder is one the PATH has
     const x = m[1]; if (inside(x, root) || inside(x, process.env.HOME || '/nohome') || SYSTEM.includes(path.dirname(x)) || binFolders().includes(path.dirname(x)) || !isFile(x)) { if (binFolders().includes(path.dirname(x))) words.add(path.basename(x)); continue; }
@@ -327,8 +328,11 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
   async function probe() {
     if (!meta) return 'the copy of the checks is not as you approved it, or is gone.'; const list = checks.map((c) => [c, ['Bash', 'Write', 'Read'].find((t) => sees(c.matcher, t))]).filter(([, t]) => t); let v; try { v = await open(); } catch (err) { return `${plain(err?.message, 300)}.`; }
     for (const x of meta.programs) if (!x.files) { const bad = await new Promise((resolve) => { const p = spawn(path.join(v.base, 'bin', x.name), ['--version'], { cwd: v.base, env: v.env(), stdio: 'ignore', timeout: 20e3 }); p.on('error', () => resolve(true)); p.on('exit', (_, sig) => resolve(!!sig && sig !== 'SIGTERM')); }); if (bad) return `the program ${x.name} (${x.at}) does not work from a private copy.`; }
+    for (let n = 0; n < 2; n += 1) { // twice: the second time what a check made for itself is there
     const { deny, res } = await ask(list.map(([c]) => c), (c, w) => { const t = list.find(([x]) => x === c)[1]; return JSON.stringify({ session_id: 'try', cwd: w.cwd, hook_event_name: 'PreToolUse', tool_name: t, tool_input: t === 'Bash' ? { command: 'true' } : { file_path: path.join(w.cwd, 'test-lab-tries-this.txt'), ...(t === 'Write' ? { content: 'x' } : {}) }, tool_use_id: 'try' }); }); if (deny) return deny;
-    const i = res.findIndex((x, k) => x.failed && !list[k][0].goesOn && !/did not answer within|took too long/.test(x.failed)); return i < 0 ? null : `${list[i][0].file} does not work with a harmless call: ${res[i].failed}.`;
+    const i = res.findIndex((x, k) => x.failed && !list[k][0].goesOn && !/did not answer within|took too long/.test(x.failed)); if (i >= 0) return `${list[i][0].file} does not work with a harmless call: ${res[i].failed}.`;
+    }
+    return null;
   }
 
   async function judge(h) {
@@ -368,7 +372,7 @@ function diffOf(a, b) {
 }
 function differences(now, pin, store, list) {
   let meta; try { meta = JSON.parse(store.get(pin.meta)); } catch { return []; } const text = (b) => (b == null ? '' : b.subarray(0, 4096).includes(0) || b.length > MAX_SCAN ? null : b.toString('utf8'));
-  return list.slice(0, 30).map(({ file, how }) => { if (/(^|\/)\.env[^/]*$/.test(file)) return { file, how, note: 'Its content is not shown here.', lines: [] }; const w = meta.files.find((x) => x.name === file); const i = now.items.get(file); const at = path.resolve(now.root ?? '/', file); let b = null; try { b = i?.shown ? Buffer.from(i.body) : fs.statSync(at).isFile() ? fs.readFileSync(at) : null; } catch { b = null; }
+  return list.slice(0, 30).map(({ file, how }) => { if (/(^|\/)\.(env[^/]*|npmrc)$/.test(file)) return { file, how, note: 'Its content is not shown here.', lines: [] }; const w = meta.files.find((x) => x.name === file); const i = now.items.get(file); const at = path.resolve(now.root ?? '/', file); let b = null; try { b = i?.shown ? Buffer.from(i.body) : fs.statSync(at).isFile() ? fs.readFileSync(at) : null; } catch { b = null; }
     if (now.packages.has(file) || meta.packages.some((x) => x.name === file)) { const was = new Map((meta.packages.find((x) => x.name === file)?.files ?? []).map((x) => [x.name, x.sha])); const is = new Map((now.packages.get(file)?.files ?? []).map((x) => [x.name, x.sha])); const d = [...new Set([...was.keys(), ...is.keys()])].filter((x) => was.get(x) !== is.get(x)); return { file, how, note: `An installed package: ${d.length} file${d.length === 1 ? '' : 's'} differ.`, lines: d.slice(0, 20).map((x) => ({ t: !was.has(x) ? '+' : !is.has(x) ? '-' : ' ', text: x })) }; }
     const p = text(w?.sha ? store.get(w.sha) : null); const q = text(b); if (p == null || q == null) return { file, how, note: 'Not a text, or too long to show.', lines: [] }; return { file, how, ...diffOf(p, q) }; });
 }
