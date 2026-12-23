@@ -261,6 +261,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   const sent = JSON.stringify(jira.writes); for (const s of ['hunter2-fixture', 'bs-secret-fixture']) assert(!sent.includes(s), `${s} reached Jira`);
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
   console.log('8b leaked secrets masked in the event log, the draft and what reached Jira; plain values kept');
+  await until(() => pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104')?.state === 'posted'); // it goes out by itself: not closed halfway, or its last writes land in a later step
   pipe3.close(); projects.save({ ...projects.get(pid), notes: '' });
   // 8c the pipeline hands the engine the sign-in mode it is given: Claude Code path and no key, or a key and no path
   { let seen = null; const spy = { start: (o) => { seen = o; return createFakeEngine().start(o); } };
