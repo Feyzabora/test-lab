@@ -265,6 +265,7 @@ function holdOf(project, t) {
   const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; 
   const out = [...(d.changed ?? []), ...(d.secrets ?? []).map((x) => `${x} It waits for you.`), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}" waits for you: ${x.hold}`)]; // said whatever is switched on
   if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
+  if (d.owed?.length && ACTIONS.some(may)) out.push(`This draft waits for you: ${owedText(d.owed)}.`);
   if (d.pull?.hold && ACTIONS.some(may)) out.push(`This draft waits for you: ${d.pull.hold}`);
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
@@ -273,6 +274,8 @@ function holdOf(project, t) {
   if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
   return out;
 }
+// Files a check of the project gave no answer about when the run wrote them, and that have not passed it since
+const owedText = (l) => `the project's own check${new Set(l.flatMap((x) => x.checks)).size === 1 ? '' : 's'} ${[...new Set(l.flatMap((x) => x.checks))].join(', ')} gave no answer about ${l.slice(0, 5).map((x) => x.file).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''} (${clip(l[0].why, 200)}), and ${l.length === 1 ? 'the file has' : 'these files have'} not passed since`;
 // What a run's second verdict says otherwise than its first, in words; [] when it only adds ids to bugs that had none.
 // Spacing, the order of the keys, and nothing written as "" or [] are no difference.
 const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', ownerDecisions: 'what it leaves to you', notTested: 'what was not tested', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
@@ -522,7 +525,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: `${clip(v.prComment.trim(), 10000)}${open_}` } : null;
       const warnings = text ? [...commentWarnings(said, pr, v.verdict), ...commentWarnings(text, { ...pr, comments: { ...pr.comments, maxWords: 0 } }, v.verdict)].filter((x, i, l) => l.indexOf(x) === i) : []; // Test Lab's own lines do not count as the run's words
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
-      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), ...(t.owed?.length ? { owed: t.owed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
       // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
@@ -661,8 +664,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     };
     // the project's rules for this run, read once: every expert gets the text the coordinator got
     let guard = null; const theirs = checks ? PR.readRules(project.repo) : null;
+    if (!checks && load(pid).tickets[key]?.owed) update(pid, (st) => { delete st.tickets[key].owed; }); // switched off: nothing is asked of a check any more
     if (checks) {
-      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { if (e.what === 'changed' && checks.changed.length && e.text === PR.changedText(checks.changed)) return; /* so before the run: said with its rules */ const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
+      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { if (e.what === 'changed' && checks.changed.length && e.text === PR.changedText(checks.changed)) return; /* so before the run: said with its rules */ const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); },
+        owed: load(pid).tickets[key]?.owed ?? [], onOwed: (l) => update(pid, (st) => { const x = st.tickets[key]; if (x) { if (l.length) x.owed = maskDeep(mask, l); else delete x.owed; } }) });
       const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused(), ...(checks.changed.length ? { changed: checks.changed.slice(0, 20).map((x) => PR.changedText([x])), approvedAt: project.workflow.permissions.since.rules } : {}) }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
     }
     const pm = project.practices.preMerge;
@@ -681,6 +686,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     } catch (err) { guard?.stop(); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
     slot.guard = guard;
     slot.handle.done.then(async (r) => {
+      if (guard && !closed && !slot.stopped && !slot.wait && !slot.parked) await guard.settle(); // files that still owe an answer of a check: asked once more before there is a draft
       guard?.stop(); log.end(); if (closed) return;
       if (r?.ok === false && !slot.stopped && !slot.wait && NET.test(r.error ?? '') && autoOn(pid)) slot.wait = { cause: 'network', reason: `The run lost its connection (${clip(r.error, 160)}).` };
       await desk.letGo(slot.parked ? 'the run waits for your answer' : slot.wait ? slot.wait.reason : slot.stopped === 'pause' ? 'the run was paused' : slot.stopped ? 'the run was stopped' : 'the run ended');
@@ -951,7 +957,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
     const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
-    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
+    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold || d.owed?.length) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length && !(d.defects ?? []).some((x) => x.hold); if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
@@ -1228,7 +1234,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
         return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (load(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === r.summary)?.hold?.replace(/\.$/, '') ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
       }
-      const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold;
+      const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold ?? (d?.owed?.length ? owedText(d.owed) : null);
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: hold && mayAlone(projects.get(pid), 'defects', x?.at) ? `"${r.summary}" waits for you: ${hold}` : r.summary });
       return { ...r, note: `It waits for the owner's approval in Test Lab.${hold ? ` ${hold}` : ''}` };
     });

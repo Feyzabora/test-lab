@@ -12,6 +12,8 @@ const SYSTEM = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']; // belong to the syst
 const CLONE = fs.constants.COPYFILE_FICLONE; const PREFIX = 'tl-checks-';
 const sigOf = (st) => [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
 
+const { writeGuard } = require('./check-guard');
+
 // ---- the store: files by content, so every approved state keeps what it needs and shares what is the same ----
 function createStore(dir) {
   const file = (id) => path.join(dir, id.slice(0, 2), id); const good = new Map();
@@ -22,6 +24,9 @@ function createStore(dir) {
   const whole = (id) => { try { const s = sigOf(fs.statSync(file(id))); if (good.get(id) === s) return true; if (!get(id)) return false; good.set(id, s); return true; } catch { return false; } };
   const keep = (id, make) => { if (whole(id)) return id; const at = file(id); fs.mkdirSync(path.dirname(at), { recursive: true, mode: 0o700 }); const tmp = `${at}.${crypto.randomBytes(4).toString('hex')}`; make(tmp); if (sha(fs.readFileSync(tmp)) !== id) { fs.rmSync(tmp, { force: true }); throw new Error('a file changed while it was copied'); } fs.chmodSync(tmp, 0o500); fs.renameSync(tmp, at); return id; };
   return { dir, file, has, get, whole, put: (bytes) => { const b = Buffer.from(bytes); return keep(sha(b), (tmp) => fs.writeFileSync(tmp, b, { mode: 0o600 })); }, copy: (from, id) => keep(id, (tmp) => fs.copyFileSync(from, tmp, CLONE)),
+    // what the checks of a project were seen to use, beyond what following their scripts finds
+    uses(root) { try { const l = JSON.parse(fs.readFileSync(path.join(dir, 'uses', `${sha(root)}.json`), 'utf8')); return Array.isArray(l) ? l.filter((x) => typeof x === 'string' && x && !path.isAbsolute(x) && !x.split('/').includes('..')).slice(0, 200) : []; } catch { return []; } },
+    learn(root, names) { const had = this.uses(root); const l = [...new Set([...had, ...names])]; if (l.length === had.length) return false; fs.mkdirSync(path.join(dir, 'uses'), { recursive: true, mode: 0o700 }); const at = path.join(dir, 'uses', `${sha(root)}.json`); fs.writeFileSync(`${at}.new`, JSON.stringify(l)); fs.renameSync(`${at}.new`, at); return true; },
     // drops what none of these states needs
     sweep(metas) { const need = new Set(metas); for (const m of metas) { try { for (const x of blobsOf(JSON.parse(get(m)))) need.add(x); } catch { return; } } let l = []; try { l = fs.readdirSync(dir); } catch { return; } for (const d of l) if (/^[0-9a-f]{2}$/.test(d)) for (const f of fs.readdirSync(path.join(dir, d))) if (!need.has(f)) fs.rmSync(path.join(dir, d, f), { force: true }); } };
 }
@@ -52,7 +57,7 @@ const SKIP = new Set(['node_modules', '.git']); const BIG = 1000; const MOST = 6
 async function openView({ store, pin, repo, writeBack = true }) {
   const root = realOf(repo); if (!root) throw new Error('the project folder is not there'); const raw = store.get(pin.meta); if (!raw) throw new Error('the copy of the checks is not as you approved it, or is gone'); const meta = JSON.parse(raw);
   const tmp = realOf(os.tmpdir()) ?? os.tmpdir(); for (const d of fs.readdirSync(tmp)) { const m = new RegExp(`^${PREFIX}(\\d+)-`).exec(d); if (m && Number(m[1]) !== process.pid) { try { process.kill(Number(m[1]), 0); } catch (e) { if (e.code !== 'ESRCH') continue; for (const [pid] of await standingIn(path.join(tmp, d)).catch(() => [])) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } fs.rmSync(path.join(tmp, d), { recursive: true, force: true }); } } } // left by a Test Lab that was cut off
-  const base = fs.mkdtempSync(path.join(tmp, `${PREFIX}${process.pid}-`)); const M = mapping(root, base, repo); const fixed = new Map(); const far = new Map(); let gone = false; // fixed: the approved files, as they were laid out
+  const base = fs.mkdtempSync(path.join(tmp, `${PREFIX}${process.pid}-`)); const M = mapping(root, base, repo); const fixed = new Map(); const far = new Map(); let guard = null; let gone = false; // fixed: the approved files, as they were laid out
   const close = () => { gone = true; try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next start clears it */ } };
   try {
     // whole paths in a check: to a folder of the PATH they lead to the private programs, to the project or the home folder into the private ones
@@ -63,12 +68,13 @@ async function openView({ store, pin, repo, writeBack = true }) {
     for (const d of [M.R, M.H, path.join(base, 'bin'), path.join(base, 'tmp')]) fs.mkdirSync(d, { recursive: true });
     for (const x of meta.files) if (!x.shown) { lay(M.place(x.name), x); suit(M.place(x.name), x); }
     for (const p of meta.packages) for (const x of p.files) lay(path.join(M.R, x.name), x);
-    for (const p of meta.programs) { const at = path.join(base, 'bin', p.name); if (p.files) { const d = path.join(base, 'prog', p.name); for (const x of p.files) lay(path.join(d, x.name), x); fs.symlinkSync(path.join(d, p.start), at); fixed.set(at, null); } else if (!store.whole(p.sha)) throw new Error(`the copy of ${p.name} is not as you approved it`); else if (script(store.file(p.sha))) { lay(at, { ...p, exec: true }); suit(at, { name: '', exec: true }); } else { fs.symlinkSync(store.file(p.sha), at); fixed.set(at, null); far.set(store.file(p.sha), sigOf(fs.statSync(store.file(p.sha)))); } } // a built program runs from the store: the system checks each new copy of it for seconds
+    const progs = []; for (const p of meta.programs) { const at = path.join(base, 'bin', p.name); if (p.files) { const same = progs.find((x) => x.k === JSON.stringify(p.files)); const d = same?.d ?? path.join(base, 'prog', p.name); if (!same) { progs.push({ k: JSON.stringify(p.files), d }); for (const x of p.files) lay(path.join(d, x.name), x); } fs.symlinkSync(path.join(d, p.start), at); fixed.set(at, null); } else if (!store.whole(p.sha)) throw new Error(`the copy of ${p.name} is not as you approved it`); else if (script(store.file(p.sha))) { lay(at, { ...p, exec: true }); suit(at, { name: '', exec: true }); } else { fs.symlinkSync(store.file(p.sha), at); fixed.set(at, null); far.set(store.file(p.sha), sigOf(fs.statSync(store.file(p.sha)))); } } // a built program runs from the store: the system checks each new copy of it for seconds
+    fs.mkdirSync(path.join(base, 'seen')); guard = writeGuard({ dir: path.join(base, 'guard'), bin: path.join(base, 'bin'), root: M.R, live: root, files: [...fixed.keys()].filter((at) => inside(at, M.R)), words: new Set(meta.words ?? []), inSystem }); for (const at of guard.made) fixed.set(at, null);
     for (const at of fixed.keys()) fixed.set(at, sigOf(fs.lstatSync(at)));
   } catch (err) { close(); throw err; }
   // the folders laid out: nothing may be added to them. Those of programs and packages also by their time, so what was there only for a moment shows too
   const known = new Set([base, M.R, M.H, path.join(base, 'bin')]); const still = new Map();
-  for (const at of fixed.keys()) for (let d = path.dirname(at); inside(d, base) && !(known.has(d) && d !== path.join(base, 'bin')); d = path.dirname(d)) { known.add(d); if (/\/node_modules(\/|$)/.test(d.slice(base.length)) || inside(d, path.join(base, 'bin')) || inside(d, path.join(base, 'prog'))) still.set(d, null); if (d === base || d === path.join(base, 'bin')) break; }
+  for (const at of fixed.keys()) for (let d = path.dirname(at); inside(d, base) && !(known.has(d) && d !== path.join(base, 'bin')); d = path.dirname(d)) { known.add(d); if (/\/node_modules(\/|$)/.test(d.slice(base.length)) || inside(d, path.join(base, 'bin')) || inside(d, path.join(base, 'prog')) || inside(d, path.join(base, 'guard'))) still.set(d, null); if (d === base || d === path.join(base, 'bin')) break; }
   for (let d = M.R; inside(d, base); d = path.dirname(d)) { known.add(d); if (d === base) break; }
   for (const d of still.keys()) if (path.basename(d) === 'node_modules') fs.mkdirSync(path.join(d, '.cache'), { recursive: true }); 
   for (const d of meta.folders) if (fs.existsSync(path.join(M.R, d))) still.set(path.join(M.R, d), null); // and where a file of the checks could appear: the nearest folder that is there
@@ -81,7 +87,7 @@ async function openView({ store, pin, repo, writeBack = true }) {
   const moved = () => { for (const [d, sig] of still) if (sigAt(d) !== sig) { if (!writeBack && had.has(d) && namesOf(d).some((n) => !had.get(d).has(n))) { still.set(d, sigAt(d)); had.set(d, new Set(namesOf(d))); continue; } return d; } return null; };
   const CACHES = new Set(['.cache', '.npm', 'Library']); let stain = null;
   function stranger() { // what stands in the private folder outside the project's plain data and was not laid out
-    const stack = [base]; while (stack.length) { const d = stack.pop(); let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { return d; } for (const e of l) { const at = path.join(d, e.name); if (d === base && e.name === 'tmp') continue; if (at === M.R) continue; if (fixed.has(at)) continue; if (e.isDirectory() && known.has(at)) { stack.push(at); continue; } if ((d === M.H && CACHES.has(e.name)) || (e.name === '.cache' && path.basename(d) === 'node_modules')) continue; return at; } }
+    const stack = [base]; while (stack.length) { const d = stack.pop(); let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { return d; } for (const e of l) { const at = path.join(d, e.name); if (d === base && (e.name === 'tmp' || e.name === 'seen')) continue; if (at === M.R) continue; if (fixed.has(at)) continue; if (e.isDirectory() && known.has(at)) { stack.push(at); continue; } if ((d === M.H && CACHES.has(e.name)) || (e.name === '.cache' && path.basename(d) === 'node_modules')) continue; return at; } }
     const m = moved(); if (m) return m; for (const d of still.keys()) { if (/\/node_modules(\/|$)/.test(d.slice(base.length))) for (const e of fs.readdirSync(d, { withFileTypes: true })) { const at = path.join(d, e.name); if (!fixed.has(at) && !known.has(at) && !(e.name === '.cache' && path.basename(d) === 'node_modules')) return at; } }
     for (const rel of absent) { try { fs.lstatSync(path.join(M.R, rel)); return path.join(M.R, rel); } catch { /* not there, as it should be */ } }
     const hooks = path.join(M.R, '.git', 'hooks'); if (fs.existsSync(hooks)) return hooks;
@@ -148,8 +154,12 @@ async function openView({ store, pin, repo, writeBack = true }) {
     });
   }
   let line = Promise.resolve(); const turn = (fn) => { const p = line.then(fn); line = p.catch(() => {}); return p; }; // one at a time: copying in, copying back
-  return { base, root, meta, map: M, env, cwd: M.R, sync: () => turn(sync), keep: () => turn(keep), close,
-    // the first approved file that is not as it was laid out: a check, or something else, wrote there
+  // for one check at a time: its environment, and afterwards what it used of the project that is not approved
+  let turnNo = 0; const watch = () => { turnNo += 1; const at = path.join(base, 'seen', String(turnNo)); return { env: { ...env(), ...guard.env(at) }, used: () => { let t; try { t = fs.readFileSync(at, 'utf8'); } catch { return []; } return [...new Set(t.split('\n').filter(Boolean).map((f) => path.relative(inside(f, M.R) ? M.R : root, f)))].slice(0, 20); } }; };
+  return { base, root, meta, map: M, env, watch, cwd: M.R, sync: () => turn(sync), keep: () => turn(keep), close,
+    // seen while the project was brought in: something else wrote in the private folder, so it is not used any more
+    stained: () => gone || !!stain,
+    // the first approved file that is not as it was laid out: a check, or something else, wrote there. Asked after each use: an answer from before counts only then
     touched() { if (gone) return base; const odd = stain ?? stranger(); if (odd) return M.from(odd); for (const [at, sig] of fixed) { let now; try { now = sigOf(fs.lstatSync(at)); } catch { now = null; } if (now !== sig) return M.from(at); } for (const [at, sig] of far) { let now; try { now = sigOf(fs.statSync(at)); } catch { now = null; } if (now !== sig) return at; } return null; },
     // stops what stands in the private folder and is in none of these process groups
     async sweep(but = () => false) { for (const [pid, group] of await standingIn(base)) if (!but(group)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } } };
