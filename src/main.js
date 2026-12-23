@@ -3,6 +3,8 @@
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
 const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
+const shared = require('./coordination-files');
+const { findAdb } = require('./product/device');
 const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -156,9 +158,10 @@ function productHealth() {
   for (const proj of all) {
     const st = product.pipeline.status(proj.id);
     const ref = { pid: proj.id, project: proj.name };
-    if (st.active) {
-      const key = st.active.key;
-      const reqs = st.active.requests ?? [];
+    const parked = st.tickets.find((t) => t.parked); const asks = parked && !st.active?.requests?.length ? { key: parked.key, requests: parked.parked.requests.filter((q) => !q.answer) } : null;
+    if (st.active || asks) {
+      const key = asks?.key ?? st.active.key; // a question set aside while other tickets run waits all the same
+      const reqs = asks?.requests ?? st.active.requests ?? [];
       if (reqs.length) {
         const questions = reqs.flatMap((r) => (r.kind === 'permission'
           ? [{ question: `Allow ${r.tool ?? 'a tool'}: ${String(r.text ?? '').slice(0, 300)}`, options: ['allow', 'deny'] }]
@@ -175,7 +178,7 @@ async function watchHealth() {
   let list = null;
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds();
-  takeProposals();
+  takeProposals(); tellCoordinator();
   tellAuto();
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
@@ -225,10 +228,31 @@ function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
 const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+// Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
+const leaseDir = () => coordDir() ?? legacyCoordDir;
+// which projects run by themselves, for the coordinator to know (never read back)
+function writeAutoRun() {
+  const dir = coordDir(); const list = product?.projects.all().projects ?? []; if (!dir || (!list.length && !fs.existsSync(dir))) return;
+  ensureCoordDir(); shared.writeAutoRun(dir, list.map((x) => ({ name: x.name, projectKey: x.jira.projectKey, on: product.pipeline.isOn(x.id), by: product.pipeline.auto(x.id) ? 'coordinator' : 'Test Lab' })));
+}
+// a run let go of a ticket or a phone: the held tickets first, so whoever reads the line finds them right
+function onRelease(e) { writeHolds(); const dir = coordDir(); if (dir && ensureCoordDir()) shared.appendEvent(dir, e); }
+// Whether there is a network at all, and whether Claude's address answers: asked only while a run waits for it. Behind a
+// proxy the second question cannot be asked this way. A window check answers with TEST_LAB_OFFLINE (a file: offline while it exists).
+async function online() {
+  if (HARNESS) return !(process.env.TEST_LAB_OFFLINE && fs.existsSync(process.env.TEST_LAB_OFFLINE));
+  if (!require('electron').net.isOnline()) return false; if (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ANTHROPIC_BASE_URL) return true;
+  return new Promise((resolve) => { const c = require('node:net').connect({ host: 'api.anthropic.com', port: 443, timeout: 6000 }); const end = (ok) => { c.destroy(); resolve(ok); }; c.once('connect', () => end(true)); c.once('error', () => end(false)); c.once('timeout', () => end(false)); });
+}
+let teller = null; // tells a coordinator that was already running the phone rules, once
+function tellCoordinator() {
+  if (!AUTO_ALLOWED() || !teller) return; let c = null; try { c = coordination(model).coordinator; } catch { return; }
+  if (c?.sessionId && c.job && running?.has(c.job)) teller.tell(c, coordDir()).catch(() => { /* next check */ });
+}
 function writeHolds() {
   const dir = coordDir();
   if (!dir || !product) return;
-  writePermissions(dir);
+  writePermissions(dir); writeAutoRun(); if (fs.existsSync(dir)) shared.prepare(dir);
   try {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
@@ -259,7 +283,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     migrateCoordDir(); ensureCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
-    if (r.ok) startProblem = null;
+    if (r.ok) { startProblem = null; if (c?.owned !== false) teller?.started(r.job ?? c?.job); } // one started outside Test Lab goes on without these rules: it is told
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
@@ -642,7 +666,8 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  teller = shared.createTeller({ file: path.join(app.getPath('userData'), 'coordinator-told.json'), send: (sessionId, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId, text }) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

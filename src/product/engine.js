@@ -74,7 +74,11 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onCommand = null, grants = [], onEvent, onTurnEnd }) {
+    // onCommand(command, { cwd }): asked before every shell command, a subagent's too; { deny } refuses it. grants: calls (by
+    // their sig: for Bash the command itself) the person allowed before the run was set aside: each is good once, for exactly that call.
+    const given = [...grants]; const sigOf = (name, x) => require('node:crypto').createHash('sha256').update(JSON.stringify([name, name === 'Bash' ? String(x?.command ?? '') : x])).digest('hex').slice(0, 32);
+    const no = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
     // Compared as real paths (macOS /var is /private/var; a root may be a symlink): a path not there yet is taken from
     // its nearest existing folder, and a symlink inside a root that leads out of it counts as outside.
@@ -91,7 +95,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
     const ownDirs = extraDirs.map((d) => path.resolve(d));
     const pending = new Map(); // requests waiting for the person
     const agents = new Map(); // tool use id of a background task -> who it is
-    let background = 0; let seq = 0; let q = null; let closed = false; let lastErr = '';
+    let background = 0; let limit = null; let seq = 0; let q = null; let closed = false; let lastErr = '';
     const emit = (ev) => { try { onEvent({ at: new Date().toISOString(), ...ev }); } catch { /* the window may be gone */ } };
     const userTurn = (text) => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, origin: { kind: 'human' } });
     const ask = (kind, payload, signal) => new Promise((resolve) => {
@@ -124,17 +128,23 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           stderr: (d) => { lastErr = clip(`${lastErr}${d}`.slice(-600), 600); },
           // the publishing check runs on every Bash call, whoever approves it: in auto mode the classifier may
           // approve a call without canUseTool being asked
-          hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
+          // onFailure 'block': a check that throws, or whose answer cannot be read, refuses the call; by default it would go ahead
+          hooks: { PreToolUse: [{ matcher: 'Bash', timeout: 60, onFailure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
             ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] },
-          ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', failure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
-          ...(roots ? [{ matcher: 'Read|Glob|Grep', failure: 'block', hooks: [async (h) => {
+          // the longest wait inside (a phone restarting) ends well before this timeout, so the refusal says why
+          ...(onCommand ? [{ matcher: 'Bash|Monitor|PowerShell', timeout: 180, onFailure: 'block', hooks: [async (h) => { try { const r = await onCommand(String(h?.tool_input?.command ?? ''), { cwd: h?.cwd ?? cwd }); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`Test Lab could not check this command (${err?.message ?? err}), so it did not run.`); } }] }] : []),
+          ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', timeout: 60, onFailure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
+          ...(roots ? [{ matcher: 'Read|Glob|Grep', timeout: 60, onFailure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
           }] }] : [])] },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {
               const questions = (toolInput.questions ?? []).map((x) => ({ question: clip(x.question, 800), header: x.header ?? '', multi: !!x.multiSelect, options: (x.options ?? []).map((o) => ({ label: clip(o.label, 160), description: clip(o.description ?? '', 300) })) }));
-              const answers = await ask('question', { questions, agent: null }, opts?.signal);
+              // more: the call says more than these texts (another field, a text too long to show whole, a subagent asking)
+              const only = (o, ...keys) => Object.keys(o ?? {}).every((k) => keys.includes(k)); const l = toolInput.questions ?? [];
+              const more = !!opts?.agentID || !only(toolInput, 'questions') || l.some((x) => !only(x, 'question', 'header', 'multiSelect', 'options') || String(x.question ?? '').length > 800 || (x.options ?? []).some((o) => !only(o, 'label', 'description') || String(o.label ?? '').length > 160 || String(o.description ?? '').length > 300));
+              const answers = await ask('question', { questions, agent: null, ...(more ? { more } : {}) }, opts?.signal);
               if (!answers) return { behavior: 'deny', message: 'Nobody answered.' };
               return { behavior: 'allow', updatedInput: { ...toolInput, answers } };
             }
@@ -142,7 +152,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
             // the run's own output folder (the verdict) is Test Lab's, not the project's: writing there needs no question
             if (/^(Write|Edit)$/.test(name) && ownDirs.some((d) => path.resolve(String(toolInput.file_path ?? '')).startsWith(d + path.sep))) return { behavior: 'allow' };
             if (autonomy === 'autonomous') return { behavior: 'allow' };
-            const ok = await ask('permission', { tool: name, text: toolBrief(name, toolInput) }, opts?.signal);
+            const sig = sigOf(name, toolInput); const at = given.indexOf(sig); if (at >= 0) { given.splice(at, 1); return { behavior: 'allow' }; }
+            const ok = await ask('permission', { tool: name, text: toolBrief(name, toolInput), sig }, opts?.signal);
             return ok?.allow ? { behavior: 'allow' } : { behavior: 'deny', message: ok?.reason || 'The person declined this action.' };
           },
         },
@@ -157,6 +168,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           else if (m.subtype === 'task_notification' || m.subtype === 'task_updated') { const st = m.status ?? m.patch?.status; if (st && st !== 'running') emit({ kind: 'task', state: st, task: m.task_id, agent: agents.get(m.tool_use_id) ?? null, text: clip(m.summary ?? '', 300) }); }
           else if (m.subtype === 'background_tasks_changed') background = (m.tasks ?? []).length;
           else if (m.subtype === 'ui_status' && m.text) emit({ kind: 'status', text: clip(m.text, 200), live: true });
+        } else if (m.type === 'rate_limit_event') { const i = m.rate_limit_info ?? {}; limit = i.status === 'rejected' && !i.isUsingOverage ? { resetsAt: i.resetsAt ?? null } : null; // Claude's usage limit, and when it resets
         } else if (m.type === 'assistant') {
           for (const c of m.message?.content ?? []) {
             if (c.type === 'text' && c.text?.trim()) emit({ kind: 'say', agent: who(m), text: clip(c.text, 8000) });
@@ -168,7 +180,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           else for (const b of Array.isArray(c) ? c : []) if (b.type === 'tool_result') emit({ kind: 'tool-result', id: b.tool_use_id, error: !!b.is_error, text: clip(resultText(b.content), 1500) });
         } else if (m.type === 'result') {
           emit({ kind: 'turn', ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? null, text: clip(m.result ?? '', 2000) });
-          const next = await onTurnEnd?.({ ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? 0, background, text: String(m.result ?? '') });
+          const next = await onTurnEnd?.({ ok: m.subtype === 'success', subtype: m.subtype, cost: m.total_cost_usd ?? 0, background, text: String(m.result ?? ''), ...(m.is_error ? { failed: true } : {}), ...(limit ? { limit } : {}) });
           if (next?.say) { input.push(userTurn(next.say)); emit({ kind: 'you', text: next.say, system: true }); }
           else if (next?.finish) { closed = true; input.end(); }
         }
@@ -196,7 +208,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
   let sessions = 0;
-  function start({ prompt, cwd = null, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -213,7 +225,10 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       emit({ kind: 'task', state: 'started', task: 'a1', agent: 'orchestrator', text: `achilles ${key}` });
       await wait(150); emit({ kind: 'task', state: 'started', task: 'a2', agent: 'inspector', text: 'Reading the change and the running app' });
       if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
-      const answers = await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
+      if (/\[Android\]/.test(prompt) && onCommand) { const no = await onCommand('adb shell getprop ro.product.model', { cwd }); emit({ kind: 'say', agent: 'author', text: no?.deny ? `The phone could not be used: ${no.deny}` : 'Read the phone\'s model.' }); if (stopped) return { ok: true }; }
+      if (/\[fake:routine\]/.test(prompt)) { const a = await ask('question', { questions: [(({ question, header, options }) => ({ question, header, multi: false, options }))(require('./routine').KINDS.find((k) => k.id === 'other-scenarios'))] }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: `One scenario is open: ${Object.values(a ?? {})[0] ?? 'no answer'}.` }); }
+      const said = /The owner answered: (\S+)/.exec(prompt)?.[1]; // a run continued with the answer it was waiting for
+      const answers = said ? { said } : await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
       if (stopped) return { ok: true };
       if (leak) emit({ kind: 'tool-result', id: 'leak', error: false, text: Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') });
       emit({ kind: 'say', agent: 'orchestrator', text: `Verifying on ${Object.values(answers ?? {})[0] ?? 'staging'}.` });
@@ -221,7 +236,7 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       emit({ kind: 'note', agent: null, text: `Achilles hand-back: ${fail ? 'DONE_WITH_CONCERNS' : 'DONE'}` });
       // evidence in the run's own folder, and a path outside it the pipeline must refuse to attach
       let shot = null; if (out) { shot = require('node:path').join(require('node:path').dirname(out), 'step-1.png'); fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex')); }
-      if (out) fs.writeFileSync(out, JSON.stringify({ build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : 'Works as described.', comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(prompt) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? `**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.` : `**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.`), bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [], attachments: shot ? [shot, '/etc/hosts'] : [], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` }));
+      if (out) fs.writeFileSync(out, JSON.stringify({ ...(/"assumptions"/.test(prompt) ? { assumptions: ['Checked the UK market: the ticket names none.'], notTested: [] } : {}), build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : 'Works as described.', comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(prompt) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? `**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.` : `**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.`), bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [], attachments: shot ? [shot, '/etc/hosts'] : [], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` }));
       // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
       if (out && cwd && /\[fake:confirmed\]/.test(prompt)) {
         const nodePath = require('node:path'); const v = JSON.parse(fs.readFileSync(out, 'utf8')); const at = nodePath.join(cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });

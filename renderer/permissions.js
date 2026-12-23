@@ -16,6 +16,10 @@ const COORD_PERMS = [
   ['coordDone', 'May also move to Done', 'also move tickets to Done for it', 'You pick which Done statuses. Off, a move to one waits for you, and one on the never-touch list is refused.', 'coordMove'],
 ];
 const coordWords = (on) => COORD_PERMS.filter(([a]) => on?.[a] && (a !== 'coordDone' || on.coordDoneTo?.length)).map(([a, , w]) => (a === 'coordDone' ? `also move tickets to ${andList(on.coordDoneTo)} for it` : w));
+// Not something that leaves the computer, so not in the lists of what is sent: a run's question answered by itself
+const ROUTINE = ['routine', 'Answer routine questions with the safe default while auto-run is on', 'Three fixed questions only: wait ten more minutes, go on with the other scenarios while one is blocked, leave out an extra check nobody asked for. What was left open is in the comment, and a pass with a scenario left open waits for you. Every other question waits for you, whatever it says (a live site, a sign-in, orders, posting, deleting), and so does every permission. Each answer is shown on the ticket.'];
+// what a ticket's run waits on: of the run in progress, or of one set aside so other tickets could go on
+const requestsOf = (t, active) => active?.requests?.length ? active.requests : (t?.parked?.requests ?? []).filter((q) => !q.answer);
 // A project that reports bugs in the comment: runs file none, whatever the switch says; only proposed bugs become tickets
 const inComment = (practices) => practices?.defects?.mode === 'comment';
 const PROPOSED_ONLY = 'create tickets for bugs the assistant or the coordinator proposes';
@@ -32,8 +36,8 @@ function permSends({ workflow, stages = [], practices }) {
 // ticketsAttr: the attribute of the button that makes the project file its bugs as tickets
 function permRows(on, sends, attr, practices, ticketsAttr = '') {
   const offer = `<div class="s-warn" data-perm-tickets>With this on, the bugs a run finds still go in the comment only. As tickets, each run's confirmed bugs are filed and the comment names their keys. <button type="button" class="btn" id="perm-${attr}-tickets" ${ticketsAttr}>file them as tickets</button></div>`;
-  return PERMS.map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
-      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(a === 'defects' && inComment(practices) ? bugLine : line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div>${a === 'defects' && on?.[a] && inComment(practices) ? offer : ''}</div></div>`).join('');
+  return [...PERMS, [ROUTINE[0], ROUTINE[1], null, ROUTINE[2]]].map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
+      <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(a === 'defects' && inComment(practices) ? bugLine : line)}${sends[a] || a === 'routine' ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div>${a === 'defects' && on?.[a] && inComment(practices) ? offer : ''}</div></div>`).join('');
 }
 // done: the statuses Jira counts as done, or null while they are read. Picking one lifts never-touch for it, for the
 // coordinator's requests alone.

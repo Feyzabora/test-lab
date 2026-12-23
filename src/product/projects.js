@@ -31,21 +31,22 @@ const ACTIONS = ['defects', 'comment', 'move', 'pr'];
 // on: no upgrade and no other switch turns one on. coordDone and coordUnreviewed only add to their switch and go off with it.
 const COORD = ['coordComment', 'coordUnreviewed', 'coordMove', 'coordDone'];
 const NEEDS = { coordUnreviewed: 'coordComment', coordDone: 'coordMove' };
-const SWITCHES = [...ACTIONS, ...COORD];
+const SWITCHES = [...ACTIONS, ...COORD, 'routine'];
 // coordDoneTo: the Done statuses the person picked with coordDone. For the coordinator's requests they may be moved to even
 // when they are never-touch; a project run is still kept from them. None picked: the switch does nothing.
 const doneTo = (x) => [...new Set(names(x, 20))];
 function cleanPermissions(x) {
-  const out = Object.fromEntries(SWITCHES.map((a) => [a, x?.[a] === true])); out.since = {};
-  for (const a of SWITCHES) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  const out = Object.fromEntries([...ACTIONS, ...COORD].map((a) => [a, x?.[a] === true])); out.since = {};
+  for (const a of [...ACTIONS, ...COORD]) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
   for (const [a, on] of Object.entries(NEEDS)) if (out[a] && !out[on]) { out[a] = false; delete out.since[a]; }
   out.coordDoneTo = out.coordDone ? doneTo(x?.coordDoneTo) : [];
+  if (x?.routine === true && typeof x.since?.routine === 'string' && !Number.isNaN(Date.parse(x.since.routine))) { out.routine = true; out.since.routine = x.since.routine; }
   return out;
 }
 // A change the person made: only the named switches move; one that was already on keeps its date.
 function changePermissions(was, change, at = new Date().toISOString()) {
   const next = cleanPermissions(was);
-  for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; }
+  for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
   // a status picked now counts for what is asked from now on
   if (Array.isArray(change?.coordDoneTo)) { const l = doneTo(change.coordDoneTo); if (next.coordDone && l.some((n) => !next.coordDoneTo.includes(n))) next.since.coordDone = at; next.coordDoneTo = l; }
   return cleanPermissions(next);
@@ -58,6 +59,8 @@ function mayAlone(p, action, madeAt) {
 }
 // Whether the coordinator may ask for a move to this Done status without a click (picked, and the switches on).
 const donePicked = (p, status) => { const x = p?.workflow?.permissions; const low = (v) => String(v ?? '').trim().toLowerCase(); return x?.coordMove === true && x.coordDone === true && (x.coordDoneTo ?? []).some((n) => low(n) === low(status)); };
+// Whether a question asked at askedAt may be answered with its default.
+const routineOn = (p, askedAt) => mayAlone(p, 'routine', askedAt);
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
@@ -285,4 +288,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, cleanPermissions, changePermissions, mayAlone, donePicked, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, donePicked, permissionText };

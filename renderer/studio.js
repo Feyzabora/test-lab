@@ -49,7 +49,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', perms: Object.fromEntries(PERMS.map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {},
+    notes: from?.notes ?? '', perms: Object.fromEntries([...PERMS, ROUTINE].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {},
     agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
@@ -378,7 +378,7 @@ function permsStep(b) {
 function permsSummary(b) {
   const kept = coordWords(studio.data?.projects?.find((p) => p.id === b.id)?.workflow.permissions); // set in Settings only; the setup keeps them
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -636,6 +636,8 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const b = (name, label, act, cls = '') => ibtn(name, label, attrs(act), cls);
   let out = '';
   if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
+  else if (t.parked) out = b('stop', 'Stop', 'stop', 'danger');
+  else if (t.state === 'queued' && t.wait?.resume) out = (canRun ? b('play', 'Continue now', 'run', 'primary') : '') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : '') + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = '';
   else if (FINISHED.includes(t.state)) out = b('play', 'Run again', 'again');
@@ -672,7 +674,7 @@ function runRowHtml(t, active, canRun) {
 const TICKET_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['assistant', 'Assistant'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // Overview's marker: what on it needs a look (shown as a sign, said in the tab's accessible name)
 function overviewMark(t, active) {
-  if (t.state === 'needs-you' || active?.requests?.length) return ['needs', '⚠', 'needs your answer'];
+  if (t.state === 'needs-you' || requestsOf(t, active).length) return ['needs', '⚠', 'needs your answer'];
   if (t.state === 'awaiting-approval') return ['ready', '●', 'ready to post'];
   if (t.state === 'paused') return ['paused', '⏸', 'paused'];
   if (DIDNT.includes(t.state)) return ['didnt', '●', "didn't finish"];
@@ -719,10 +721,26 @@ function bugsHtml(t, bugs) {
     return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}${b.id ? `<span class="did" title="The run's defect id">${esc(b.id)}</span>` : ''}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span>${b.hold && t.state === 'awaiting-approval' ? `<span class="g warn s-bug-hold" data-bug-hold>${esc(b.hold)}</span>` : ''}</summary>${inner}</details>`;
   }).join('')}</div>${t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : ''}`;
 }
+// Queued, and why it does not run now: a phone in use or not connected, no network. It goes on by itself with auto-run.
+function waitingHtml(t) {
+  const w = t.wait; const go = w.resume ? 'continues where it stopped' : 'starts by itself'; const on = !!studio.status?.on;
+  return `<section class="pin q" id="pin" data-pin="waiting"><div class="pin-h"><span class="what warn">Waiting</span><span class="aside">${w.since ? `since ${esc(ago(w.since))}` : ''}${w.tries > 1 ? ` · tried ${w.tries} times` : ''}</span></div><div>${esc(w.reason ?? t.error ?? '')}</div><div class="faint">${on ? `It ${go} when that is over${w.cause === 'limit' ? '; until then no ticket runs' : '; other tickets go on'}.` : `Auto-run is off, so it waits for you: ▶ ${w.resume ? 'continues it' : 'starts it'}.`}</div></section>`;
+}
+// What the last run decided itself instead of asking, while auto-run was on: it wrote these down with its verdict
+// What it leaves to the person: listed with its verdict instead of asked
+function decisionsHtml(t) { const l = (t.runs ?? []).at(-1)?.decisions ?? []; return l.length ? `<section class="s-answers" data-decisions aria-label="For you to decide"><h3>For you to decide · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
+function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
+// What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
+function answersHtml(t) {
+  const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
+  return `<section class="s-answers" data-answers aria-label="Answered for you"><h3>Answered for you · ${n}</h3>${l.map((a) => a.list.map((x) => `<div class="pw">${esc(x.question)} → <b>${esc(x.answer)}</b> <span class="faint">${esc(ago(a.at))}</span></div>`).join('')).join('')}<div class="faint">Why: ${esc(l[0].why)}.</div></section>`;
+}
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
 function pinHtml(t, active) {
   const d = t.draft;
-  if (active?.requests?.length) return `<section class="pin q" id="pin" data-pin="question">${active.requests.map(requestHtml).join('')}</section>`;
+  const asks = requestsOf(t, active);
+  if (asks.length) return `<section class="pin q" id="pin" data-pin="question">${asks.map(requestHtml).join('')}${t.parked ? `<div class="faint">${t.parked.restarted ? 'Test Lab was restarted while this was open. ' : ''}The run is set aside until you answer, so other tickets go on. It then continues where it stopped.</div>` : ''}</section>`;
+  if (t.state === 'queued' && t.wait) return waitingHtml(t);
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
   if (t.posted) return postedHtml(t);
@@ -784,11 +802,11 @@ function requestsHtml(t) {
 }
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
-  const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
+  const extra = t.state === 'queued' && !t.runs?.length && !t.wait ? '<div class="dim">Not run yet.</div>'
     : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
   const pin = pinHtml(t, active);
   return `${runRowHtml(t, active, canRun)}${requestsHtml(t)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
@@ -1155,7 +1173,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'run') { const r = await act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;
-    const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3><div>The run ends where it is and nothing is posted. Its session is kept: ▶ can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : 'Keep it paused'], ['stop', 'Stop the run', 'danger']]);
+    const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3><div>The run ends where it is and nothing is posted. Its session is kept: ▶ can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : t.state === 'paused' ? 'Keep it paused' : 'Keep it'], ['stop', 'Stop the run', 'danger']]);
     if (yes !== 'stop') return;
     return act('stop', () => S().stop(pid, t.key));
   }
@@ -1173,7 +1191,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }));
   if (a === 'choose' || a === 'answer-text') {
-    const req = studio.status.active?.requests.find((x) => x.id === btn.dataset.id); if (!req) return;
+    const req = [...(studio.status.active?.requests ?? []), ...(t.parked?.requests ?? [])].find((x) => x.id === btn.dataset.id); if (!req) return;
     const qi = Number(btn.dataset.q); const value = a === 'choose' ? btn.dataset.label : $(`#studio [data-answer="${btn.dataset.id}:${qi}"]`)?.value.trim();
     if (!value) return;
     const answers = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}), [req.questions[qi].question]: value };

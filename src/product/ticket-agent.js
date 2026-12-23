@@ -26,7 +26,7 @@ When this conversation was forked from the ticket's run, everything above the ow
 Re-check step 3 on the checkout page and report what the total shows.
 \`\`\`
 
-Test Lab shows that block to the owner as a card with one button, and sends it to the run (or continues the finished run with it) only after they confirm. This works whether or not the run is still going. Never stop, restart or resume a run yourself, and never take over its device session while it is using the device: ask the owner first.
+Test Lab shows that block to the owner as a card with one button, and sends it to the run (or continues the finished run with it) only after they confirm. This works whether or not the run is still going. Never stop, restart or resume a run yourself, and never take over its device session while it is using the device: ask the owner first. A phone is used by one session at a time: Test Lab refuses your command while a run or the coordinator has the phone. Say who has it, and do not look for a way around it.
 
 Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Nothing leaves the machine from here: posting, pushing and publishing are refused, and you never call Jira or GitHub yourself. Secrets stay in environment variables; never print them.
 
@@ -125,7 +125,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
 
   function start(key, prompt) {
     const o = owner(key);
-    const p = o.project;
+    const p = o.project; const desk = pipeline.desk?.(p.id, key) ?? { gate: null, env: {}, letGo: async () => {}, close: async () => {} }; // a phone it uses is held for as long as it answers
     const mine = own.get(key) ?? null;
     const from = mine ? null : latestSession(o.t);
     const s = { key, pid: p.id, handle: null, sessionId: null, busy: true, closed: false, reply: '', done: null, onEvent: null, forkedFrom: from, asked: '', requests: [] };
@@ -134,12 +134,12 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       if (ev.kind === 'say' && !ev.agent) s.reply += `${s.reply ? '\n\n' : ''}${ev.text}`;
       try { s.onEvent?.(ev); } catch { /* the window may be gone */ }
     };
-    const settle = (r) => { const d = s.done; s.done = null; s.busy = false; const requests = s.requests; s.requests = []; d?.({ ...r, requests }); };
+    const settle = (r) => { desk.letGo().catch(() => {}); const d = s.done; s.done = null; s.busy = false; const requests = s.requests; s.requests = []; d?.({ ...r, requests }); };
     // the request the tool stores carries the owner's own message of this turn, kept here, never taken from the model
     const toRelay = relay ? (k, text, userText) => { const q = relay(k, text, userText); if (q) s.requests.push(q); return q; } : null;
     const reads = [path.join(dataDir, 'projects', p.id), ...transcriptDirs(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), p.repo)];
     s.handle = engine.start({
-      cwd: p.repo, prompt, systemAppend: SYSTEM, model: p.agent.model, budgetUsd: p.agent.budgetUsd > 0 ? Math.min(p.agent.budgetUsd, TURN_CAP_USD) : TURN_CAP_USD, autonomy: p.agent.autonomy, ...authFor(),
+      cwd: p.repo, prompt, systemAppend: SYSTEM, model: p.agent.model, budgetUsd: p.agent.budgetUsd > 0 ? Math.min(p.agent.budgetUsd, TURN_CAP_USD) : TURN_CAP_USD, autonomy: p.agent.autonomy, ...authFor(), env: desk.env ?? {},
       resume: mine ?? from, forkSession: !mine && !!from,
       readDirs: reads,
       // reads without asking only where the ticket's material is; anywhere else goes through the owner's permission prompt
@@ -147,10 +147,10 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       // proposing a bug adds a draft behind the owner's approval (or the bug permission they turned on), so it needs no permission prompt
       tools: [bugTool({ pipeline, pid: p.id, key }), coordinatorTool({ key, relay: toRelay, asked: () => s.asked })], toolServer: TOOL_SERVER,
       deny: DENY, readRoots: [p.repo, ...reads], protect,
-      onEvent: forward,
+      onEvent: forward, ...(desk.gate ? { onCommand: desk.gate } : {}),
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
     });
-    s.handle.done.then((r) => { s.closed = true; settle(r?.ok === false ? { ok: false, error: r.error, text: s.reply } : { ok: true, stopped: true, text: s.reply }); });
+    s.handle.done.then((r) => { s.closed = true; desk.close?.().catch(() => {}); settle(r?.ok === false ? { ok: false, error: r.error, text: s.reply } : { ok: true, stopped: true, text: s.reply }); });
     sessions.set(key, s);
     return s;
   }

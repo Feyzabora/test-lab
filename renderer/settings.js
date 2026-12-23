@@ -132,7 +132,7 @@ function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
   const on = p.workflow.permissions ?? {};
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
-    <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
+    <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits for you.</p>
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <h4 id="coord-perms-h">When the coordinator asks</h4>
     <div data-coord-perms role="group" aria-labelledby="coord-perms-h"><p class="dim">The coordinator never writes to Jira; it asks Test Lab, by a file any program on this computer could write. Off, each request waits for one click on its ticket. On, one that passes the checks goes out, whoever wrote it, at most 20 in an hour. It may name any ticket of this Jira project.</p>
