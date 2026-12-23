@@ -136,7 +136,7 @@ function permissionsHtml() {
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits for you.</p>
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <h4 id="coord-perms-h">When the coordinator asks</h4>
-    <div data-coord-perms role="group" aria-labelledby="coord-perms-h"><p class="dim">The coordinator never writes to Jira; it asks Test Lab with a file. Off, each request waits for one click on its ticket. On, one that passes the checks goes out, at most 20 in an hour, if it carries the proof only the coordinator's session was given; any other waits for you. It may name any ticket of this Jira project.</p><p class="dim" data-coord-limit>Project runs are kept away from that folder and never get the proof. Still, a run or another program has your rights on this computer: one that searches for the proof could pass as the coordinator. Off is the only setting where nothing goes out without you.</p>
+    <div data-coord-perms role="group" aria-labelledby="coord-perms-h">${COORD_SAYS}
     ${coordRows(on, 'sheet-perm', sheet.done?.[p.id] ?? null)}</div>
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched, apart from the Done statuses picked for the coordinator.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }

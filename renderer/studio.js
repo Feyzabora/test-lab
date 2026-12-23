@@ -48,7 +48,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', perms: Object.fromEntries([...PERMS, ROUTINE].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), permsTouched: {},
+    notes: from?.notes ?? '', perms: { ...Object.fromEntries([...PERMS, ROUTINE, ...COORD_PERMS].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), coordDoneTo: [...(from?.workflow.permissions?.coordDoneTo ?? [])] }, permsTouched: {},
     agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
@@ -374,12 +374,14 @@ function permsStep(b) {
   const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}
+      <h4 id="s-coord-h">When the coordinator asks</h4><div role="group" aria-labelledby="s-coord-h">${COORD_SAYS}${coordRows(b.perms, 'perm', doneOf(b))}</div></section>`;
 }
+const doneOf = (b) => (b.disc ? b.disc.statuses.filter((s) => s.category === 'done').map((s) => s.name) : null);
 function permsSummary(b) {
-  const kept = coordWords(studio.data?.projects?.find((p) => p.id === b.id)?.workflow.permissions); // set in Settings only; the setup keeps them
+  const kept = coordWords(b.perms);
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${kept.length ? esc(andList(kept)) : 'nothing; each comment and move it asks for waits for your click'}.</li><li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -389,6 +391,8 @@ function reviewWarnings(b) {
   const stages = allBuilderStages(b);
   const alone = permWords(b.perms, true, b.practices);
   if (alone.length) out.push(`Test Lab will ${andList(alone)} without your approval, as soon as a run ends. Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  const asked = coordWords(b.perms);
+  if (asked.length) out.push(`Test Lab will ${andList(asked)} without your approval.`);
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   const owner = new Map();
   for (const st of stages) {
@@ -1106,8 +1110,17 @@ document.addEventListener('change', async (e) => {
 // a permission switch in the setup: kept with the setup and saved with it, and only when it was touched here
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('#studio [data-perm]'); const x = studio.builder; if (!b || !x) return;
-  const a = b.dataset.perm; x.perms[a] = !x.perms[a]; x.permsTouched[a] = x.perms[a];
+  const a = b.dataset.perm; const put = (k, v) => { x.perms[k] = v; x.permsTouched[k] = v; }; put(a, !x.perms[a]);
+  // a switch that only adds to another goes off with it; "Done" itself is picked with its switch, when Jira has it (as in Settings)
+  for (const [k, , , , needs] of COORD_PERMS) if (needs === a && !x.perms[a] && x.perms[k]) put(k, false);
+  if (!x.perms.coordDone && x.perms.coordDoneTo.length) put('coordDoneTo', []);
+  if (a === 'coordDone' && x.perms.coordDone) put('coordDoneTo', (doneOf(x) ?? []).filter((n) => DONE_FIRST.test(n)));
   renderStudio(); $(`#perm-perm-${a}`)?.focus({ preventScroll: true });
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('#studio [data-perm-done]'); const x = studio.builder; if (!b || !x) return;
+  const n = b.dataset.permDone; const l = x.perms.coordDoneTo; x.perms.coordDoneTo = l.includes(n) ? l.filter((y) => y !== n) : [...l, n]; x.permsTouched.coordDoneTo = x.perms.coordDoneTo;
+  renderStudio(); [...document.querySelectorAll('#studio [data-perm-done]')].find((y) => y.dataset.permDone === n)?.focus({ preventScroll: true });
 });
 // the setup's "file them as tickets": of the type already chosen, or of Jira's own bug type
 document.addEventListener('click', (e) => {
