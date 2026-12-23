@@ -58,14 +58,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pathReady = widenPath().catch(() => {});
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, before: pathReady, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
   const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   let claude = { installed: false, checked: false };
-  const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride)), checked: true }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
   const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
@@ -132,7 +132,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
   // The project's own rules and checks: what they are now, for the person to look at before the click (Settings, the setup)
-  ipcMain.handle('studio-rules-look', safe(({ pid = null, repo = null } = {}) => { const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; return { ok: true, ...PR.preview(at) }; }));
+  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; return { ok: true, ...PR.preview(at) }; }));
   // the pin for that click: of what is there now, and only when it is what the person saw
   const pinFor = (repo, print) => { const now = PR.look(repo); if (now.problems.length) return { error: now.problems[0] }; if (!print || PR.printOf(now.pin) !== print) return { error: 'The project\'s checks changed while you were looking. Look at them again.' }; return { pin: now.pin }; };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {

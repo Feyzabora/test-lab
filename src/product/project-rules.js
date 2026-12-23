@@ -139,6 +139,7 @@ function look(repo) {
     for (const e of list) {
       if (files.size >= MAX_FILES) { problems.push(`There are too many files (over ${MAX_FILES}) in the checks' folders for Test Lab to watch.`); return; }
       const at = path.join(dir, e.name); if (e.name === '.DS_Store' || e.name === '.git' || e.name === 'node_modules') continue;
+      if (e.isDirectory() && /^(tests?|__tests__|fixtures?)$/i.test(e.name)) { loose.add(`${nameOf(at)}/`); continue; } // a check's own tests are no part of it, unless it loads them
       if (e.isDirectory()) { if (depth < 8) walk(at, depth + 1); else problems.push(`${nameOf(at)} is too deep for Test Lab to watch.`); continue; }
       const r = add(at); if (r) first.push([at, r]);
     }
@@ -159,9 +160,12 @@ function look(repo) {
       const x = add(at, { mustBeIn: false }); if (x) (DATA.test(at) ? lists : code).push([at, x]);
     }
   }
-  for (const [from, r] of [...lists, ...first.filter(([p]) => DATA.test(p))]) if (r.text != null) for (const l of literals(r.text)) {
+  for (const [from, r] of [...lists, ...first.filter(([p]) => DATA.test(p) && !bySide(p))]) if (r.text != null) for (const l of literals(r.text)) {
     const at = near(from, l); if (!at || !DATA.test(at) || files.has(nameOf(at))) continue; const rel = nameOf(at); if (WORK(rel)) loose.add(rel); else add(at, { mustBeIn: false });
   }
+  // a gate that misses a program often lets everything through, with a word on its error output: such a check is no check
+  const has = (prog) => hookEnv(root).PATH.split(path.delimiter).some((d) => isFile(path.join(d, prog))) || [...files.keys()].some((f) => path.basename(f) === prog);
+  for (const prog of ['node', 'jq', 'python3']) if ((checks.some((c) => wordsOf(c.command).includes(prog)) || first.some(([p, r]) => r.text != null && !DATA.test(p) && !/\.(js|cjs|mjs|ts|cts|mts)$/i.test(p) && new RegExp(`(^|[\\s"'($|;&])${prog}(?=[\\s"')|;&]|$)`, 'm').test(uncomment(p, r.text)))) && !has(prog)) problems.push(`The checks use ${prog}, which is not found on this computer.`);
   return out();
 }
 const WORKDIR = (rel) => /^(tests?|e2e|specs?|docs?)$/i.test(rel); // a check kept right in tests/: the folder is the suite itself
