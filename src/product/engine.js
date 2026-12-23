@@ -212,7 +212,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
-  let sessions = 0;
+  let sessions = 0; const asks = new Set(); // projects that asked for [fake:checks]: a run that goes on is not told again
   function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, projectRules = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
@@ -232,7 +232,7 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
       if (/\[Android\]/.test(prompt) && onCommand) { const no = await onCommand('adb shell getprop ro.product.model', { cwd }); emit({ kind: 'say', agent: 'author', text: no?.deny ? `The phone could not be used: ${no.deny}` : 'Read the phone\'s model.' }); if (stopped) return { ok: true }; }
       // an order the project's own check refuses, asked for by the coordinator and by an expert
-      if (/\[fake:checks\]/.test(prompt)) for (const who of [null, 'achilles:achilles-author']) { const no = await projectRules?.judge?.({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npx playwright test --project=uk' }, cwd, ...(who ? { agent_id: 'a3', agent_type: who } : {}) }); emit({ kind: 'say', agent: who ? 'author' : null, text: no?.deny ? `Refused: ${no.deny}` : 'The order run went on.' }); if (stopped) return { ok: true }; }
+      if (/\[fake:checks\]/.test(prompt)) asks.add(cwd); if (asks.has(cwd)) for (const who of [null, 'achilles:achilles-author']) { const no = await projectRules?.judge?.({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npx playwright test --project=uk' }, cwd, ...(who ? { agent_id: 'a3', agent_type: who } : {}) }); emit({ kind: 'say', agent: who ? 'author' : null, text: no?.deny ? `Refused: ${no.deny}` : 'The order run went on.' }); if (stopped) return { ok: true }; }
       if (/\[fake:routine\]/.test(prompt)) { const a = await ask('question', { questions: [(({ question, header, options }) => ({ question, header, multi: false, options }))(require('./routine').KINDS.find((k) => k.id === 'other-scenarios'))] }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: `One scenario is open: ${Object.values(a ?? {})[0] ?? 'no answer'}.` }); }
       const said = /The owner answered: (\S+)/.exec(prompt)?.[1]; // a run continued with the answer it was waiting for
       const answers = said ? { said } : await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });
