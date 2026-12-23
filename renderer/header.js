@@ -30,6 +30,14 @@ function coordStatusHtml() {
   const pr = coordProblem(); if (!pr) return '';
   return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
 }
+// This computer's own check (src/health.js): one line, only while something is wrong; the rest is in Settings
+let fitness = null;
+async function loadFitness() { try { fitness = await window.lab.setupHealth(); } catch { return; } renderStatus(); if (typeof sheet !== 'undefined' && sheet.mode === 'settings') renderFitness(); }
+window.lab.onSetupHealth(loadFitness);
+function fitnessLine(full) {
+  const x = fitness?.line; if (!x) return '';
+  return `<button type="button" class="link-btn ${x.level === 'red' ? 'need' : 'warn'}" data-act="setup" title="${esc(x.line)}">${esc(full ? x.line : x.short)}${fitness.more ? ` +${fitness.more}` : ''}</button>`;
+}
 // The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
 async function openCoordinatorAsk() {
   if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
@@ -45,27 +53,28 @@ function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
-  const co = coordStatusHtml();
-  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
+  const co = coordStatusHtml(); const own = fitnessLine(false);
+  if (!p || !st) { const html = [co, own, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto-run: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const asks = askingFirst(st.tickets).length; const running = n('running', 'posting'); const paused = n('paused');
   const jira = (short) => (studio.busy === 'poll' ? `<span class="faint">${short ? 'Jira…' : 'checking Jira…'}</span>` : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${short ? `Jira${st.lastError ? ' !' : ''}` : st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
   // what waits for the person first; whether auto-run is on is on its switch, just beside. cut: what goes when it does not
   // fit, one after the other: Jira's age, then the words, then who does auto-run. What waits for the person stays.
-  const line = (cut) => {
+  const line = (cut, full = false) => {
     const parts = []; const short = cut > 1;
     if (need) parts.push(`<button type="button" class="link-btn need" data-act="needs" title="The oldest question; again for the next">${need === 1 ? '1 needs you' : `${need} need you`}</button>`);
     if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
     if (asks) parts.push(`<button type="button" class="link-btn need" data-act="requests" title="What the coordinator asks for in Jira, the oldest first; again for the next">${asks} ${asks === 1 ? 'request' : 'requests'}</button>`);
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (own) parts.push(fitnessLine(full));
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     if (st.auto && cut < 3) parts.push(`<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `auto-run by ${st.auto.name}`)}</span>`);
     parts.push(jira(cut > 0));
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
-  fitStatus(el, line(0), line(1), line(2), line(3));
+  fitStatus(el, ...(own ? [line(0, true)] : []), line(0), line(1), line(2), line(3));
   renderSwitcher();
 }
 // The status line fits the header: the first of the forms that does, the fullest first; if none fits beside the controls,
@@ -113,3 +122,4 @@ async function openTicketCard(key, card = '#pin') {
 // a file open in the viewer is closed first
 function leaveViewer() { if (typeof state === 'undefined' || !state.viewer) return false; state.viewer = null; return true; }
 setInterval(() => { if (typeof studio !== 'undefined' && studio.status) { renderStatus(); refreshAges(); } }, 30_000);
+loadFitness();

@@ -13,6 +13,7 @@ const KINDS = [
   { id: 'unfinished', label: "A run didn't finish", hint: 'it failed or Test Lab was closed while it ran' },
   { id: 'post-failed', label: 'Posting to Jira or GitHub failed', hint: 'the draft waits again' },
   { id: 'coordinator', label: 'The QA coordinator stopped or needs your OK', hint: 'the console says what to do' },
+  { id: 'health', label: 'This computer needs attention', hint: 'disk, Jira checks, something waiting for you over two hours, phone, backup' },
   { id: 'update', label: 'Achilles was updated', hint: '' },
 ];
 const NEED_DELAY_MS = 60_000;

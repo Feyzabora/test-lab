@@ -2,9 +2,11 @@
 // Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
 delete process.env.CLAUDE_CONFIG_DIR; // the app under test gets a home of its own; Claude Code's folder is in it
 const { spawnSync } = require('node:child_process');
-const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'))); // real path: a session's folder is recorded as one
+// Removed at the end: a pass leaves nothing, the last three failures stay (TEST_LAB_KEEP=1 keeps the screenshots of a pass)
+const temp = require('./temp.js'); temp.sweep(); let app = null; let stopping = false;
+const T = temp.own('window', { keep: true, onStop: () => new Promise((r) => { stopping = true; if (!app || app.exitCode !== null || app.signalCode) { r(); return; } app.once('exit', r); app.kill('SIGKILL'); }) }); // a real path: a session's folder is recorded as one
 fs.mkdirSync(path.join(T, 'shots'));
 const repo = path.join(T, 'prod1', 'repo'); fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-shop', scripts: { 'db:seed': 'node seed.js' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
@@ -124,9 +126,9 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'rules', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'rules', 'auto-run', 'setup-health', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   if (only.includes('guided-again') && !only.includes('guided')) only.unshift('guided');
-  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'rules', 'auto-run', 'inbox', 'drafts', 'slips', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-left', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
+  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'rules', 'auto-run', 'setup-health', 'inbox', 'drafts', 'slips', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-left', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
@@ -170,14 +172,15 @@ function electronBin() {
     // auto-run: its own copy of the project in its own workspace, one invented phone on a stand-in adb, and a coordinator
     // that is running already when Test Lab starts
     const asWas = Object.fromEntries(['SHOP-101', 'SHOP-102', 'SHOP-104'].map((k) => [k, { summary: jira.issues[k].fields.summary, status: { ...jira.issues[k].fields.status } }])); // this step's tickets, given back after it
-    if (step === 'auto-run') {
-      const to = path.join(T, 'userdata-auto-run'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
-      if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— auto-run\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
-      const ws = path.join(T, 'ws-auto'); const home2 = path.join(ws, 'repo'); fs.mkdirSync(path.join(home2, 'tests', 'capabilities'), { recursive: true }); fs.writeFileSync(path.join(home2, 'playwright.config.ts'), ''); const PHONE = 'FAKE0PIXEL01'; fs.writeFileSync(path.join(home2, 'tests', 'capabilities', 'pixel.json'), JSON.stringify({ platformName: 'Android', 'appium:udid': PHONE })); fs.writeFileSync(path.join(T, 'adb-list.txt'), `${PHONE}\tdevice\n`);
-      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); pj.projects = pj.projects.slice(0, 1); for (const p of pj.projects) { delete p.workflow.permissions; p.repo = home2; p.workflow.jql = ''; p.workflow.trigger = ['Ready for QA']; p.workflow.types = ['Story', 'Bug']; p.notes = '[fake:routine]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; } pj.active = pj.projects[0].id; fs.writeFileSync(pf, JSON.stringify(pj)); fs.rmSync(path.join(to, 'projects'), { recursive: true, force: true });
+    if (['auto-run', 'setup-health'].includes(step)) {
+      const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
+      const ws = path.join(T, step === 'auto-run' ? 'ws-auto' : 'ws-setup'); const home2 = path.join(ws, 'repo'); fs.mkdirSync(path.join(home2, 'tests', 'capabilities'), { recursive: true }); fs.writeFileSync(path.join(home2, 'playwright.config.ts'), ''); const PHONE = 'FAKE0PIXEL01'; fs.writeFileSync(path.join(home2, 'tests', 'capabilities', 'pixel.json'), JSON.stringify({ platformName: 'Android', 'appium:udid': PHONE })); fs.writeFileSync(path.join(T, `adb-${step}.txt`), `${PHONE}\tdevice\n`);
+      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); pj.projects = pj.projects.slice(0, 1); for (const p of pj.projects) { delete p.workflow.permissions; p.repo = home2; p.workflow.jql = ''; p.workflow.trigger = ['Ready for QA']; p.workflow.types = ['Story', 'Bug']; p.notes = step === 'auto-run' ? '[fake:routine]' : '[fake:limit:8000]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; } pj.active = pj.projects[0].id; fs.writeFileSync(pf, JSON.stringify(pj)); fs.rmSync(path.join(to, 'projects'), { recursive: true, force: true });
       const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v)); fs.writeFileSync(path.join(to, 'coordinator.json'), JSON.stringify({ job: 'c0c0c0c0', name: 'QA Loop' }));
-      const home = path.join(T, 'home-auto-run'); fs.mkdirSync(path.join(home, '.claude', 'jobs', 'c0c0c0c0'), { recursive: true }); fs.writeFileSync(path.join(home, '.claude', 'jobs', 'c0c0c0c0', 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-0000000000c1', cwd: ws, name: 'QA Loop', state: 'idle', updatedAt: new Date().toISOString() }));
-      extra['auto-run'] = coEnv('auto-run', { TEST_LAB_WORKSPACE: ws, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_USERDATA: to, TEST_LAB_ADB: path.join(__dirname, 'fake-adb.js'), TEST_LAB_ADB_LIST: path.join(T, 'adb-list.txt'), TEST_LAB_FAKE_PHONE: PHONE, TEST_LAB_AUTORUN_TIMING: JSON.stringify({ tick: 200, beat: 500, park: 1500, backoff: [500, 1000, 2000] }) }); for (const k of Object.keys(asWas)) jira.issues[k].fields.status = { name: 'Ready for QA' }; jira.issues['SHOP-104'].fields.summary = `[Android] ${asWas['SHOP-104'].summary}`;
+      const home = path.join(T, `home-${step}`); fs.mkdirSync(path.join(home, '.claude', 'jobs', 'c0c0c0c0'), { recursive: true }); fs.writeFileSync(path.join(home, '.claude', 'jobs', 'c0c0c0c0', 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-0000000000c1', cwd: ws, name: 'QA Loop', state: 'idle', updatedAt: new Date().toISOString() }));
+      extra[step] = coEnv(step, { TEST_LAB_WORKSPACE: ws, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_USERDATA: to, TEST_LAB_ADB: path.join(__dirname, 'fake-adb.js'), TEST_LAB_ADB_LIST: path.join(T, `adb-${step}.txt`), TEST_LAB_FAKE_PHONE: PHONE, TEST_LAB_AUTORUN_TIMING: JSON.stringify({ tick: 200, beat: 500, park: step === 'auto-run' ? 1500 : 600_000, backoff: [500, 1000, 2000] }) }); for (const k of Object.keys(asWas)) jira.issues[k].fields.status = { name: 'Ready for QA' }; jira.issues['SHOP-104'].fields.summary = `[Android] ${asWas['SHOP-104'].summary}`;
+      if (step === 'setup-health') { fs.rmSync(path.join(to, 'coordinator.json')); fs.rmSync(path.join(home, '.claude', 'jobs', 'c0c0c0c0'), { recursive: true }); Object.assign(extra[step], { TEST_LAB_SETUP_FACTS: path.join(T, 'setup-facts.json'), TEST_LAB_SETUP_MS: '400' }); }
     }
     if (step === 'coordinator-attached') {
       const to = path.join(T, 'userdata-attached'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
@@ -193,9 +196,9 @@ function electronBin() {
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')}`, root], { env: { ...process.env, HOME: appHome, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ADB: '', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = app = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')}`, root], { env: { ...process.env, HOME: appHome, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ADB: '', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
-      child.on('exit', () => resolve(out));
+      child.on('exit', () => { if (!stopping) resolve(out); }); // told to stop: it ends there, with no verdict
     });
     // it quit with a run's question open: that data, as it is, for the restart step
     if (step === 'studio' && fs.existsSync(path.join(T, 'userdata', 'projects'))) {
@@ -203,13 +206,15 @@ function electronBin() {
     }
     // the steps share the first one's data: none starts with a question another left open
     if (fs.existsSync(path.join(T, 'userdata', 'projects'))) for (const pid of fs.readdirSync(path.join(T, 'userdata', 'projects'))) { const f = path.join(T, 'userdata', 'projects', pid, 'state.json'); if (!fs.existsSync(f)) continue; const st = JSON.parse(fs.readFileSync(f, 'utf8')); for (const t of Object.values(st.tickets ?? {})) if (['running', 'needs-you'].includes(t.state)) { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } fs.writeFileSync(f, JSON.stringify(st)); }
-    if (step === 'auto-run') for (const [k, v] of Object.entries(asWas)) Object.assign(jira.issues[k].fields, v);
+    if (['auto-run', 'setup-health'].includes(step)) for (const [k, v] of Object.entries(asWas)) Object.assign(jira.issues[k].fields, v);
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
+    // that app was killed outright: what kept this computer awake must have gone with it
+    const crashed = /^\[h\] 5 crash of (\d+)$/m.exec(r)?.[1]; if (crashed) { await new Promise((ok) => setTimeout(ok, 500)); const held = spawnSync('/usr/bin/pmset', ['-g', 'assertions'], { encoding: 'utf8' }).stdout.includes(`pid ${crashed}(`); lines.push(held ? '[h] FAILED the crashed app still keeps this computer awake' : '[h] 5b after the crash nothing of it keeps this computer awake'); }
     console.log(`— ${step}\n${lines.join('\n')}`);
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
   }
   jira.close();
-  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone; the screenshots stay
-  console.log(failed ? 'WINDOW CHECKS FAILED' : `all window checks passed (screenshots in ${path.join(T, 'shots')})`);
+  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone goes in any case
+  console.log(failed ? `WINDOW CHECKS FAILED (screenshots in ${path.join(T, 'shots')})` : 'all window checks passed');
   process.exit(failed ? 1 : 0);
 })();

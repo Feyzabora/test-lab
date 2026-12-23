@@ -77,6 +77,16 @@ function notificationsHtml() {
     <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac || n.win ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">${n.mac ? 'open System Settings → Notifications → Test Lab' : 'open Windows Settings → Notifications'}</button>` : ''}</div>
     <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : `Not tested yet. If notifications never appear, ${n.mac ? 'macOS' : n.win ? 'Windows' : 'the system'} has them off for Test Lab.`}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : off && n.win ? ' Turn on notifications for Test Lab in Settings → System → Notifications.' : ''}</p></section>`;
 }
+// This computer: the five points, what to do about each, and "known for a week" for one that is not for now
+function fitnessHtml() {
+  const day = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+  const say = (x) => (x.level === 'ok' ? '<span class="g pass" style="width:auto">fine</span>' : x.level === 'unknown' ? '<span class="dim">could not be checked</span>'
+    : x.level === 'known' ? `<span class="dim">${esc(x.line)}${x.until ? ` Known until ${esc(day(x.until))}.` : ''}</span>${x.until ? `<button type="button" class="btn" data-sheet="setup-known" data-id="${esc(x.id)}" data-on="0">tell me again</button>` : ''}`
+      : `<span class="g ${x.level === 'red' ? 'fail' : 'warn'}" style="width:auto">${esc(x.line)}</span><button type="button" class="btn" data-sheet="setup-known" data-id="${esc(x.id)}" data-on="1" title="No line and no notification for a week, unless it gets worse">known: quiet for a week</button>`);
+  return `<section class="sgroup" id="setup-health" data-group="setup"><h3>This computer</h3><p class="dim">Looked at every five minutes. It never stops a run.</p>${fitness?.at ? fitness.items.map((x) => kv(esc(x.name), `<span class="frow2" data-point="${esc(x.id)}" data-level="${esc(x.level)}">${say(x)}</span>`)).join('') : '<p class="dim">not looked at yet</p>'}</section>`;
+}
+function renderFitness() { const el = document.getElementById('setup-health'); if (!el) return; const at = el.contains(document.activeElement) ? document.activeElement.dataset.id : null; el.outerHTML = fitnessHtml(); if (at) document.querySelector(`#setup-health [data-id="${at}"]`)?.focus(); }
+async function openFitness() { await openSettings(); document.getElementById('setup-health')?.scrollIntoView({ block: 'start' }); }
 async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
 
 // The sessions to choose from: attach to one that exists, or have Test Lab start its own
@@ -207,7 +217,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
-    body = jiraHtml() + projectHtml() + permissionsHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
+    body = jiraHtml() + projectHtml() + permissionsHtml() + fitnessHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
       + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
@@ -336,6 +346,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
   else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
+  else if (act === 'setup-known') { await window.lab.setupKnown(b.dataset.id, b.dataset.on === '1'); await loadFitness(); }
   else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
   else if (act === 'notify-system') await window.lab.notifyOpenSystem();
   else if (act === 'save') { await saveSheet(); renderSheet(); }
@@ -402,7 +413,7 @@ window.lab.onNotificationOpen(async (t) => {
   if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }
   if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') openProjectTicket(t.pid, t.key);
-  else if (t?.screen === 'settings') openSettings();
+  else if (t?.screen === 'settings') { if (t.at === 'health') openFitness(); else openSettings(); }
   else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
   else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openChat(); }
 });

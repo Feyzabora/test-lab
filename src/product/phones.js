@@ -11,7 +11,7 @@ const within = (p, ms, late) => { let t; return Promise.race([p, new Promise((r)
 
 // dir(): the coordination folder, or null (no leases then). adb(): Map(serial → state) or null. onRelease({ udid, project, reason, ticket })
 function createPhones({ dir = () => null, adb = async () => null, beatMs = 60e3, graceMs = 45e3, onRelease = () => {} } = {}) {
-  const desks = new Set();
+  const desks = new Set(); const late = []; // leases that could not be given back (a full disk): tried again by tidy()
   // auto(): whether auto-run is on. onBlock({ cause: 'device' | 'adb', udid, reason, lost }): the session cannot use the phone it needs
   // place: the run's own adb (run-place.js), which goes by the phones marked here
   function open({ holder, ticket, project, repo, env = {}, place = null, auto = () => false, onBlock = () => {}, onHeld = () => {} }) {
@@ -56,7 +56,7 @@ function createPhones({ dir = () => null, adb = async () => null, beatMs = 60e3,
     const end = () => { over = true; clearInterval(timer); timer = null; };
     const desk = {
       gate, takeAny, holds: () => [...held.keys()],
-      async letGo(reason = 'the run ended') { end(); for (const udid of held.keys()) place?.drop(udid); await place?.end(); for (const [udid, at] of [...held]) { held.delete(udid); const r = await L.release(at, udid, who); if (r.ok) onRelease({ udid, project, ticket, reason }); } desks.delete(desk); }, // only now: the app may close while this waits
+      async letGo(reason = 'the run ended') { end(); for (const udid of held.keys()) place?.drop(udid); await place?.end(); for (const [udid, at] of [...held]) { held.delete(udid); const r = await L.release(at, udid, who); const said = { udid, project, ticket, reason }; if (r.ok) onRelease(said); else if (r.why === 'unreadable' || r.why === 'locked') late.push({ at, udid, who, said }); } desks.delete(desk); }, // only now: the app may close while this waits
       letGoNow(reason = 'Test Lab was closed') { end(); desks.delete(desk); for (const udid of held.keys()) place?.drop(udid); place?.endNow(); for (const [udid, at] of [...held]) { held.delete(udid); try { if (L.releaseNow(at, udid, who).ok) onRelease({ udid, project, ticket, reason }); } catch { /* it runs out by itself */ } } },
     };
     desks.add(desk); return desk;
@@ -68,6 +68,7 @@ function createPhones({ dir = () => null, adb = async () => null, beatMs = 60e3,
     return no;
   }
   const off = (phones, states) => (phones.length && phones.every((p) => p.platform !== 'ios' && D.offAdb(states, p.udid)) ? { cause: 'adb', udid: phones[0].udid, reason: offText(phones[0].udid) } : null);
-  return { open, inUse, off, adb, on: () => !!dir(), leftovers: async (isMine) => { const at = dir(); return at ? L.releaseMine(at, isMine).catch(() => []) : []; }, closeNow: () => { for (const d of [...desks]) d.letGoNow(); } };
+  async function tidy() { for (const x of late.splice(0)) { const r = await L.release(x.at, x.udid, x.who); if (r.ok) onRelease(x.said); else if (r.why === 'unreadable' || r.why === 'locked') late.push(x); } }
+  return { open, tidy: () => { if (late.length) tidy().catch(() => {}); }, inUse, off, adb, on: () => !!dir(), leftovers: async (isMine) => { const at = dir(); return at ? L.releaseMine(at, isMine).catch(() => []) : []; }, closeNow: () => { for (const d of [...desks]) d.letGoNow(); } };
 }
 module.exports = { createPhones };

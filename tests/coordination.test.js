@@ -1,8 +1,8 @@
 // What Test Lab and the QA coordinator tell each other through the coordination folder: auto-run.json, events.jsonl,
 // the phone rules, and the message to a coordinator that was already running. Throwaway folders and a fake sender.
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { spawn } = require('node:child_process');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const { spawn } = require('node:child_process');
 const C = require('../src/coordination-files.js'); const coord = require('../src/coordinator.js'); const L = require('../src/device-leases.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-coordination-'))); const dir = path.join(T, 'ws', '.testlab', 'coordination'); const read = (n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
+const T = require('./temp.js').own('coordination'); const dir = path.join(T, 'ws', '.testlab', 'coordination'); const read = (n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
 if (process.argv[2] === 'writer') { for (let i = 0; i < 200; i += 1) C.appendEvent(process.argv[3], { at: new Date().toISOString(), type: 'ticket-released', key: `SHOP-${process.argv[4]}`, project: 'Web shop', reason: 'posted' }); process.exit(0); }
 (async () => {
   // C1 auto-run.json

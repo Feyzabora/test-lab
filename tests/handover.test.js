@@ -1,7 +1,7 @@
 // Handover notes from a coordinator session started outside Test Lab to the one Test Lab starts instead (src/handover.js):
 // what the old session is asked, what is read back, and what the new one is told. Throwaway folders only.
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const H = require('../src/handover.js'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-handover-')));
+const H = require('../src/handover.js'); const T = require('./temp.js').own('handover');
 const { envSecrets } = require('../src/product/secrets.js'); const hide = (t) => ({ text: t.split('hunter2-value').join('••••••'), lines: 0 }); const PROOF = 'tlp_abcdefghijklmnopqrstuvwxyz012345';
 try {
   const from = path.join(T, 'old', '.testlab', 'coordination'); const to = path.join(T, 'new', '.testlab', 'coordination'); fs.mkdirSync(from, { recursive: true }); const draft = path.join(from, H.DRAFT);

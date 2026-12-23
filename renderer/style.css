@@ -803,3 +803,6 @@ textarea.handover { width: 100%; box-sizing: border-box; margin: 6px 0; backgrou
 .prules-look { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; } .prules-look ul { margin: 0; padding-left: 18px; } .prules-look code { overflow-wrap: anywhere; }
 [data-checks] .pw { overflow-wrap: anywhere; white-space: pre-wrap; }
 .prules-file { margin-top: 6px; } .prules-file pre { margin: 4px 0 0; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 6px; max-height: 260px; overflow: auto; font-size: 11px; line-height: 1.5; } .prules-file .added { color: var(--green); } .prules-file .removed { color: var(--red); }
+
+/* Settings → This computer: a line of any length stays in its column */
+#setup-health .frow2 { margin: 0; flex-wrap: wrap; } #setup-health .frow2 > span { flex: 0 1 auto; min-width: 0; text-align: left; }

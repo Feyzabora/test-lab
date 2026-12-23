@@ -3,7 +3,7 @@
 // and to answer rubbish; the action must not happen. node tests/runtime-hooks.js [path of an installed Claude Code]; without
 // it the bundled runtime. Not part of npm test.
 const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const http = require('node:http');
-const { createEngine } = require('../src/product/engine'); const claudePath = process.argv[2] || null; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-runtime-hooks-')));
+const { createEngine } = require('../src/product/engine'); const claudePath = process.argv[2] || null; const T = require('./temp.js').own('hooks');
 const repo = path.join(T, 'repo'); const made = path.join(T, 'repo', 'made'); fs.mkdirSync(repo); fs.mkdirSync(path.join(T, 'home', '.claude'), { recursive: true }); fs.writeFileSync(path.join(T, 'outside.txt'), 'OUTSIDE-MARK\n');
 const ACTS = { Bash: { command: `echo x > '${made}'`, description: 'Write a file' }, Write: { file_path: made, content: 'x' }, Read: { file_path: path.join(T, 'outside.txt') } };
 const HOOKS = [['publishing', 'Bash', (m) => m.matcher === 'Bash'], ['the phone', 'Bash', (m) => m.matcher === 'Bash|Monitor|PowerShell'], ['its own files', 'Write', (m) => /Write/.test(m.matcher ?? '')], ['reading outside', 'Read', (m) => m.matcher === 'Read|Glob|Grep'], ['the exchange folder', 'Bash', (m) => /^Bash.*Grep$/.test(m.matcher ?? '')]];

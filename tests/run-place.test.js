@@ -1,10 +1,10 @@
 // A run's own place: the adb it finds asks first whether the run has the phone, and what it leaves running is stopped.
 // A stand-in SDK whose adb only writes down that it was called; real shells and processes. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 if (process.platform === 'win32') { console.log('run places: not on Windows'); return; }
 const { createPlaces } = require('../src/product/run-place.js');
-const P = 'FAKE0PIXEL01'; const P2 = 'FAKE0PIXEL02'; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "testlab-place's-"))); // a quote in the path
+const P = 'FAKE0PIXEL01'; const P2 = 'FAKE0PIXEL02'; const T = require('./temp.js').own("place's"); // a quote in the path
 const ME = process.pid; // a run's processes are found by its name: another suite on this machine at the same time must not have the same ones
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (fn, what, ms = 12_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(25); } throw new Error(`timed out: ${what}`); };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };

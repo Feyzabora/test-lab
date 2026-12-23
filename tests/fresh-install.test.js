@@ -3,7 +3,7 @@
 'use strict';
 const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { spawnSync } = require('node:child_process');
 if (process.platform === 'win32') { console.log('fresh-install checks skipped: their stand-ins are Unix programs'); process.exit(0); }
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-fresh-check-'))); const owner = path.join(T, 'owner'); const bin = path.join(T, 'bin'); const log = path.join(T, 'log'); fs.mkdirSync(path.join(owner, '.claude'), { recursive: true }); fs.mkdirSync(bin);
+const T = require('./temp.js').own('fresh-check'); const owner = path.join(T, 'owner'); const bin = path.join(T, 'bin'); const log = path.join(T, 'log'); fs.mkdirSync(path.join(owner, '.claude'), { recursive: true }); fs.mkdirSync(bin);
 const put = (f, body, mode) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body, { mode }); };
 const settings = path.join(owner, '.claude', 'known_marketplaces.json'); put(settings, '{"achilles":"the owner\'s"}');
 const says = (name) => `const fs = require('node:fs'); const path = require('node:path'); fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, home: process.env.HOME, claude: process.env.CLAUDE_CONFIG_DIR ?? null }) + '\\n'); fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(process.env.HOME, '.claude'), 'known_marketplaces.json'), 'a folder that is about to go');`;

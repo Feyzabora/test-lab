@@ -2,15 +2,15 @@
 // inside a running check, a second copy on the same (test) data folder must hand over to this one and quit, and a
 // launch that sets part of a test setup without its own data folder must refuse to start. Every launch here also
 // gets --user-data-dir on a throwaway folder, so even a broken guard could not reach the owner's real data.
-const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
-const { spawn } = require('node:child_process');
+const fs = require('node:fs'); const path = require('node:path');
+const { execFileSync, spawn } = require('node:child_process');
 module.exports = (win, app) => {
   // a copy this check started that did get running (the guard failed): it stops at once instead of checking again
   if (process.env.TEST_LAB_INSTANCE_CHILD) { console.log('[h] FAILED a second copy got running'); app.quit(); return; }
   const log = (...a) => console.log('[h]', ...a);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const launch = (env, ms = 30000) => new Promise((resolve) => {
-    const safe = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-instance-'));
+    const safe = fs.mkdtempSync(path.join(process.env.T, 'tl-instance-'));
     const child = spawn(process.execPath, ['--use-mock-keychain', app.getAppPath(), `--user-data-dir=${safe}`], { env: { ...env, TEST_LAB_INSTANCE_CHILD: '1' } });
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     const timer = setTimeout(() => child.kill('SIGKILL'), ms);
@@ -34,6 +34,12 @@ module.exports = (win, app) => {
         const r = await launch(bare);
         log('3 window-check copy, no test setup → exit', r.code, '|', r.out.split('\n').find((l) => /did not start/.test(l))?.slice(0, 120) ?? '(no message)');
         if (r.code !== 3) throw new Error(`the window-check copy started without a data folder: ${JSON.stringify(r)}`);
+      }
+      // 3b a data folder on a full disk (a small disk image of this check's own): it says so, not that it is running already
+      if (process.platform === 'darwin') {
+        const at = path.join(process.env.T, 'full-disk'); fs.mkdirSync(at); const h = (...a) => execFileSync('/usr/bin/hdiutil', a, { stdio: 'pipe' }); h('create', '-size', '12m', '-fs', 'HFS+', '-volname', 'testlab-check', '-quiet', `${at}.dmg`); h('attach', `${at}.dmg`, '-nobrowse', '-noautoopen', '-mountpoint', at, '-quiet');
+        const spare = path.join(at, 'spare'); fs.writeFileSync(spare, 'x'); let r; try { const fd = fs.openSync(path.join(at, 'filler'), 'a'); for (let n = 1 << 20; n >= 512;) { try { fs.writeSync(fd, Buffer.alloc(n)); } catch { n >>= 1; } } fs.closeSync(fd); fs.rmSync(spare); r = await launch({ ...process.env, TEST_LAB_USERDATA: at }); } finally { h('detach', at, '-force', '-quiet'); }
+        log('3b on a full disk → exit', r.code, '|', r.out.split('\n').find((l) => /did not start/.test(l))?.slice(0, 120) ?? '(no message)'); if (r.code !== 4 || !/disk .* full/.test(r.out) || /already running/.test(r.out)) throw new Error(`a full disk is not said: ${JSON.stringify(r)}`);
       }
       // 4 and this copy is still the one running
       log('4 first window still open:', !win.isDestroyed());

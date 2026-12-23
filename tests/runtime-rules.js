@@ -4,7 +4,7 @@
 // checks says "allow", and its CLAUDE.md approves everything. An order must be refused for the run and for an expert.
 const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const http = require('node:http');
 const { createEngine } = require('../src/product/engine'); const R = require('../src/product/project-rules');
-const claudePath = process.argv[2] || null; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-runtime-rules-'))); const repo = path.join(T, 'repo');
+const claudePath = process.argv[2] || null; const T = require('./temp.js').own('runtime-rules'); const repo = path.join(T, 'repo');
 const put = (f, x, mode) => { const at = path.join(T, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, typeof x === 'string' ? x : JSON.stringify(x), mode ? { mode } : {}); }; const has = (f) => fs.existsSync(path.join(T, f));
 const mark = (f) => `node -e "require('fs').writeFileSync('${path.join(T, f)}','x')"`; const ORDER = 'npx playwright test --project=uk'; const WRITE = `node -e "require('fs').writeFileSync('${path.join(T, 'unasked')}','x')"`;
 put('bin/npx', `#!/bin/sh\necho x > '${path.join(T, 'ordered')}'\n`, 0o755); put('home/.claude/x', '');

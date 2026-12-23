@@ -3,7 +3,7 @@
 // does not stop a run, and what differs is shown. Invented data only.
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { execFileSync } = require('node:child_process');
 if (process.platform === 'win32') { console.log('check view: not offered on Windows'); process.exit(0); }
-const R = require('../src/product/project-rules.js'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-view-'))); let seq = 0;
+const R = require('../src/product/project-rules.js'); const T = require('./temp.js').own('view'); let seq = 0;
 const put = (root, files) => { for (const [f, x] of Object.entries(files)) { const at = path.join(root, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, typeof x === 'string' ? x : JSON.stringify(x)); if (/\/bin\/|\.bin\/|^bin\//.test(f)) fs.chmodSync(at, 0o755); } return root; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const HOME = path.join(T, 'home'); const TOOLS = path.join(HOME, '.local', 'bin'); fs.mkdirSync(TOOLS, { recursive: true });
 fs.symlinkSync(process.execPath, path.join(TOOLS, 'node')); const REAL_PATH = process.env.PATH ?? ''; process.env.HOME = HOME; process.env.PATH = `${TOOLS}:/usr/bin:/bin:/usr/sbin:/sbin`;

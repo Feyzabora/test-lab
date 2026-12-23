@@ -877,6 +877,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'ready') openOldest('awaiting-approval');
     else if (act === 'requests') openOldest('request');
     else if (act === 'coord-ok') openCoordinatorAsk();
+    else if (act === 'setup') openFitness();
     else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }

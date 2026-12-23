@@ -2,7 +2,7 @@
 // (src/product/coverage.js). Through the pipeline: A38 of auto-run.test.js. Throwaway folders, invented tickets.
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { criteriaOf, recordsOf, saysChecked, coverageOf } = require('../src/product/coverage.js'); const C = require('./coverage-cases.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-coverage-'))); const texts = (d) => criteriaOf(d).list.map((x) => `${x.id} ${x.text}`);
+const T = require('./temp.js').own('coverage'); const texts = (d) => criteriaOf(d).list.map((x) => `${x.id} ${x.text}`);
 try {
   assert.deepEqual(texts(C.DESCRIPTION), C.CRITERIA.map((c, i) => `AC${i + 1} ${c}`)); assert.deepEqual(texts('Just a story.\n\n- a bullet'), []); assert.deepEqual(texts(''), []); assert.deepEqual(texts(null), []);
   assert.deepEqual(texts('**Acceptance criteria:**\n\n1. One\n  - detail\n  - more\n2. **Two**\ngoes on\n\nApplies to the UK too.\n\nOut of scope:\n\n- Nothing here'), ['AC1 One detail more', 'AC2 Two goes on', 'AC3 Applies to the UK too.']);

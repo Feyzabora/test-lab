@@ -3,7 +3,7 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const R = require('../src/product/project-rules.js'); const { createProjects } = require('../src/product/projects.js');
 const { createEngine, createFakeEngine } = require('../src/product/engine.js'); const { createPipeline } = require('../src/product/pipeline.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-rules-'))); let seq = 0;
+const T = require('./temp.js').own('rules'); let seq = 0;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, why, ms = 20_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(20); } throw new Error(`timed out waiting for ${why}`); };
 const put = (root, files) => { for (const [f, x] of Object.entries(files)) { const at = path.join(root, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, typeof x === 'string' ? x : JSON.stringify(x)); } return root; };

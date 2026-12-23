@@ -219,7 +219,7 @@ function createProjects({ file, seal = null }) {
       p.workflow = { ...workflow, permissions: perms }; changed = true; if (posting === 'auto') askAgain.push({ id: p.id, name: p.name });
       try { setSeal(p.id, perms); } catch { /* no keychain now: the file alone holds them off */ }
     }
-    if (changed) write(all);
+    if (changed) try { write(all); } catch (err) { if (err.code !== 'ENOSPC') throw err; } // a full disk: done at the next start; without permissions in the file nothing goes alone
   }());
   read(); // from here on the never-touch list is this one
   return {
