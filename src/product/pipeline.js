@@ -1123,9 +1123,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // (in that order), then by the time a ticket came in. With auto-run off only what was asked for starts by itself; where the
   // coordinator picks the tickets (co), also a run of this runner that was cut off or answered.
   const answered = (t) => (t.wait?.cause === 'answered' || t.wait?.from === 'answered' ? 0 : 1);
+  const cutOffByLimit = (t) => (t.wait?.cause === 'limit' && t.wait.resume ? 0 : 1); // it was running already: before the ones that were not
   function lineUp(pid, co = autoOf(projects.get(pid)), on = autoOn(pid)) {
     return Object.values(load(pid).tickets).filter((x) => x.state === 'queued' && (x.asked || (on && (!co || x.wait?.resume))))
-      .sort((a, b) => answered(a) - answered(b) || (a.asked ? 0 : 1) - (b.asked ? 0 : 1) || (a.asked && b.asked ? String(a.askedAt).localeCompare(String(b.askedAt)) : 0) || String(a.queuedAt).localeCompare(String(b.queuedAt)));
+      .sort((a, b) => answered(a) - answered(b) || (a.asked ? 0 : 1) - (b.asked ? 0 : 1) || (a.asked && b.asked ? String(a.askedAt).localeCompare(String(b.askedAt)) : 0) || cutOffByLimit(a) - cutOffByLimit(b) || String(a.queuedAt).localeCompare(String(b.queuedAt)));
   }
   const anyAsked = (st) => Object.values(st.tickets).some((t) => t.state === 'queued' && t.asked);
   // Why a queued ticket waits, for the list and its page. starts: it starts by itself when its turn comes; place: its place
@@ -1149,6 +1150,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
       const slot = live.get(pid);
       if (slot) { if ((next || (autoOn(pid) && slot.desk.holds().length)) && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }
+      if (!see.limit && limitedUntil()) return; // reached while this looked: the next look puts the run that was cut off first
       const n = load(pid).tickets[next]; if (!next || starting.has(pid) || n?.state !== 'queued' || !(n.asked || autoOn(pid))) return;
       await begin(pid, next, { auto: !n.asked });
     } finally { pumping.delete(pid); }
