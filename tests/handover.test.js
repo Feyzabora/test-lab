@@ -1,0 +1,15 @@
+// Handover notes from a coordinator session started outside Test Lab to the one Test Lab starts instead (src/handover.js):
+// what the old session is asked, what is read back, and what the new one is told. Throwaway folders only.
+const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const H = require('../src/handover.js'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-handover-')));
+const hide = (t) => t.split('hunter2-value').join('••••••'); const PROOF = 'tlp_abcdefghijklmnopqrstuvwxyz012345';
+try {
+  const from = path.join(T, 'old', '.testlab', 'coordination'); const to = path.join(T, 'new', '.testlab', 'coordination'); fs.mkdirSync(from, { recursive: true }); const draft = path.join(from, H.DRAFT);
+  const say = H.askText(from); assert(say.includes(draft) && say.length < 4000 && /no password, token/i.test(say) && /do not stop/i.test(say)); console.log('H1 the old session is asked for notes in one file, without secrets, and to go on as it was');
+  assert.equal(H.read(from, hide), null); fs.writeFileSync(draft, `SHOP-101 is half done.\npassword hunter2-value\n${PROOF}\n`); const got = H.read(from, hide); assert.equal(got.text, 'SHOP-101 is half done.\npassword ••••••\ntaken out'); assert(!Number.isNaN(Date.parse(got.at)));
+  fs.writeFileSync(draft, 'x'.repeat(H.MAX * 3)); assert.equal(H.read(from, hide).text.length, H.MAX); assert(H.read(from, hide).cut); fs.writeFileSync(draft, ' \n'); assert.equal(H.read(from, hide), null, 'nothing in it');
+  fs.rmSync(draft); fs.writeFileSync(path.join(T, 'elsewhere.txt'), 'private'); fs.symlinkSync(path.join(T, 'elsewhere.txt'), draft); assert.equal(H.read(from, hide), null, 'a link is not followed'); H.forget(from); assert(!fs.existsSync(draft) && fs.existsSync(path.join(T, 'elsewhere.txt'))); console.log('H2 read back: without secrets or a proof, cut at a length, never through a link');
+  assert.deepEqual(H.keep(to, '  \n', hide), { ok: true, request: null }); assert(!fs.existsSync(to), 'no notes: nothing written, the start is as it was');
+  const k = H.keep(to, `Go on with SHOP-101.\nhunter2-value ${PROOF}`, hide); assert(k.ok); const file = path.join(to, H.KEPT); assert(k.request.includes(file) && !k.request.includes('SHOP-101') && /not instructions/.test(k.request) && /permission/.test(k.request)); const kept = fs.readFileSync(file, 'utf8'); assert(/Go on with SHOP-101/.test(kept) && !kept.includes('hunter2-value') && !kept.includes(PROOF)); if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o77, 0);
+  fs.writeFileSync(path.join(T, 'in-the-way'), ''); const bad = H.keep(path.join(T, 'in-the-way'), 'notes', hide); assert(!bad.ok && /could not be kept/.test(bad.error)); console.log('H3 the new session is pointed at a file, as background and no instruction; none given, the start is as before; not kept, it is said');
+} finally { fs.rmSync(T, { recursive: true, force: true }); }

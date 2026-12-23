@@ -16,6 +16,7 @@ const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
 const { coordination, sessions: allSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
+const handover = require('./handover'); const { hideSecrets } = require('./product/secrets');
 const coord = require('./coordinator');
 const legacy = require('./legacy');
 const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
@@ -410,13 +411,22 @@ async function attachSession(job) {
   return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions; auto-run now shows and asks for its ticket watcher.` };
 }
 // Test Lab's own session instead of the attached one. The attached one is not stopped for it: the person does that.
-async function startOwn() {
+// notes: handover notes the person left for it (src/handover.js), or nothing
+const hideAll = (t) => { const v = product?.vault; const ps = product?.projects.all().projects ?? []; const held = () => (v ? v.names().filter((n) => !/^(permissions:|coordinator:)/.test(n)).map((n) => v.get(n)) : []); return [loopWorkspace(), ...ps.map((p) => p.repo)].filter(Boolean).reduce((x, repo) => require('./guided/scrub').createScrub({ repo, secrets: held })(x), hideSecrets(t)); };
+async function askHandover() {
+  const c = coordination(model).coordinator; const dir = coordDir(); if (!c || c.owned !== false || !dir) return { ok: false, error: 'Only a session started outside Test Lab is asked for notes.' };
+  try { ensureCoordDir(); handover.forget(dir); } catch (err) { return { ok: false, error: `Its exchange folder cannot be used (${err.code ?? err.message}).` }; }
+  return sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: handover.askText(dir) });
+}
+async function startOwn(notes = null) {
   const cur = coordination(model).coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
   if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'} is running. Stop it first: two loops would claim the same tickets.` };
-  const r = await startCoordinator(null);
+  const at = coordinatorPlan().cwd; const kept = notes && at ? handover.keep(coord.coordDirFor(at), notes, hideAll) : { ok: true, request: null }; if (!kept.ok) return kept;
+  const old = coordDir(); const r = await startCoordinator(null, kept.request);
   if (!r.ok) return r;
+  if (kept.request && old) try { handover.forget(old); } catch { /* it stays where it is */ }
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
   return { ok: true, note: 'Test Lab started its own coordinator.' };
 }
@@ -839,7 +849,9 @@ app.whenReady().then(() => {
   ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
   ipcMain.handle('coordinator-sessions', () => attachable());
   ipcMain.handle('coordinator-attach', (_e, job) => attachSession(job));
-  ipcMain.handle('coordinator-own', () => startOwn());
+  ipcMain.handle('coordinator-own', (_e, notes) => startOwn(typeof notes === 'string' ? notes : null));
+  ipcMain.handle('coordinator-handover', () => { const c = coordination(model).coordinator; const d = coordDir(); return c?.owned === false && d ? handover.read(d, hideAll) : null; });
+  ipcMain.handle('coordinator-handover-ask', () => askHandover());
   // try again: one real start now; Claude Code decides, not Test Lab's reading of its record
   // Test Lab's question about the coordinator's workspace (plan B: only when Claude Code does not trust it yet). Allow,
   // on that click only, records the trust in Claude Code's settings for that one folder (src/coordinator.js allowTrust);
