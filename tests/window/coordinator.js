@@ -316,6 +316,14 @@ module.exports = (win, app, product) => {
         log('s1 launch after the person stopped it: starts:', bgs().length, '| status:', h.status, h.label, '| pill:', await pill(), '| console:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
         check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
         check(h.status === 'down' && h.stoppedByUser && /is stopped/.test(await js("document.querySelector('#chat .c-start')?.innerText ?? ''")) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]')"), 'the console does not say it was stopped by you, with a way to continue it');
+      } else if (which === 'left') {
+        // Test Lab was killed after it had stopped the coordinator for a restart: with keep running off nothing starts it, and that is said, once
+        const told = () => (global.testLabNotifications ?? []).filter((n) => /coordinator/i.test(n.title)); await until(() => told().length, 10000, 'the notification'); await wait(4000); log('l1 left stopped:', told().map((n) => `${n.title}: ${n.body}`).join(' || '), '| starts:', bgs().length);
+        check(told().length === 1 && /is stopped/.test(told()[0].title) && /Keep running is off/.test(told()[0].body) && /restart/.test(told()[0].body), 'it is not said once that the coordinator stayed stopped'); check(bgs().length === 0, 'it was started though keep running is off');
+        // while a restart, or the watcher switch, is between its stop and its start that is on disk; afterwards it is not
+        const kept = () => { try { return JSON.parse(fs.readFileSync(path.join(process.env.TEST_LAB_USERDATA, 'coordinator-settings.json'), 'utf8')); } catch { return {}; } }; check(!kept().restarting, 'it would be said again at the next start');
+        check((await js("window.lab.loopControl('start')")).ok, 'it could not be started'); for (const [what, code] of [['restart', "window.lab.loopControl('restart')"], ['the watcher switch', 'window.lab.coordinatorWatcher(true)']]) { const n = calls().length; let seen = false; const eye = setInterval(() => { if (kept().restarting?.job === 'c0c0c0c0') seen = true; }, 10); const r = await js(code); clearInterval(eye); log(`l2 ${what}:`, r.ok, '| on disk meanwhile:', seen, '| after it:', kept().restarting ?? 'nothing'); check(r.ok && seen && !kept().restarting && calls().slice(n).some((c) => c.argv[0] === 'stop'), `${what} leaves no trace while it is between stop and start, or one afterwards`); }
+        check(told().length === 1, `said more than once: ${told().length}`);
       } else if (which === 'trust') {
         // plan B: Claude Code does not trust the coordinator's own folder: no doomed start, the plain reason and a way to say yes
         const dataDir = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cfgBefore = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');

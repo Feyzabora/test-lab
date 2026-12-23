@@ -82,6 +82,7 @@ function electronBin() {
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
   //   coordinator-stopped  the person stopped it: nothing is started
+  //   coordinator-left     Test Lab was killed between the stop and the start of a restart, keep running off: said once
   //   coordinator-attached the person attaches a loop they started: auto-run asks and shows it, Test Lab never restarts it
   //   coordinator-adopted  the person's own stopped loop, found but not started by Test Lab: never continued
   const coHome = (name, stoppedJob) => {
@@ -111,6 +112,7 @@ function electronBin() {
       const h = coHome('attached'); const put = (id, o) => { fs.mkdirSync(path.join(h, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(h, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ cwd: repo, updatedAt: '2026-12-17T10:00:00Z', ...o })); };
       put('a77ac4ed', { sessionId: '00000000-0000-4000-8000-0000000000a7', name: 'My loop', state: 'idle' }); put('0dd0b0b0', { sessionId: '00000000-0000-4000-8000-0000000000b0', name: 'elsewhere loop', state: 'idle', cwd: path.join(T, 'unrelated') }); return h; })() }),
     'coordinator-stopped': coEnv('stopped', { TEST_LAB_SESSIONS_HOME: coHome('stopped', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('stopped', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true }, 'coordinator-settings.json': { keepRunning: true, watcher: false, stoppedByUser: true } }) }),
+    'coordinator-left': coEnv('left', { TEST_LAB_SESSIONS_HOME: coHome('left', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('left', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true }, 'coordinator-settings.json': { keepRunning: false, watcher: false, stoppedByUser: false, restarting: { job: 'c0c0c0c0', name: 'QA Loop', at: '2026-12-17T10:00:00Z' } } }) }),
   });
   // the guided setup, on a computer of its own; the second launch goes on where the first one was closed
   const guided = { ...require('./window/guided-fixture.js').make(T), TEST_LAB_CLAUDE_BIN: tuiBin }; Object.assign(extra, { guided, 'guided-again': { ...guided, TEST_LAB_GUIDED_AGAIN: '1' }, 'guided-phone': { ...require('./window/guided-fixture.js').make(T, { phone: true }), TEST_LAB_CLAUDE_BIN: tuiBin } });
@@ -124,7 +126,7 @@ function electronBin() {
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   if (only.includes('guided-again') && !only.includes('guided')) only.unshift('guided');
-  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'inbox', 'drafts', 'slips', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
+  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'inbox', 'drafts', 'slips', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-left', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
