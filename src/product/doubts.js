@@ -62,6 +62,7 @@ const IN_DOUBT = /\bunconfirmed\b|\b(?:not|never) (?:yet |been |independently )*
 const UNTRIED = new RegExp([`\\bno ${OTHER} (?:[\\w-]+ ){0,3}${OUTSIDE}\\b`, `\\b(?:confirm|re-?test|verify|re-?check|repeat|try|check)\\b (?:[\\w-]+ ){0,3}(?:with|on|using) (?:an?|another|the ${OTHER})\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:could not|couldn't|cannot|can't|was not|were not|not|never) (?:be |been )?(?:tested|tried|checked|test|try|check|ruled out|rule out)\\b[^.;]{0,60}\\b${OUTSIDE}\\b`].join('|'), 'i');
 const TRIED = new RegExp([`\\b${OUTSIDE}\\b[^.;]{0,60}\\b(?:ruled out|excluded|not the cause)\\b`, `\\b(?:ruled out|excluded)\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:same|also|too|again|reproduce[sd]?|fail(?:s|ed)?)\\b[^.;]{0,60}\\b(?:with|on|for|using) (?:an? |the )?${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b`, `\\b${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b[^.;]{0,30}\\b(?:same|also|too|reproduce[sd]?|fail(?:s|ed)?|shows?|gives?)\\b`].join('|'), 'i');
 const MAYBE_OUTSIDE = new RegExp(`\\b(?:likely|probably|possibly|perhaps|presumably|suspect(?:ed|s)?|may be|might be|may have|might have|could be|appears to be|seems to be)\\b[^.;]{0,140}\\b${OUTSIDE}\\b`, 'i');
+const ANY_OUTSIDE = new RegExp(`\\b${OUTSIDE}\\b`, 'i'); const IN_CODE = /\b(?:source|component|module|class|file|function|line|caller|call site)\b/i;
 const OUTSIDE_LAYER = /\btest[ -]?data\b|\baccounts?\b|\bbuyer\b|\benvironment\b/i;
 function unsettled(j) {
   const str = (x) => (typeof x === 'string' ? x : ''); const causes = (Array.isArray(j['root-cause']) ? j['root-cause'] : [j['root-cause']]).map((c) => (typeof c === 'string' ? { explanation: c } : c)).filter((c) => c && typeof c === 'object');
@@ -71,8 +72,10 @@ function unsettled(j) {
   if (soft(j)) return 'its own fields say it is not confirmed';
   if (causes.some(soft)) return 'its cause is marked as not confirmed';
   const cause = causes.map((c) => `${str(c.explanation)}.`).join(' '); const next = str(j.handover?.['next-action']); const varied = `${str(j.reproduction?.varied)}. ${str(j['varied-data'])}`;
-  const quote = (re, text) => `"${(text.split(/(?<=[.;])\s+/).find((x) => re.test(x)) ?? re.exec(text)[0]).trim().slice(0, 200)}"`;
-  for (const [re, text] of [[IN_DOUBT, `${cause} ${next}`], [UNTRIED, `${cause} ${next}. ${varied}`]]) if (re.test(text)) return `it says ${quote(re, text)}`;
+  const quote = (re, text) => `"${(text.split(/(?<=[.;])\s+/).find((x) => re.test(x)) ?? re.exec(text)[0]).trim().replace(/\.+$/, '').slice(0, 200)}"`;
+  // where in the code it sits may stay open: that is no doubt about the bug
+  const doubtful = `${cause} ${next}`.split(/(?<=\.)\s+/).filter((x) => !(IN_CODE.test(x) && !ANY_OUTSIDE.test(x))).join(' ');
+  for (const [re, text] of [[IN_DOUBT, doubtful], [UNTRIED, `${cause} ${next}. ${varied}`]]) if (re.test(text)) return `it says ${quote(re, text)}`;
   if (TRIED.test(`${varied}. ${cause} ${str(j.summary)}`)) return null;
   const at = causes.find((c) => OUTSIDE_LAYER.test(str(c.layer))); if (at) return `it puts the cause in "${at.layer.slice(0, 80)}" and does not show that another one was tried`;
   const why = `${cause} ${str(j.summary)}. ${next}`; return MAYBE_OUTSIDE.test(why) ? `the cause may lie outside the product, and it does not show that this was ruled out: ${quote(MAYBE_OUTSIDE, why)}` : null;

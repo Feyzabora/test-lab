@@ -57,18 +57,20 @@ function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHU
       // merged: against what it was merged into, for afterwards the branch holds it and nothing is left to compare
       const onto = pr.merged ? (merge ? (await get(`commits/${merge}`))?.parents?.[0]?.sha : null) : encodeURIComponent(pr.base?.ref ?? ''); if (!onto) throw new Error('nothing to compare with');
       const [was, is_] = (await Promise.all([tested, head].map((x) => get(`compare/${onto}...${x}`)))).map(changeOf);
-      if (was === is_) return { said: pr.merged ? `${name} was merged${mergedOn} with the tested change (tested at ${short(tested)}, merged at ${short(head)}).` : `${name} moved from ${short(tested)} to ${short(head)}; what it changes is the same as tested.` };
+      const but = was.tests === is_.tests ? '' : ', apart from its own tests';
+      if (was.product === is_.product) return { said: pr.merged ? `${name} was merged${mergedOn} with the tested change${but} (tested at ${short(tested)}, merged at ${short(head)}).` : `${name} moved from ${short(tested)} to ${short(head)}; what it changes is the same as tested${but}.` };
       return wait(`What ${name} changes is no longer what was tested${pr.merged ? `; it was merged${mergedOn}` : ''}: ${both}.`);
     } catch { return wait(`${name} moved after the tested build${pr.merged ? ` and was merged${mergedOn}` : ''}, and the two could not be compared: ${both}.`); }
   };
 }
-// What a comparison changes, as one text: per file the lines taken out and put in, without where they stand and what is
-// around them. It throws when GitHub leaves something out (300 files are its most; a long file comes without its lines).
+// What a comparison changes: per file the lines taken out and put in, without where they stand and what is around them.
+// The change's own tests are kept apart: they are not in the build, and a rebase often has to adapt them. It throws when
+// GitHub leaves something out (300 files are its most; a long file comes without its lines).
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|androidTest|e2e|specs?)\/|(?:[a-z\d](?:Test|Tests|Spec)|[._-](?:test|spec))\.\w+$/;
 function changeOf(r) {
   if (!Array.isArray(r?.files) || r.files.length >= 300) throw new Error('not all of the change was given');
-  return JSON.stringify(r.files.map((f) => {
-    if (typeof f.patch !== 'string' && f.changes > 0) throw new Error('a file is too large to compare');
-    return [f.filename, f.status, f.previous_filename ?? null, typeof f.patch === 'string' ? f.patch.split('\n').filter((l) => /^[+-]/.test(l)) : f.status === 'renamed' ? null : f.sha ?? null];
-  }).sort((x, y) => (x[0] < y[0] ? -1 : 1)));
+  const lines = (f) => { if (typeof f.patch === 'string') return f.patch.split('\n').filter((l) => /^[+-]/.test(l)); if (f.changes > 0 && !TEST_FILE.test(f.filename)) throw new Error('a file is too large to compare'); return f.status === 'renamed' ? null : f.sha ?? null; };
+  const text = (l) => JSON.stringify(l.map((f) => [f.filename, f.status, f.previous_filename ?? null, lines(f)]).sort((x, y) => (x[0] < y[0] ? -1 : 1)));
+  return { product: text(r.files.filter((f) => !TEST_FILE.test(f.filename))), tests: text(r.files.filter((f) => TEST_FILE.test(f.filename))) };
 }
 module.exports = { createGithub, createPullState, runGh };
