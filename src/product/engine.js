@@ -141,8 +141,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
           }] }] : []),
           // the project's own checks, last: only a refusal is passed on, and one that could not be asked is a refusal. They end
-          // well before this timeout: a hook that runs out of time does not refuse
-          ...(projectRules?.judge ? [{ timeout: 180, hooks: [async (h) => { try { const r = await projectRules.judge(h); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`The project's own checks could not be run (${err?.message ?? err}), so this did not run.`); } }] }] : [])],
+          // well before this timeout, so the refusal says why
+          ...(projectRules?.judge ? [{ timeout: 180, onFailure: 'block', hooks: [async (h) => { try { const r = await projectRules.judge(h); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`The project's own checks could not be run (${err?.message ?? err}), so this did not run.`); } }] }] : [])],
           ...(projectRules?.parts?.length ? { SubagentStart: [{ hooks: projectRules.parts.map((x) => async () => ({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: x } })) }] } : {}) },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {
