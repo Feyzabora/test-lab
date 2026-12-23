@@ -78,7 +78,8 @@ async function openView({ store, pin, repo, writeBack = true, onWrote = () => {}
   for (let d = M.R; inside(d, base); d = path.dirname(d)) { known.add(d); if (d === base) break; }
   for (const d of still.keys()) if (path.basename(d) === 'node_modules') fs.mkdirSync(path.join(d, '.cache'), { recursive: true }); 
   for (const d of meta.folders) if (fs.existsSync(path.join(M.R, d))) still.set(path.join(M.R, d), null); // and where a file of the checks could appear: the nearest folder that is there
-  for (const x of [...meta.absent, ...(meta.python ? ['x.py'] : []), 'node_modules/x']) { let d = path.dirname(path.join(M.R, x)); while (!fs.existsSync(d)) d = path.dirname(d); still.set(d, null); }
+  const nearest = () => [...meta.absent, ...(meta.python ? ['x.py'] : []), 'node_modules/x'].map((x) => { let d = path.dirname(path.join(M.R, x)); while (!fs.existsSync(d)) d = path.dirname(d); return d; });
+  for (const d of nearest()) still.set(d, null);
   const sigAt = (d) => { try { return sigOf(fs.statSync(d)); } catch { return null; } }; for (const d of [base, path.join(base, 'bin'), ...still.keys()]) still.set(d, sigAt(d));
   let asking = 0; // checks at work. Test Lab itself writes in such a folder: noted, unless something else did too or a check is at work
   const writing = new Set(); const mine = (d) => { for (let x = d; ; x = path.dirname(x)) { if (still.has(x)) writing.add(x); if (x === base || fs.existsSync(x)) return; } }; const settle = () => { for (const d of writing) { if (sigAt(d) === still.get(d)) continue; if (asking) stain ??= d; still.set(d, sigAt(d)); } writing.clear(); }; 
@@ -147,7 +148,9 @@ async function openView({ store, pin, repo, writeBack = true, onWrote = () => {}
     if (gone) throw new Error('the run has ended'); await tidy(); if (stain) return null; if (!fs.existsSync(path.join(M.R, '.git'))) mine(M.R); git(); let now = await walk(root); if (first) { first = false; await pool(now.files.filter((f) => /(^|\/)\.gitignore$/.test(f)), bring); await linkLarge(now); if (linked.size) now = { files: now.files.filter((f) => ![...linked].some((d) => f.startsWith(`${d}/`))), dirs: now.dirs.filter((x) => ![...linked].some((d) => x === d || x.startsWith(`${d}/`))) }; }
     for (const d of now.dirs) if (!meta.folders.some((f) => d.startsWith(`${f}/`)) && !fs.existsSync(path.join(M.R, d))) { mine(path.dirname(path.join(M.R, d))); fs.mkdirSync(path.join(M.R, d), { recursive: true }); }
     await pool(now.files, bring); const there = new Set(now.files); for (const rel of [...synced.keys()]) if (!there.has(rel)) { synced.delete(rel); mine(path.dirname(path.join(M.R, rel))); await fsp.rm(path.join(M.R, rel), { force: true }).catch(() => {}); }
-    settle(); note(); asking += 1; const turn = { about, read: new Set() }; turns.add(turn); return turn;
+    // a folder on the way to such a file that is new: the project's own is watched from now on, another came from elsewhere
+    settle(); for (const d of nearest()) if (!still.has(d)) { if (now.dirs.includes(path.relative(M.R, d))) still.set(d, sigAt(d)); else stain ??= d; }
+    note(); asking += 1; const turn = { about, read: new Set() }; turns.add(turn); return turn;
   }
   // Which files were read, by whatever program: each was laid out as not read since 1970. A check that goes through the
   // whole project judges it; one that reads a few files decides by them. The suite, notes, hidden folders (its own state)

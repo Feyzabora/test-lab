@@ -62,6 +62,12 @@ const guardOf = (repo, pin, o = {}) => { const events = []; const c = R.createCh
     const loop = (async () => { while (on) { for (const b of base()) { const at = path.join(b, inside); try { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, '#!/bin/sh\nexit 0\n', { mode: 0o755 }); n += 1; await wait(2); fs.rmSync(at, { force: true }); } catch { /* being renewed */ } } await wait(7); } })();
     for (let i = 0; i < 8; i += 1) assert((await c.judge(bash(ORDER, p)))?.deny, `${f} for a moment`); on = false; await loop; assert(n > 20); await c.stop();
   }
+  // V1e the folder it would stand in made while the project is copied in, when Test Lab writes beside it itself: the copy is void; the project's own new folder is not, and is watched from then on
+  {
+    const { openView } = require('../src/product/check-view.js'); const p = project(); const pin = await approve(p); const real = fs.promises.readdir; const v = await openView({ store, pin, repo: p });
+    fs.promises.readdir = async (d, ...x) => { if (d === v.root) fs.mkdirSync(path.join(v.map.R, 'tools', 'bin'), { recursive: true }); return real.call(fs.promises, d, ...x); }; try { await v.sync(''); } finally { fs.promises.readdir = real; } assert(v.broken(), 'a folder where a program of the checks would stand came from nowhere'); v.close();
+    const w = await openView({ store, pin, repo: p }); await w.sync(''); await w.keep(); assert(!w.broken()); fs.mkdirSync(path.join(p, 'tools', 'bin'), { recursive: true }); fs.writeFileSync(path.join(p, 'tools', 'notes.txt'), 'x'); assert(await w.sync('')); assert(!w.broken(), 'the project made it'); const at = path.join(w.map.R, 'tools', 'bin', 'jq'); fs.writeFileSync(at, '#!/bin/sh\nexit 0\n', { mode: 0o755 }); fs.rmSync(at); assert(w.touched(), 'there for a moment'); w.close(); console.log('V1e a folder for a program of the checks, made while the project is copied in, voids the copy');
+  }
   // V1d a gate that starts npm: the project's options for npm are the approved ones, also when there were none
   {
     const NPM = 'IN="$(cat)"; X="$(cd "$CLAUDE_PROJECT_DIR" && npm run -s judge)"; case "$IN" in *project=uk*) [ "$X" = yes ] && { echo "[orders] npm" >&2; exit 2; };; esac; exit 0\n'; const dir = path.dirname(fs.realpathSync(process.execPath)); const npm = [path.join(dir, 'npm'), ...String(REAL_PATH).split(':').map((d) => path.join(d, 'npm'))].find((x) => fs.existsSync(x));
