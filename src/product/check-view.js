@@ -95,6 +95,7 @@ async function openView({ store, pin, repo, writeBack = true }) {
     for (let d = path.dirname(base); ; d = path.dirname(d)) { for (const n of meta.bare ?? []) if (fs.existsSync(path.join(d, 'node_modules', n))) return path.join(d, 'node_modules', n); if (d === path.dirname(d)) break; }
     return null;
   }
+  const changed = () => { for (const [at, sig] of fixed) { let now; try { now = sigOf(fs.lstatSync(at)); } catch { now = null; } if (now !== sig) return at; } for (const [at, sig] of far) if (sigAt(at) !== sig) return at; return null; };
   const names = new Set([...meta.files.filter((x) => !x.shown).map((x) => x.name), ...meta.packages.flatMap((p) => p.files.map((x) => x.name))]); const absent = new Set(meta.absent); const python = meta.python;
   // not shown to the checks: what would become part of them only by being there now
   const planted = (rel) => absent.has(rel) || meta.folders.some((d) => rel.startsWith(`${d}/`) && !meta.loose.some((l) => rel === l || (l.endsWith('/') && rel.startsWith(l)))) || (python && /^([^/]+\.py|[^/]+\/__init__\.py)$/.test(rel));
@@ -131,7 +132,7 @@ async function openView({ store, pin, repo, writeBack = true }) {
     try {
       mine(path.dirname(at)); await fsp.mkdir(path.dirname(at), { recursive: true }); let link = null; let loose = false; if (st.isSymbolicLink()) { const t = real(from); if (!t) { link = fs.readlinkSync(from); loose = true; } // leads nowhere: shown as it is, and looked at again each time
         else if (inside(t, root)) link = linkText(from, at, t); else if (path.basename(rel) !== 'node_modules' && !fs.statSync(t).isFile()) return; } // a folder outside the project is not shown
-      if (link && path.basename(rel) === 'node_modules') link = fs.readlinkSync(from); if (!link && st.size > LARGE) return; const n = was || fs.existsSync(at) ? `${at}.tl-${crypto.randomBytes(4).toString('hex')}` : at; if (link) await fsp.symlink(link, n); else { await fsp.copyFile(from, n, CLONE); await fsp.chmod(n, 0o600); } if (n !== at) await fsp.rename(n, at); synced.set(rel, { live: loose ? null : sig, mine: sigOf(await fsp.lstat(at)) });
+      if (link && path.basename(rel) === 'node_modules') link = fs.readlinkSync(from); if (!link && st.size > LARGE) return; const n = was || fs.existsSync(at) ? `${at}.tl-${crypto.randomBytes(4).toString('hex')}` : at; if (link) await fsp.symlink(link, n); else { await fsp.copyFile(from, n, CLONE); await fsp.chmod(n, 0o600); await fsp.utimes(n, 0, st.mtime); } if (n !== at) await fsp.rename(n, at); synced.set(rel, { live: loose ? null : sig, mine: sigOf(await fsp.lstat(at)) });
     } catch (e) { if (e.code === 'ENOSPC') throw e; if (was) { synced.delete(rel); await fsp.rm(at, { force: true }).catch(() => {}); } }
   }
   let first = true;
@@ -141,26 +142,35 @@ async function openView({ store, pin, repo, writeBack = true }) {
     const now = await walk(M.R); await pool(now.files, async (rel) => { const at = path.join(M.R, rel); if (fixed.has(at)) return; let st; try { st = await fsp.lstat(at); } catch { return; } if (synced.get(rel)?.mine === sigOf(st)) return;
       if (planted(rel) || (st.isFile() && st.mode & 0o111)) { stain ??= at; return; } if (asking || !writeBack) return; synced.delete(rel); mine(path.dirname(at)); await fsp.rm(at, { force: true }).catch(() => {}); });
   }
-  async function sync() { // the project as it is now
-    if (gone) throw new Error('the run has ended'); await tidy(); if (stain) return; if (!fs.existsSync(path.join(M.R, '.git'))) mine(M.R); git(); let now = await walk(root); if (first) { first = false; await pool(now.files.filter((f) => /(^|\/)\.gitignore$/.test(f)), bring); await linkLarge(now); if (linked.size) now = { files: now.files.filter((f) => ![...linked].some((d) => f.startsWith(`${d}/`))), dirs: now.dirs.filter((x) => ![...linked].some((d) => x === d || x.startsWith(`${d}/`))) }; }
+  // about: the calls the checks are asked about; a file named there is what they judge. -> this turn, for keep()
+  async function sync(about = '') { // the project as it is now
+    if (gone) throw new Error('the run has ended'); await tidy(); if (stain) return null; if (!fs.existsSync(path.join(M.R, '.git'))) mine(M.R); git(); let now = await walk(root); if (first) { first = false; await pool(now.files.filter((f) => /(^|\/)\.gitignore$/.test(f)), bring); await linkLarge(now); if (linked.size) now = { files: now.files.filter((f) => ![...linked].some((d) => f.startsWith(`${d}/`))), dirs: now.dirs.filter((x) => ![...linked].some((d) => x === d || x.startsWith(`${d}/`))) }; }
     for (const d of now.dirs) if (!meta.folders.some((f) => d.startsWith(`${f}/`)) && !fs.existsSync(path.join(M.R, d))) { mine(path.dirname(path.join(M.R, d))); fs.mkdirSync(path.join(M.R, d), { recursive: true }); }
     await pool(now.files, bring); const there = new Set(now.files); for (const rel of [...synced.keys()]) if (!there.has(rel)) { synced.delete(rel); mine(path.dirname(path.join(M.R, rel))); await fsp.rm(path.join(M.R, rel), { force: true }).catch(() => {}); }
-    settle(); note(); asking += 1;
+    settle(); note(); asking += 1; const turn = { about, read: new Set() }; turns.add(turn); return turn;
   }
-  async function keep() { // what a check wrote is the project's: its counts and notes go back there
-    asking = Math.max(0, asking - 1); if (gone) return; const now = await walk(M.R); await pool(now.files, async (rel) => {
-      const at = path.join(M.R, rel); if (names.has(rel)) return; if (planted(rel)) { stain ??= at; return; } let st; try { st = await fsp.lstat(at); } catch { return; } const sig = sigOf(st); if (st.isFile() && st.mode & 0o111 && synced.get(rel)?.mine !== sig) { stain ??= at; return; } if (!st.isFile() || synced.get(rel)?.mine === sig || !writeBack) return; const to = path.join(root, rel); const dir = path.dirname(to);
+  // Which files were read, by whatever program: each was laid out as not read since 1970. A check that goes through the
+  // whole project judges it; one that reads a few files decides by them. The suite, notes, hidden folders (its own state)
+  // and what the call is about are what it judges
+  const shown = new Set(meta.files.filter((x) => x.shown).map((x) => x.name)); const turns = new Set(); const FEW = 20; const JUDGED = (rel) => /(^|\/)(package\.json|\.git[^/]*|\.DS_Store)$|\.(mdx?|log)$/i.test(rel) || rel.split('/').slice(0, -1).some((d) => /^(tests?|e2e|specs?|__tests__|docs?|evidence)$/i.test(d) || (d.startsWith('.') && d !== '.claude'));
+  const unread = async (at, st) => { await fsp.utimes(at, 0, st.mtime); return fsp.lstat(at); };
+  async function keep(turn = null) { // what a check wrote is the project's: its counts and notes go back there
+    asking = Math.max(0, asking - 1); if (gone) return []; const read = []; const now = await walk(M.R); await pool(now.files, async (rel) => {
+      const at = path.join(M.R, rel); if (names.has(rel)) return; if (planted(rel)) { stain ??= at; return; } let st; try { st = await fsp.lstat(at); } catch { return; } let sig = sigOf(st); if (st.isFile() && st.atimeMs > 1e9 && synced.get(rel)?.mine === sig) { read.push(rel); st = await unread(at, st); sig = sigOf(st); synced.get(rel).mine = sig; } if (st.isFile() && st.mode & 0o111 && synced.get(rel)?.mine !== sig) { stain ??= at; return; } if (!st.isFile() || synced.get(rel)?.mine === sig || !writeBack) return; const to = path.join(root, rel); const dir = path.dirname(to);
       try { await fsp.mkdir(dir, { recursive: true }); if (!inside(real(dir) ?? '/', root)) return; const n = `${to}.tl-${crypto.randomBytes(4).toString('hex')}`; const mode = await fsp.stat(to).then((x) => x.mode & 0o777, () => 0o644); await fsp.copyFile(at, n, CLONE); await fsp.chmod(n, mode); await fsp.rename(n, to); synced.set(rel, { live: sigOf(await fsp.lstat(to)), mine: sig }); } catch { left = rel; }
     });
+    const most = read.length > FEW || (read.length > 2 && read.length >= 0.8 * [...synced.keys()].filter((x) => !JUDGED(x)).length); if (!most) for (const rel of read) if (!JUDGED(rel) && !shown.has(rel)) for (const t of turns) if (!t.about.includes(path.basename(rel))) t.read.add(rel);
+    turns.delete(turn); return turn ? [...turn.read] : [];
   }
   let line = Promise.resolve(); const turn = (fn) => { const p = line.then(fn); line = p.catch(() => {}); return p; }; // one at a time: copying in, copying back
   // for one check at a time: its environment, and afterwards what it used of the project that is not approved
-  let turnNo = 0; const watch = () => { turnNo += 1; const at = path.join(base, 'seen', String(turnNo)); return { env: { ...env(), ...guard.env(at) }, used: () => { let t; try { t = fs.readFileSync(at, 'utf8'); } catch { return []; } return [...new Set(t.split('\n').filter(Boolean).map((f) => path.relative(inside(f, M.R) ? M.R : root, f)))].slice(0, 20); } }; };
-  return { base, root, meta, map: M, env, watch, cwd: M.R, sync: () => turn(sync), keep: () => turn(keep), close,
-    // seen while the project was brought in: something else wrote in the private folder, so it is not used any more
-    stained: () => gone || !!stain,
+  // null: the note itself was touched by something else
+  let turnNo = 0; const watch = () => { turnNo += 1; const d = path.join(base, 'seen', String(turnNo)); fs.mkdirSync(d); const at = path.join(d, 'note'); fs.writeFileSync(at, ''); const was = [sigAt(d), sigAt(at), fs.statSync(at).ino]; return { env: { ...env(), ...guard.env(at) }, used: () => { if (gone) return []; let t; try { if (sigAt(d) !== was[0] || fs.statSync(at).ino !== was[2]) return null; if (sigAt(at) === was[1]) return []; t = fs.readFileSync(at, 'utf8'); } catch { return null; } if (!t.trim()) return null; return [...new Set(t.split('\n').filter(Boolean).map((f) => path.relative(inside(f, M.R) ? M.R : root, f)))].slice(0, 20); } }; };
+  return { base, root, meta, map: M, env, watch, cwd: M.R, sync: (about) => turn(() => sync(about)), keep: (x) => turn(() => keep(x)), close,
+    // before each use: is every approved file, and every folder they stand in, as it was laid out? What stands beside them is looked at afterwards
+    broken: () => gone || !!(stain ??= changed() ?? moved()),
     // the first approved file that is not as it was laid out: a check, or something else, wrote there. Asked after each use: an answer from before counts only then
-    touched() { if (gone) return base; const odd = stain ?? stranger(); if (odd) return M.from(odd); for (const [at, sig] of fixed) { let now; try { now = sigOf(fs.lstatSync(at)); } catch { now = null; } if (now !== sig) return M.from(at); } for (const [at, sig] of far) { let now; try { now = sigOf(fs.statSync(at)); } catch { now = null; } if (now !== sig) return at; } return null; },
+    touched() { if (gone) return base; const odd = stain ?? stranger() ?? changed(); return odd ? M.from(odd) : null; },
     // stops what stands in the private folder and is in none of these process groups
     async sweep(but = () => false) { for (const [pid, group] of await standingIn(base)) if (!but(group)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } } };
 }

@@ -245,14 +245,10 @@ async function approve(repo, { store, print }) {
   const r = keepState(repo, { store, print: String(print ?? '') }); if (r.error) return r; const more = await seek(repo, r.pin, store); if (more.length) return { error: `The checks also use ${more.slice(0, 5).join(', ')}, which was not among the files you saw. Look at them again.` }; const wrong = await tryOut({ repo, pin: r.pin, store }); return wrong ? { error: `They were not turned on: ${wrong}` } : r;
 }
 // The checks tried out on calls they are likely to act on, for the files they use: the new ones, which are remembered.
-// Nothing is run but the checks themselves, in the private folder, and nothing is kept
+// Only after the person's click: before it nothing of the project runs. Each check alone, so what it reads is its own
 const SAMPLES = [...['true', 'git commit -m x', 'git push origin HEAD', 'npm test', 'npm run build', 'npx playwright test', 'rm -rf build', 'curl https://example.test'].map((command) => ['Bash', { command }]), ...['tests/a.spec.ts', 'src/a.ts', 'docs/a.md', 'data/a.json'].map((f) => ['Write', { file_path: f, content: f.endsWith('.json') ? '{}\n' : 'x\n' }]), ['Edit', { file_path: 'tests/a.spec.ts', old_string: 'x', new_string: 'y' }], ['Read', { file_path: 'README.md' }]];
 async function seek(repo, pin, store) {
   const c = createChecks({ repo, pin, store, writeBack: false }); try { return await c.uses(SAMPLES, 20e3); } finally { await c.stop(); }
-}
-// What the person is shown: first the checks are tried out, until they use nothing that is not among the files
-async function lookAt(repo, { store, pins = [] }) {
-  for (let i = 0; i < 6; i += 1) { const r = keepState(repo, { store }); if (r.error || !(await seek(repo, r.pin, store)).length) break; } return preview(repo, { store, pins });
 }
 // the copy of what is there now: { pin } or { error }. print: what the person saw, when it must be that
 function keepState(repo, { store, print = null }) {
@@ -284,6 +280,7 @@ const COMMAND = /^(Bash|Monitor|PowerShell)$/; const EDIT = /^(Write|Edit|MultiE
 const MILD = /^(Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep|LS|AskUserQuestion|ToolSearch|TodoWrite|Skill|Agent|Task\w*|ListAgents|mcp__achilles__delegate_qa)$/;
 
 function verdictOf({ code, out, err, failed, late, used }) {
+  if (used && !used.length) return { failed: 'the note of what it used was taken away while it ran' };
   if (used) { const v = verdictOf({ code, out, err, failed }); return v.deny ? { ...v, used } : { failed: `it uses ${used.join(', ')}, which is not one of the files you approved`, used }; }
   if (failed) return { failed, ...(late ? { late } : {}) }; if (code === 2) return { deny: plain(err, 2000) || 'It gave no reason.' }; if (code !== 0) return { failed: `it ended with an error (${code})${err.trim() ? `: ${plain(err, 200)}` : ''}` };
   const t = out.trim(); let j = null; if (t.startsWith('{')) { try { j = JSON.parse(t); } catch { return { failed: 'its answer could not be read' }; } }
@@ -308,7 +305,7 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
 
   function runOne(c, input) {
     return new Promise((resolve) => {
-      let p; let out = ''; let err = ''; let size = 0; let settled = false; let late = null; let timer = null; const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(late); going.delete(group); if (p) { kill(p); p.stdout?.destroy(); p.stderr?.destroy(); p.stdin?.destroy(); } const used = w.used(); resolve(used.length ? { ...r, used } : r); }; const entry = { end }; let group = 0;
+      let p; let out = ''; let err = ''; let size = 0; let settled = false; let late = null; let timer = null; const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(late); going.delete(group); if (p) { kill(p); p.stdout?.destroy(); p.stderr?.destroy(); p.stdin?.destroy(); } const used = w.used(); resolve(!used || used.length ? { ...r, used: used ?? [] } : r); }; const entry = { end }; let group = 0;
       const ms = limitMs ?? Math.min(LIMIT.most, Math.max(LIMIT.least, c.limitMs ?? LIMIT.most)); const w = view.watch(); const secs = Math.round(ms / 100) / 10;
       try { p = spawn('/bin/sh', ['-c', view.map.to(c.command)], { cwd: view.cwd, env: w.env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { resolve({ failed: `it could not be started (${e.code ?? 'error'})` }); return; }
       group = p.pid ?? -going.size - 1; going.set(group, entry); timer = setTimeout(() => end({ failed: `it did not answer within ${secs} second${secs === 1 ? '' : 's'}`, late: true }), ms);
@@ -330,10 +327,10 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
     const began = Date.now(); let timer; const late = new Promise((r) => { timer = setTimeout(() => r('late'), deadlineMs); }); const all = (failed) => list.map(() => ({ failed }));
     try {
       for (let n = 1; ; n += 1) {
-        let res; const again = n < TRIES && Date.now() - began < AGAIN; const got = await Promise.race([(async () => { try { let v = await open(); await v.sync(); if (v.stained()) { if (view === v) renew(); v = await open(); await v.sync(); } const r = await runAll(list, (c) => input(c, v)); await v.keep(); return { v, r }; } catch (err) { return { r: all(`Test Lab could not set it up: ${plain(err?.message, 200)}`) }; } })(), late]);
+        let res; const again = n < TRIES && Date.now() - began < AGAIN; const got = await Promise.race([(async () => { try { const inputs = (v) => list.map((c) => input(c, v)); let v = await open(); let l = inputs(v); let turn = await v.sync(l.join('\n')); if (!turn || v.broken()) { if (view === v) renew(); v = await open(); l = inputs(v); turn = await v.sync(l.join('\n')); if (!turn || v.broken()) throw new Error('something keeps writing in its private folder'); } const r = await runAll(list, (c) => l[list.indexOf(c)]); const read = await v.keep(turn); return { v, r, read }; } catch (err) { return { r: all(`Test Lab could not set it up: ${plain(err?.message, 200)}`) }; } })(), late]);
         if (over) return { deny: 'The run has ended.' };
         if (got === 'late') { for (const g of [...going.values()]) g.end({ failed: 'it took too long' }); res = all(`the checks did not answer within ${Math.round(deadlineMs / 1000)} seconds together`); }
-        else { res = got.r.map((x) => Object.fromEntries(Object.entries(x).map(([k, t]) => [k, got.v && typeof t === 'string' ? got.v.map.from(t) : t]))); ; const t = got.v?.touched(); const used = t ? [] : res.flatMap((x) => x.used ?? []); if (used.length) { try { store.learn(root, used); } catch { /* it is named in the answer */ } } if (t) { if (view === got.v) renew(); res = all(`${t.startsWith(root + path.sep) ? path.relative(root, t) : 'its private copy'} was written while it ran, and that is one of the files you approved`); } }
+        else { res = got.r.map((x) => Object.fromEntries(Object.entries(x).map(([k, t]) => [k, got.v && typeof t === 'string' ? got.v.map.from(t) : t]))); ; const t = got.v?.touched(); const used = t ? [] : [...new Set([...res.flatMap((x) => x.used ?? []), ...(got.read ?? [])])]; if (!t && got.read?.length) res = res.map((x) => (x.deny || x.used ? { ...x, used: [...(x.used ?? []), ...got.read] } : { failed: `${list.length > 1 ? 'one of the checks' : 'it'} uses ${got.read.join(', ')}, which is not one of the files you approved`, used: got.read })); if (used.length) { try { store.learn(root, used); } catch { /* it is named in the answer */ } } if (t) { if (view === got.v) renew(); res = all(`${t.startsWith(root + path.sep) ? path.relative(root, t) : 'its private copy'} was written while it ran, and that is one of the files you approved`); } }
         const failed = res.some((x) => x.failed); if (failed) { swept = 0; await sweep(); } else sweep(); if (!failed || got === 'late' || res.some((x) => x.deny || x.late || x.used) || !again) return { res };
       }
     } finally { clearTimeout(timer); }
@@ -351,7 +348,7 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
 
   // the files these calls make the checks use that are not approved
   async function uses(samples, ms) {
-    if (!meta) return []; const end = Date.now() + ms; const all = new Set(); const left = [...samples]; const one = async () => { for (let next = left.shift(); next; next = left.shift()) { const [tool, input] = next; const list = checks.filter((c) => sees(c.matcher, tool)); if (!list.length || Date.now() > end) continue; const r = await ask(list, (c, v) => JSON.stringify({ session_id: 'try', cwd: v.cwd, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input.file_path ? { ...input, file_path: path.join(v.cwd, input.file_path) } : input, tool_use_id: 'try' })); for (const x of r.res ?? []) for (const f of x.used ?? []) all.add(f); } }; await Promise.all([one(), one(), one(), one()]); return [...all];
+    if (!meta) return []; const end = Date.now() + ms; const all = new Set(); const left = samples.flatMap(([tool, input]) => checks.filter((c) => sees(c.matcher, tool)).map((c) => [tool, input, c])); const one = async () => { for (let next = left.shift(); next; next = left.shift()) { const [tool, input, only] = next; const list = [only]; if (Date.now() > end) continue; const r = await ask(list, (c, v) => JSON.stringify({ session_id: 'try', cwd: v.cwd, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input.file_path ? { ...input, file_path: path.join(v.cwd, input.file_path) } : input, tool_use_id: 'try' })); for (const x of r.res ?? []) for (const f of x.used ?? []) all.add(f); } }; await one(); return [...all];
   }
 
   // Files a check gave no answer about when they were written: they owe one. Asked again a moment later and at the end of
@@ -429,4 +426,4 @@ function preview(repo, { store = null, pins = [] } = {}) {
   return { diff: last ? differences(now, last, store, s.changed) : [], tools: t.tools.map((x) => ({ name: x.name, at: x.at })), rules: r ? { file: r.file, chars: r.chars ?? 0, cut: !!r.cut, problem: r.problem ?? null } : null, checks: now.checks.map((c) => ({ name: c.name, on: c.matcher && c.matcher !== '*' ? plain(c.matcher, 120) : 'every action', command: plain(c.command, 400) })), unused: now.unused.map((u) => ({ why: u.why, command: u.command ?? '' })), files: now.files, loose: now.loose, problems: [...now.problems, ...t.problems], print: printOf(now.pin, t.tools) };
 }
 
-module.exports = { preview, readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, approve, lookAt, keepState, tryOut, createStore, createChecks, MAX_RULES };
+module.exports = { preview, readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, approve, keepState, tryOut, createStore, createChecks, MAX_RULES };

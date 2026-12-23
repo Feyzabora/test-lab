@@ -27,13 +27,14 @@ else if (process.argv[1]) see(path.resolve(process.argv[1]));
 }
 __tl_ok=${q(`|${list.join('|')}|`)}
 `);
-  const src = put('source.sh', '__tl_f=$1; shift\n__tl_see "$__tl_f" || exit 97\nbuiltin . "$__tl_f"\n');
+  // source FILE ARGS becomes source THIS n (the n words the script was started with) FILE ARGS: without ARGS the file sees those n
+  const src = put('source.sh', '__tl_n=$1; shift; __tl_a=("${@:1:$__tl_n}"); shift $__tl_n; __tl_f=$1; shift; [ $# -gt 0 ] || set -- ${__tl_a[@]+"${__tl_a[@]}"}\n__tl_see "$__tl_f" || exit 97\n\\builtin \\. "$__tl_f"\n');
   const bash = put('bash.sh', `. ${q(see)}
 [ -z "$TL_SH" ] || { unset TL_SH; set -o posix; }
-shopt -s expand_aliases; alias source=${q(`source ${q(src)}`)}; alias .=${q(`. ${q(src)}`)}
+shopt -s expand_aliases; alias builtin='builtin ' command='command '; alias source=${q(`source ${q(src)} "$#" "$@"`)}; alias .=${q(`. ${q(src)} "$#" "$@"`)}
 trap 'trap - DEBUG; [ -z "\${BASH_SOURCE[0]}" ] || __tl_see "\${BASH_SOURCE[0]}" || exit 97' DEBUG
 `);
-  put('zsh/.zshenv', `. ${q(see)}\nalias source=${q(`source ${q(src)}`)}; alias .=${q(`. ${q(src)}`)}\n`);
+  put('zsh/.zshenv', `. ${q(see)}\nalias builtin='builtin ' command='command '; alias source=${q(`source ${q(src)} "$#" "$@"`)}; alias .=${q(`. ${q(src)} "$#" "$@"`)}\n`);
   put('py/sitecustomize.py', `import sys, os
 _ok = set(${JSON.stringify(list)}); _roots = tuple(r + '/' for r in ${JSON.stringify([root, live])}); _seen = os.environ.get('TL_SEEN')
 def _see(event, args):

@@ -137,7 +137,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
   // The project's own rules and checks: what they are now, for the person to look at before the click (Settings, the setup)
-  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; const pins = pid ? projects.get(String(pid))?.workflow.permissions.pins ?? [] : []; return { ok: true, ...await PR.lookAt(at, { store: checkStore, pins }) }; }));
+  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; const pins = pid ? projects.get(String(pid))?.workflow.permissions.pins ?? [] : []; return { ok: true, ...PR.preview(at, { store: checkStore, pins }) }; }));
   // the pin for that click: of what is there now, and only when it is what the person saw
   const pinFor = async (repo, print) => { await pathReady; return PR.approve(repo, { store: checkStore, print }); };
   ipcMain.handle('studio-save-project', safe(async ({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
