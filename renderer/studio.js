@@ -48,7 +48,7 @@ function newBuilder(from = null) {
     repo: from?.repo ?? '', repoInfo: null,
     environments: from?.environments.map((e) => ({ ...e })) ?? [], accounts: from?.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env, password: '', passwordSet: a.passwordSet })) ?? [],
     properties: from?.properties?.map((x) => ({ name: x.name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value, valueSet: x.valueSet })) ?? [],
-    notes: from?.notes ?? '', perms: { ...Object.fromEntries([...PERMS, ROUTINE, ...COORD_PERMS].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), coordDoneTo: [...(from?.workflow.permissions?.coordDoneTo ?? [])] }, permsTouched: {},
+    notes: from?.notes ?? '', perms: { ...Object.fromEntries([...PERMS, ROUTINE, ...COORD_PERMS, ['rules']].map(([a]) => [a, !!from?.workflow.permissions?.[a]])), coordDoneTo: [...(from?.workflow.permissions?.coordDoneTo ?? [])] }, permsTouched: {}, rules: { state: from && from.id === studio.pid ? studio.status?.checks ?? null : null },
     agent: from ? { ...from.agent } : { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }, problems: null,
   };
 }
@@ -346,6 +346,7 @@ function builderStep() {
       ${b.practices.moves.never.length ? `<li>Never pick up, comment on or move tickets in ${b.practices.moves.never.map((x) => `<b>${esc(x)}</b>`).join(', ')}${b.practices.moves.skipLabel ? `, or with the label <b>${esc(b.practices.moves.skipLabel)}</b>` : ''}.</li>` : ''}
       <li>Test data: ${esc({ existing: 'use what exists, create and delete nothing', 'create-cleanup': 'create what a test needs and clean it up', 'create-keep': 'create what a test needs and leave it', seed: `seed it with ${b.practices.testData.seed || 'the seed command'}` }[b.practices.testData.mode])}.</li></ul></div>
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
+    ${studio.busy === 'create' && b.permsTouched.rules ? TRYING : ''}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
     ${guidedChoice(b)}
@@ -374,14 +375,14 @@ function permsStep(b) {
   const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}${rulesRow({ on: b.perms.rules, ...b.rules }, 'setup')}
       <h4 id="s-coord-h">When the coordinator asks</h4><div role="group" aria-labelledby="s-coord-h">${COORD_SAYS}${coordRows(b.perms, 'perm', doneOf(b))}</div></section>`;
 }
 const doneOf = (b) => (b.disc ? b.disc.statuses.filter((s) => s.category === 'done').map((s) => s.name) : null);
 function permsSummary(b) {
   const kept = coordWords(b.perms);
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${kept.length ? esc(andList(kept)) : 'nothing; each comment and move it asks for waits for your click'}.</li><li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${kept.length ? esc(andList(kept)) : 'nothing; each comment and move it asks for waits for your click'}.</li><li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li><li data-perms="rules"><b>The project's own rules and safety checks:</b> ${b.perms.rules ? 'used in every run; its check scripts run on this computer and can only refuse' : 'not used'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -532,6 +533,7 @@ async function discover() {
 // Work on the builder that asked: the person may have closed or replaced it while the answer was on its way.
 async function inspectRepo(b = studio.builder) {
   if (!b) return;
+  if (b.rules.repo && b.rules.repo !== b.repo) { b.rules = {}; b.perms.rules = false; delete b.permsTouched.rules; } else b.rules.look = null; // what was turned on was another folder's
   const info = await S().repoDiscover(b.repo);
   if (studio.builder !== b) return;
   b.repoInfo = info;
@@ -580,7 +582,9 @@ async function createProject() {
   practices.defects.labels = b.labelsText.split(',').map((x) => x.trim()).filter(Boolean);
   practices.preMerge.codeRepos = b.codeReposText.split('\n').map((x) => x.trim()).filter(Boolean);
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
-  const r = await S().saveProject({ permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  const r = await S().saveProject({ rulesPrint: b.rules.print ?? null, permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  // the checks were not turned on: the switch is off again, and the person looks at them as they are now, where the switch is
+  if (!r.ok && r.rules) { b.perms.rules = false; b.permsTouched.rules = false; const l = await S().rulesLook({ repo: b.repo }); b.rules = { note: r.problems[0], look: l.ok ? { ...l, found: r.found } : null }; b.step = BUILD_STEPS.findIndex((x) => x === 'practices' || x === 'pick'); studio.busy = null; if (studio.builder !== b) return; renderStudio(); document.querySelector('[data-rules-row="setup"]')?.scrollIntoView({ block: 'center' }); document.querySelector('[data-rules-row="setup"] [data-rules-look] button')?.focus({ preventScroll: true }); return; }
   studio.busy = null;
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
@@ -603,7 +607,7 @@ function requestHtml(q) {
     return `<div class="q" id="ask-${esc(q.id)}-${qi}">${given(got) ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}${x.multi ? ' <span class="faint">choose any</span>' : ''}</div><div class="frow2" role="group" aria-labelledby="ask-${esc(q.id)}-${qi}">${x.options.map((o) => `<button class="btn ${on(o) ? 'primary' : ''}" data-s="choose" aria-pressed="${on(o)}" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" aria-label="Your answer: ${esc(x.question)}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (own ? got : ''))}" placeholder="${x.options.length ? 'or type your answer' : 'type your answer'}"><button class="btn ${own ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
   }).join('')}${progress}</div>`;
 }
-const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
+const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'], check: ['task', 'project check'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
@@ -627,6 +631,7 @@ function eventHtml(e) {
   if (e.kind === 'you' && e.system && !studio.showTools) return `<div class="ev you"><span class="who">test lab</span><span class="faint">${esc(ago(e.at))}</span><div class="tx dim">Started the run with the ticket, environments and accounts. <span class="faint">(show commands to read the full brief)</span></div></div>`;
   const [cls, who] = EV[e.kind] ?? ['task', e.kind];
   const name = e.kind === 'task' ? `${e.agent ?? 'expert'} ${e.state}` : e.kind === 'tool' ? (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : e.tool.replace(/^mcp__.*__/, '')) : e.agent ? e.agent : who;
+  if (e.kind === 'check') return `<div class="ev task"><span class="who">project check</span><span class="faint">${esc(ago(e.at))}</span><div class="tx">${esc(`${e.what === 'refused' ? 'refused' : e.what === 'failed' ? `gave no answer${e.stopped ? ', so it did not run' : ''}` : e.what === 'changed' ? 'the checks changed' : 'said'} (${e.agent ?? 'coordinator'}${e.check ? `, ${e.check}` : ''}): ${e.text ?? ''}`)}</div></div>`;
   const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
   return `<div class="ev ${cls}"><span class="who">${esc(name)}</span><span class="faint">${esc(ago(e.at))}</span>${body}</div>`;
 }
@@ -744,6 +749,14 @@ function waitingHtml(t) {
 // What it leaves to the person: listed with its verdict instead of asked
 function decisionsHtml(t) { const l = (t.runs ?? []).at(-1)?.decisions ?? []; return l.length ? `<section class="s-answers" data-decisions aria-label="For you to decide"><h3>For you to decide · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
+// The project's own rules a run had, and what its checks did: refused, could not answer, changed; each thing once
+function checksHtmlOf(t) {
+  const run = (t.runs ?? []).at(-1); if (!run?.rules) return ''; const r = run.rules; const chain = []; for (let x = run; x && !chain.includes(x); x = t.runs.find((y) => y.id === x.resumedFrom)) chain.push(x);
+  const all = new Map(); for (const x of chain.reverse().flatMap((y) => y.refusals ?? [])) { const k = JSON.stringify([x.what, x.check, x.text, x.stopped]); const was = all.get(k); if (was) { was.n += x.n; was.who = [...new Set([...was.who, ...x.who])]; } else all.set(k, { ...x }); }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`; const words = { refused: () => 'Refused', failed: (x) => (x.stopped ? 'No answer, so the command did not run' : 'No answer, and it went on'), changed: () => 'The project\'s checks changed during the run; the approved ones went on', note: () => 'Said by the check' };
+  const had = [r.file ? `${r.file} (${r.chars.toLocaleString('en')} characters${r.cut ? ', cut' : ''})` : r.problem ? `no rules: ${r.problem}` : 'no CLAUDE.md', r.checks.length ? `${plural(r.checks.length, 'check')}: ${r.checks.join(', ')}` : 'no checks', r.unused ? `${plural(r.unused, 'check')} Test Lab cannot use` : null].filter(Boolean).join(' · ');
+  return `<section class="s-answers" data-checks aria-label="The project's own rules"><h3>The project's own rules in this run</h3><div class="dim" data-checks-had>${esc(had)}</div>${r.changed?.length ? `<div class="dim" data-checks-approved>With the checks as you approved them on ${esc(new Date(r.approvedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))}. The project's own differ now: ${esc(r.changed.join(', '))}.</div>` : ''}${[...all.values()].map((x) => `<div class="pw" data-check="${esc(x.what)}"><b>${esc(words[x.what]?.(x) ?? x.what)}</b>${x.check ? ` · ${esc(x.check)}` : ''}: ${esc(x.text)} <span class="faint">${esc(x.who.join(', '))}${x.n > 1 ? ` · ${x.n} times` : ''}</span></div>`).join('')}</section>`;
+}
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
   const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
@@ -826,7 +839,7 @@ function overviewHtml(t, active, canRun) {
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-next" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
   return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}${checksHtmlOf(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
@@ -945,16 +958,21 @@ function doneHtml(d) {
     ${rest.map((w) => `<div class="s-item"><span class="grow">${esc(say(w))} <span class="faint">${esc(w.auto ?? '')}${link(w.url, 'open in Jira')}</span></span></div>`).join('')}
     ${d.kept?.text ? `<details><summary class="faint">the comment as posted</summary><pre class="s-pre">${esc(d.kept.text)}</pre></details>` : ''}</div>`;
 }
+// Everything the draft waits for, in one place: what the checks flagged and what Test Lab holds it for
+function holdsHtml(t, d) {
+  const w = d.warnings ?? []; const l = [...new Set([...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x)).map((x) => x.replace(/^This draft waits for you: (.)/, (_, c) => c.toUpperCase()))])];
+  if (l.length < 2) return l.map((x) => `<div class="s-warn s-hold" data-holds><span data-hold>${esc(x)}</span></div>`).join('');
+  return `<div class="s-warn s-hold" data-holds><b>Why it waits for you</b><ul>${l.map((x) => `<li data-hold>${esc(x)}</li>`).join('')}</ul></div>`;
+}
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass v-badge">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail v-badge">Failed.</span>' : '<span class="g warn v-badge">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr && !d.attachments?.length;
   const some = !!(d.filed?.length || d.done?.length); const editing = !!studio.editing[editKey(t)];
   const head = d.by === 'assistant' ? '<b>Proposed by the ticket assistant.</b>' : `<b>${verdict}</b>`;
   return `<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${nothing ? (some ? 'nothing else waits; the button only marks it done' : 'this stage posts nothing; the button only marks it done') : 'nothing is sent until you press the button'}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
-    ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     ${doneHtml(d)}${t.error ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}
-    ${(t.hold ?? []).map((w) => `<div class="s-warn s-hold" data-hold>${esc(w)}</div>`).join('')}
+    ${holdsHtml(t, d)}
     ${some && !nothing ? '<div class="s-part">Waits for you</div>' : ''}
     ${d.text != null ? `<div class="s-part s-parth" data-part="comment">Comment${studio.commentEdits[editKey(t)] != null || d.edited ? ' · edited' : ''}${pencilBtn('comment', editing, 'Edit the comment')}</div>${editing ? `<textarea data-draft rows="14" spellcheck="true" aria-label="The comment">${esc(commentOf(t, d))}</textarea>` : shownHtml('comment', commentOf(t, d))}${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}

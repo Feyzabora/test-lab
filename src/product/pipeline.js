@@ -15,6 +15,7 @@ const { criteriaOf, recordsOf, saysChecked, coverageOf, givenText, CHECKED } = r
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { createRequests } = require('./requests');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
+const PR = require('./project-rules');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -268,15 +269,18 @@ function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
   const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; 
   const out = [...(d.changed ?? []), ...(d.secrets ?? []).map((x) => `${x} It waits for you.`), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}" waits for you: ${x.hold}`)]; // said whatever is switched on
-  if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
+  if (d.owed?.length) out.push(`This draft waits for you: ${owedText(d.owed)}.`);
   if (d.pull?.hold && ACTIONS.some(may)) out.push(`This draft waits for you: ${d.pull.hold}`);
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
+  if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
   if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
   if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
   return out;
 }
+// Files a check of the project gave no answer about when the run wrote them, and that have not passed it since
+const owedText = (l) => `the project's own check${new Set(l.flatMap((x) => x.checks)).size === 1 ? '' : 's'} ${[...new Set(l.flatMap((x) => x.checks))].join(', ')} gave no answer about ${l.slice(0, 5).map((x) => x.file).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''} (${clip(l[0].why, 200)}), and ${l.length === 1 ? 'the file has' : 'these files have'} not passed since`;
 // What a run's second verdict says otherwise than its first, in words; [] when it only adds ids to bugs that had none.
 // Spacing, the order of the keys, and nothing written as "" or [] are no difference.
 const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', ownerDecisions: 'what it leaves to you', notTested: 'what was not tested', checked: 'the list of what was checked', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
@@ -294,7 +298,7 @@ function verdictChanges(a, b, hide = (x) => x) {
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, online = async () => true, onTaken = () => {}, onRelease = () => {}, onAutoRun = () => {}, timing = {}, onRequest = () => {} }) {
+function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, checkStore = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, before = Promise.resolve(), online = async () => true, onTaken = () => {}, onRelease = () => {}, onAutoRun = () => {}, timing = {}, onRequest = () => {} }) {
   const T = { ...TIMING, ...timing }; let closed = false;
   // devices: { dir(): the coordination folder with the phones' leases, adb(): the phones adb sees }. onTaken(): a ticket is in hand now that was not. onRelease(e): a ticket
   // or a phone was let go; onAutoRun(): a switch changed.
@@ -332,7 +336,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     d.secrets = [looksSecret('The comment', secretsIn(d.text, known)), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known)), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
   }
   // the lines that say why a draft waits, without a secret that stands in a bug's title or a file's name
-  const holdSaid = (project, t) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownIn(project); return l.map((x) => hideSecrets(x, known)); };
+  const holdSaid = (project, t) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.owed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownIn(project); return l.map((x) => hideSecrets(x, known)); };
   const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } tell({ ...n, id: hideSecrets(n.id, known), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
   const live = new Map(); // project id -> { key, runId, handle, requests: Map }
@@ -543,7 +547,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: `${clip(v.prComment.trim(), 10000)}${open_}` } : null;
       const warnings = text ? [...commentWarnings(said, pr, v.verdict), ...commentWarnings(text, { ...pr, comments: { ...pr.comments, maxWords: 0 } }, v.verdict)].filter((x, i, l) => l.indexOf(x) === i) : []; // Test Lab's own lines do not count as the run's words
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
-      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), ...(t.owed?.length ? { owed: t.owed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
       // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
@@ -592,9 +596,24 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     starting.set(pid, key);
     try { await ready; if (closed) return { ok: false, error: 'Test Lab is closing' }; return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
+  // The project's own rules and checks, where the person turned them on: null, or { on, changed, problems }. Changed since
+  // then, or no longer readable: they are off until the person looks, and no run starts without what the person wanted.
+  // changed: the project's files are not as approved; its runs go on with the approved copy. held: no approved copy can be used
+  function checksState(project) { const x = project?.workflow.permissions; return x?.rules === true ? { on: true, ...PR.stateOf(project.repo, x.pins ?? [x.pin], checkStore) } : null; }
+  const heldText = (why) => `This project's own safety checks cannot be used: ${why}. Look at them in Settings → Permissions; its runs wait until then.`;
+  const checksOff = (s) => (s?.held ? heldText(s.held) : null);
+  function askChecks(pid, project, s, off = checksOff(s)) {
+    const id = `checks:${sha(off ?? s.live)}`; if (load(pid).told[id]) return;
+    update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; st.told[id] = now(); });
+    notify({ kind: 'needs-you', id: `${pid}:${id}:${Date.now()}`, target: { screen: 'settings', pid }, title: off ? `${project.name}: the project's safety checks cannot be used` : `${project.name}: the project's safety checks changed`, body: off ?? `${PR.changedText(s.changed)}. Runs go on with the checks as you approved them. Look at what changed in Settings → Permissions: the new ones count only after you say so.` });
+  }
+  const tried = new Map(); // what a harmless call to the checks said, per approved copy and state of the project
+  async function tryChecks(project, s) { const k = `${s.use.meta}:${s.live}`; const was = tried.get(project.id); if (was?.k === k && Date.now() - was.at < 600e3) return null; const why = await PR.tryOut({ repo: project.repo, pin: s.use, store: checkStore }).catch((err) => err?.message ?? String(err)); if (why) return heldText(why.replace(/\.$/, '')); tried.set(project.id, { k, at: Date.now() }); return null; }
   async function startRun(pid, key, { resume = false, note = null, again = false, auto = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
+    const checks = checksState(project); const off = checksOff(checks) ?? (checks ? await tryChecks(project, checks) : null); if (off) { noteHeld(pid, key, off); askChecks(pid, project, checks, off); return { ok: false, held: true, error: off }; } if (checks?.changed.length) askChecks(pid, project, checks); if (closed) return { ok: false, error: 'Test Lab is closing' };
+    if (!checks?.changed.length && Object.keys(load(pid).told).some((k) => k.startsWith('checks:'))) update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; }); // as they were, or looked at: a next change is told again
     const jira = jiraFor(project);
     let issue;
     try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
@@ -669,6 +688,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!slot.nudged) { slot.nudged = true; return { say: `Write the verdict file now at ${outFile}, then end with the VERDICT line. If you cannot reach a verdict, write "blocked" and say why in the comment.` }; }
       return { finish: true };
     };
+    // the project's rules for this run, read once: every expert gets the text the coordinator got
+    let guard = null; const theirs = checks ? PR.readRules(project.repo) : null;
+    if (!checks && load(pid).tickets[key]?.owed) update(pid, (st) => { delete st.tickets[key].owed; }); // switched off: nothing is asked of a check any more
+    if (checks) {
+      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { if (e.what === 'changed' && checks.changed.length && e.text === PR.changedText(checks.changed)) return; /* so before the run: said with its rules */ const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); },
+        owed: load(pid).tickets[key]?.owed ?? [], onOwed: (l) => update(pid, (st) => { const x = st.tickets[key]; if (x) { if (l.length) x.owed = maskDeep(mask, l); else delete x.owed; } }) });
+      const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused(), ...(checks.changed.length ? { changed: checks.changed.slice(0, 20).map((x) => PR.changedText([x])), approvedAt: project.workflow.permissions.since.rules } : {}) }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
+    }
     const pm = project.practices.preMerge;
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
     try {
@@ -681,10 +708,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs, auto: autoOn(pid), given: slot.given, scenarios: scenariosOf(project, key) })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       const prompt = `${main}${before && !kept ? `\n\nThe verdict file also needs ${CHECKED}\n   What was asked for, by id:\n${givenText(slot.given, scenariosOf(project, key))}` : ''}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
-    } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
+      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}), ...(guard ? { projectRules: { text: PR.rulesText(theirs), parts: PR.expertParts(theirs), judge: guard.judge } } : {}) });
+    } catch (err) { guard?.stop(); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
+    slot.guard = guard;
     slot.handle.done.then(async (r) => {
-      log.end(); if (closed) return;
+      if (guard && !closed && !slot.stopped && !slot.wait && !slot.parked) await guard.settle(); // files that still owe an answer of a check: asked once more before there is a draft
+      guard?.stop(); log.end(); if (closed) return;
       if (r?.ok === false && !slot.stopped && !slot.wait && NET.test(r.error ?? '') && autoOn(pid)) slot.wait = { cause: 'network', reason: `The run lost its connection (${clip(r.error, 160)}).` };
       await desk.letGo(slot.parked ? 'the run waits for your answer' : slot.wait ? slot.wait.reason : slot.stopped === 'pause' ? 'the run was paused' : slot.stopped ? 'the run was stopped' : 'the run ended');
       if (!closed && live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot); done();
@@ -692,6 +721,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { ok: true, runId };
   }
 
+  // What a check did in a run, on the ticket: each thing it said once, with who asked and how often
+  function noteCheck(pid, key, runId, e, project) {
+    update(pid, (st) => {
+      const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const l = (r.refusals ??= []); const who = e.agent ?? 'coordinator';
+      const was = l.find((x) => x.what === e.what && x.check === e.check && x.text === e.text && x.stopped === e.stopped); if (was) { was.n += 1; if (!was.who.includes(who)) was.who.push(who); was.last = e.at; } else if (l.length < 100) l.push({ what: e.what, check: e.check ?? null, tool: e.tool ?? null, text: e.text, stopped: !!e.stopped, who: [who], n: 1, at: e.at });
+    });
+    if (e.what === 'changed') { const s = checksState(projects.get(pid)); if (s?.held || s?.changed.length) askChecks(pid, project, s); }
+  }
   // the folders of the runs this one continues: what they recorded before they stopped is this run's evidence too
   function earlierDirs(pid, t, run) { const out = []; for (let r = run; r?.resumedFrom && out.length < 50;) { const id = r.resumedFrom; out.push(path.join(dir, pid, 'out', id)); r = t.runs.find((x) => x.id === id); } return out; }
   function envOf(project) {
@@ -947,7 +984,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
     const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
-    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
+    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold || d.owed?.length) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length && !(d.defects ?? []).some((x) => x.hold); if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
@@ -1124,6 +1161,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   async function stands(project, st, t, see) {
     const held = holder(t.key); if (held) return { cause: 'held', reason: held }; const w = t.wait;
     const full = see.limit; if (full) return { cause: 'limit', reason: limitText(full) };
+    const off = see.checks(); if (off) return { cause: 'checks', reason: off };
     if (w?.cause === 'network' && !(await see.online()) && Date.now() - Date.parse(w.since) < T.blind) return { cause: 'network', reason: w.reason };
     const need = phones.on() ? needFor(project, t, stageOf(project, t.stage ?? 'main')) : null;
     if (need) { const own = live.get(project.id)?.runId; const no = phones.inUse(need.phones, (h) => h === own) ?? phones.off(need.phones, await see.adb()); if (no) return no; }
@@ -1136,7 +1174,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const same = w?.cause === why.cause && w.udid === why.udid; const back = AWAY.includes(w?.cause) ? { said: w.said, grants: w.grants, from: w.from ?? w.cause } : { said: w?.said, grants: w?.grants, from: w?.from };
       update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'queued') { x.error = why.reason; x.wait = { ...JSON.parse(JSON.stringify(back)), cause: why.cause, ...(why.udid ? { udid: why.udid } : {}), reason: why.reason, resume: !!w?.resume, tries: w?.tries ?? 0, looks: w?.looks ?? 0, spent: w?.spent ?? 0, told: same ? !!w.told : false, since: same ? w.since : now(), ...(w?.nextAt ? { nextAt: w.nextAt } : {}) }; } });
     }
-    if (why.cause !== 'limit') tellWait(pid, key); // told once for all of them when it was reached
+    if (why.cause !== 'limit' && why.cause !== 'checks') tellWait(pid, key); // told once for all of them when it was reached
   }
   // The queue as it will run, first to last: a run whose question was answered, then what the person asked to be tested now
   // (in that order), then by the time a ticket came in. With auto-run off only what was asked for starts by itself; where the
@@ -1161,10 +1199,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pumping.has(pid) || closed) return; pumping.add(pid);
     try {
       await ready; const project = projects.get(pid); const st = load(pid); if (!project || closed || !(autoOn(pid) || anyAsked(st))) return;
-      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil() }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
+      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil(), checks: (() => { let v; return () => (v ??= { off: checksOff(checksState(project)) }).off; })(), state: () => checksState(project) }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
       let next = null;
       for (const t of lineUp(pid)) {
-        const why = await stands(project, st, t, see); if (closed) return; if (why) noteWait(pid, t.key, why); else next ??= t.key;
+        const why = await stands(project, st, t, see); if (closed) return; if (why?.cause === 'checks') askChecks(pid, project, see.state()); if (why) noteWait(pid, t.key, why); else next ??= t.key;
       }
       const slot = live.get(pid);
       if (slot) { if ((next || (autoOn(pid) && slot.desk.holds().length)) && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }
@@ -1246,7 +1284,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // phones an earlier Test Lab on this computer still held when it crashed
   const ownHolders = () => new Set(projects.all().projects.flatMap((p) => Object.values(load(p.id).tickets).flatMap((t) => [...(t.runs ?? []).map((x) => x.id), ...(t.desk ? [t.desk] : [])])));
   const swept = places.sweep(); // first what still runs, then its phones
-  const ready = phones.on() ? swept.then(() => phones.leftovers(((mine) => (h) => mine.has(h))(ownHolders()))).then((l) => { for (const e of l) released({ type: 'device-released', udid: e.udid, project: null, reason: `${e.ticket ?? e.holder}: Test Lab was closed while it was used` }); }) : swept;
+  const phonesReady = phones.on() ? swept.then(() => phones.leftovers(((mine) => (h) => mine.has(h))(ownHolders()))).then((l) => { for (const e of l) released({ type: 'device-released', udid: e.udid, project: null, reason: `${e.ticket ?? e.holder}: Test Lab was closed while it was used` }); }) : swept;
+  const ready = Promise.all([phonesReady, before]); // before: what a run and its checks need first (the PATH as a terminal has it)
   const timer = setInterval(tick, T.tick);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
@@ -1277,7 +1316,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
         return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (load(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === r.summary)?.hold?.replace(/\.$/, '') ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
       }
-      const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold;
+      const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold ?? (d?.owed?.length ? owedText(d.owed) : null);
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: hold && mayAlone(projects.get(pid), 'defects', x?.at) ? `"${r.summary}" waits for you: ${hold}` : r.summary });
       return { ...r, note: `It waits for the owner's approval in Test Lab.${hold ? ` ${hold}` : ''}` };
     });
@@ -1372,7 +1411,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project); const on = co ? !!co.on : !!st.on; const line = lineUp(pid, co, on);
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()].map((x) => ({ ...x, id: `${slot.runId}:${x.id}` })) } : null, // named as they are once the run is set aside: an answer finds its own run, and only that
+      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, checks: checksState(project), active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()].map((x) => ({ ...x, id: `${slot.runId}:${x.id}` })) } : null, // named as they are once the run is set aside: an answer finds its own run, and only that
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t), ...(t.state === 'queued' ? { turn: turnOf(pid, t, line, co, on, slot) } : {}), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
@@ -1431,7 +1470,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
     dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual && !t.requests?.length) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; delete t.wait; delete t.asked; delete t.askedAt; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.wait; t.tried = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { closed = true; clearInterval(timer); for (const x of aside) x.endNow(); phones.closeNow(); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    close() { closed = true; clearInterval(timer); for (const x of aside) x.endNow(); phones.closeNow(); for (const slot of live.values()) { slot.guard?.stop(); slot.handle?.stop().catch(() => {}); } },
   };
 }
 

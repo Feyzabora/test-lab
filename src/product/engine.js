@@ -74,7 +74,9 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onCommand = null, grants = [], onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onCommand = null, projectRules = null, grants = [], onEvent, onTurnEnd }) {
+    // projectRules: { text, parts, judge }, only where the person turned them on (project-rules.js): the project's rules as
+    // text for the run and, in parts, for each expert; judge(call) before every tool call can refuse it and nothing else.
     // onCommand(command, { cwd }): asked before every shell command, a subagent's too; { deny } refuses it. grants: calls (by
     // their sig: for Bash the command itself) the person allowed before the run was set aside: each is good once, for exactly that call.
     const given = [...grants]; const sigOf = (name, x) => require('node:crypto').createHash('sha256').update(JSON.stringify([name, name === 'Bash' ? String(x?.command ?? '') : x])).digest('hex').slice(0, 32);
@@ -98,7 +100,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
         || all.some((d) => [d, real(d)].some((x) => c.includes(low(String(x).replace(/\\/g, '/')))) || (d.endsWith('.jsonl') && c.includes(low(path.basename(d)))))
         || c.split(/[\s;|&<>()=`$]+/).some((w) => w.includes('/') && inShut(path.resolve(at, w))));
     };
-    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return inShut(p) || protect.filter((x) => !x.all).some((x) => (typeof x === 'string' ? same(real(x), f) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
+    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return inShut(p) || protect.filter((x) => typeof x.all !== 'function').some((x) => (typeof x === 'string' ? same(real(x), f) : x.all ? same(f.slice(0, real(x.all).length + 1), real(x.all) + path.sep) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
     const outside = (p) => { const f = real(p); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
     // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
     // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.
@@ -133,7 +135,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           // auto: Claude Code's classifier approves what is safe and asks the person (canUseTool) when it cannot decide
           permissionMode: autonomy === 'auto' ? 'auto' : 'acceptEdits', additionalDirectories: [...extraDirs, ...readDirs], // readDirs: code repositories a pre-merge stage reads; the brief tells it to check changes out in a worktree under its own folder
           allowedTools: allowedTools ?? ['mcp__achilles__delegate_qa', 'Read', 'Glob', 'Grep'], disallowedTools: [...NEVER, ...deny],
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: projectRules?.text ? `${systemAppend}\n\n${projectRules.text}` : systemAppend },
           env: runEnv({ claudePath, apiKey, env }),
           // on Windows an npm-installed Claude Code is a .cmd shim: hand the SDK the .exe or .js it wraps
           ...(claudePath ? (() => { const l = launcher(claudePath); return l.kind === 'direct' ? { pathToClaudeCodeExecutable: l.file } : l.kind === 'node' ? { pathToClaudeCodeExecutable: l.script } : {}; })() : {}),
@@ -150,7 +152,11 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           ...(roots ? [{ matcher: 'Read|Glob|Grep', timeout: 60, onFailure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
-          }] }] : [])] },
+          }] }] : []),
+          // the project's own checks, last: only a refusal is passed on, and one that could not be asked is a refusal. They end
+          // well before this timeout, so the refusal says why
+          ...(projectRules?.judge ? [{ timeout: 180, onFailure: 'block', hooks: [async (h) => { try { const r = await projectRules.judge(h); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`The project's own checks could not be run (${err?.message ?? err}), so this did not run.`); } }] }] : [])],
+          ...(projectRules?.parts?.length ? { SubagentStart: [{ hooks: projectRules.parts.map((x) => async () => ({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: x } })) }] } : {}) },
           canUseTool: async (name, toolInput, opts) => {
             if (name === 'AskUserQuestion') {
               const questions = (toolInput.questions ?? []).map((x) => ({ question: clip(x.question, 800), header: x.header ?? '', multi: !!x.multiSelect, options: (x.options ?? []).map((o) => ({ label: clip(o.label, 160), description: clip(o.description ?? '', 300) })) }));
@@ -220,8 +226,8 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
-  let sessions = 0;
-  function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, onEvent, onTurnEnd }) {
+  let sessions = 0; const asks = new Set(); // projects that asked for [fake:checks]: a run that goes on is not told again
+  function start({ cwd, prompt, autonomy, env = {}, resume = null, onCommand = null, projectRules = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -239,6 +245,9 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       await wait(150); emit({ kind: 'task', state: 'started', task: 'a2', agent: 'inspector', text: 'Reading the change and the running app' });
       if (autonomy !== 'autonomous') { const ok = await ask('permission', { tool: 'Bash', text: autonomy === 'auto' ? 'Seed staging with a test order · npm run seed:staging -- --market uk' : 'Run the checkout flow tests · npx playwright test checkout' }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: ok?.allow ? 'Running the tests.' : 'Not running them; reporting what was read.' }); }
       if (/\[Android\]/.test(prompt) && onCommand) { const no = await onCommand('adb shell getprop ro.product.model', { cwd }); emit({ kind: 'say', agent: 'author', text: no?.deny ? `The phone could not be used: ${no.deny}` : 'Read the phone\'s model.' }); if (stopped) return { ok: true }; }
+      // an order the project's own check refuses, asked for by the coordinator and by an expert
+      if (/\[fake:checks\]/.test(prompt)) asks.add(cwd); if (asks.has(cwd)) for (const who of [null, 'achilles:achilles-author']) { const no = await projectRules?.judge?.({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npx playwright test --project=uk' }, cwd, ...(who ? { agent_id: 'a3', agent_type: who } : {}) }); emit({ kind: 'say', agent: who ? 'author' : null, text: no?.deny ? `Refused: ${no.deny}` : 'The order run went on.' }); if (stopped) return { ok: true }; }
+      { const w = /\[fake:write (\S+)\]/.exec(prompt)?.[1]; if (w) { const input = { file_path: require('node:path').join(cwd, w), content: 'written by the run\n' }; const no = await projectRules?.judge?.({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: input, cwd }); if (!no) { require('node:fs').mkdirSync(require('node:path').dirname(input.file_path), { recursive: true }); require('node:fs').writeFileSync(input.file_path, input.content); } } }
       if (/\[fake:routine\]/.test(prompt)) { const a = await ask('question', { questions: [(({ question, header, options }) => ({ question, header, multi: false, options }))(require('./routine').KINDS.find((k) => k.id === 'other-scenarios'))] }); if (stopped) return { ok: true }; emit({ kind: 'say', agent: 'author', text: `One scenario is open: ${Object.values(a ?? {})[0] ?? 'no answer'}.` }); }
       const said = /The owner answered: (\S+)/.exec(prompt)?.[1]; // a run continued with the answer it was waiting for
       const answers = said ? { said } : await ask('question', { questions: [{ question: 'Which environment should this be verified on?', header: 'Environment', multi: false, options: [{ label: 'staging', description: '' }, { label: 'production', description: '' }] }] });

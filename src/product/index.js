@@ -11,7 +11,7 @@ const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
-const { createGithub, createPullState, runGh } = require('./github');
+const { createGithub, createPullState, runGh } = require('./github'); const PR = require('./project-rules');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 
@@ -37,7 +37,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }];
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }, { all: path.join(data, 'checks') }];
+  // the copies of the projects' own checks, as approved; what no project needs any more goes at the start
+  const checkStore = PR.createStore(path.join(data, 'checks'));
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -60,14 +62,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onRequest, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onTaken, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pathReady = widenPath().catch(() => {});
+  { const used = projects.all().projects.flatMap((p) => (p.workflow.permissions.pins ?? []).map((x) => x.meta)); if (used.length) checkStore.sweep(used); } // none at all may also mean the keychain cannot be read now
+  const pipeline = createPipeline({ checkStore, dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onRequest, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, before: pathReady, online, onTaken, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
   const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   let claude = { installed: false, checked: false };
-  const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride)), checked: true }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
   const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
@@ -133,9 +136,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, node, npm, git };
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
-    const before = project.id ? projects.get(String(project.id)) : null;
-    const r = projects.save(project, { permissions });
+  // The project's own rules and checks: what they are now, for the person to look at before the click (Settings, the setup)
+  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; const pins = pid ? projects.get(String(pid))?.workflow.permissions.pins ?? [] : []; return { ok: true, ...PR.preview(at, { store: checkStore, pins }) }; }));
+  // the pin for that click: of what is there now, and only when it is what the person saw
+  const pinFor = async (repo, print) => { await pathReady; return PR.approve(repo, { store: checkStore, print }); };
+  ipcMain.handle('studio-save-project', safe(async ({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
+    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? await pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error], rules: true, found: rules.found ?? [] };
+    const r = projects.save(project, { permissions, pin: rules?.pin ?? null });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
@@ -155,15 +162,16 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }. Nothing that waits is sent by it.
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine' | 'rules', on }; 'rules' also names what the person saw. Nothing that waits is sent by it.
   // coordDoneTo takes the Done statuses the person picked: { pid, action: 'coordDoneTo', on: ['Done'] }
-  ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
+  ipcMain.handle('studio-save-permission', safe(async ({ pid, action, on, print = null }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     if (action === 'coordDoneTo' && Array.isArray(on)) { const d = projects.setPermissions(p.id, { coordDoneTo: on }); if (!d.ok) return d; onProjectsChanged(); return { ok: true, project: pub(d.project) }; }
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
-    const r = projects.setPermissions(p.id, { [action]: on });
+    const rules = action === 'rules' && on ? await pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error, found: rules.found ?? [] };
+    const r = projects.setPermissions(p.id, { [action]: on }, { pin: rules?.pin ?? null });
     if (!r.ok) return r;
-    onProjectsChanged();
+    onProjectsChanged(); if (action === 'rules') setImmediate(() => pipeline.tick()); // tickets that waited for this answer
     return { ok: true, project: pub(r.project) };
   }));
   // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on

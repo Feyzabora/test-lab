@@ -99,6 +99,7 @@ contextBridge.exposeInMainWorld('lab', {
     fileAsTickets: (...a) => ipcRenderer.invoke('studio-file-as-tickets', ...a),
     saveMove: (...a) => ipcRenderer.invoke('studio-save-move', ...a),
     savePermission: (...a) => ipcRenderer.invoke('studio-save-permission', ...a),
+    rulesLook: (...a) => ipcRenderer.invoke('studio-rules-look', ...a),
     engine: (...a) => ipcRenderer.invoke('studio-engine', ...a),
     prereqs: (...a) => ipcRenderer.invoke('studio-prereqs', ...a),
     achillesCheck: (...a) => ipcRenderer.invoke('studio-achilles-check', ...a),
