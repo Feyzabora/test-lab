@@ -1166,7 +1166,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // what the coordinator asks for in Jira: a comment or a move, sent by the same client with the same look-ups (requests.js)
   const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, commentWarnings, saidError, startedAt, onRequest,
     // what of the ticket's own run is unfinished, in words, or null
-    busy: (pid, key) => { const t = load(pid).tickets[key]; const s = t?.state; return live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you'].includes(s) ? 'has a run in progress' : s === 'paused' ? 'has a paused run' : s === 'posting' ? 'has a draft being posted' : s === 'awaiting-approval' ? 'has a draft that waits for the owner' : s === 'queued' && t.wait ? 'has a run that was set aside and goes on later' : null; },
+    busy: (pid, key) => { const t = load(pid).tickets[key]; const s = t?.state; return live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you'].includes(s) ? 'has a run in progress' : s === 'paused' ? 'has a paused run' : s === 'posting' ? 'has a draft being posted' : s === 'awaiting-approval' ? 'has a draft that waits for the owner' : s === 'queued' && t.wait ? 'has a run that waits to start or go on' : null; },
     landedMs: T.landed,
     vetAttachments: (list, project) => vetAttachments(list, project, path.join(dir, project.id, 'out')) });
 

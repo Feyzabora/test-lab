@@ -231,7 +231,7 @@ const argsFor = (stopped, request = null, proof = null) => { if (stopped?.owned 
 // what the coordinator asks for in Jira carries a proof only its session has (coordinator.js createProofs)
 let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
 // what no run and no ticket assistant touches: the exchange folder, where it was before, and the coordinator's own transcript
-function coordPrivate() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return [coordDir(), legacyCoordDir, c?.sessionId && c.cwd ? path.join(claudeConfig(), 'projects', c.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${c.sessionId}.jsonl`) : null].filter(Boolean); }
+function coordPrivate() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return coord.privateOf({ dir: coordDir(), legacy: legacyCoordDir, coordinator: c, claudeHome: (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME ? path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude') : null) ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude') }); }
 // Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
 const leaseDir = () => coordDir() ?? legacyCoordDir;
 // which projects run by themselves, for the coordinator to know (never read back)

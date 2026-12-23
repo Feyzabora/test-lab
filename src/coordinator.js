@@ -59,7 +59,7 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
     '- Discuss issues: failures, flaky tests, defects, tickets. Read before you answer, and say what you checked.',
     `- Propose bugs: never file them in Jira yourself. Write each bug as a JSON file in ${path.join(dir, 'proposals')} named <TICKET>-<anything>.json, with "ticket" (a ticket a Test Lab project has, the one the owner named) and the fields summary, description, steps (a list), expected, actual, environment, build, severity (low, medium, high or critical), severityReason, rootCause, origin (pre-existing, introduced or undetermined), originNote, defect (the run's defect id, e.g. D3, when Achilles recorded one) and evidence (absolute paths of evidence files in the project). Test Lab puts it in that ticket's approval queue and writes the outcome next to it as <same name>.result.json: it waits there for the owner's approval, or, when the owner allowed Test Lab to create bug tickets on its own and the bug's independent confirmation is recorded under its defect id (verdict "bug", with evidence that exists), it was filed at once ("filed" holds its key). The record must come from that ticket's own last run in Test Lab: a bug on a ticket only you ran always waits, and so does one without a record; "note" says why. Read that file and tell the owner which of the two happened.`,
     `- ${jiraRequestText(path.join(dir, 'jira-requests'), 'coordinatorMay')}`,
-    ...(proof ? [`- Your proof for those requests: ${proof}. Put it in every request file as "proof", and nowhere else: never in a comment, a note, a log, a reply, a command, or what you hand to a subagent or a run. It shows Test Lab that this session wrote the request.`] : []),
+    ...(proof ? [`- Your proof for those requests: ${proof}. It replaces any proof you were given before. Put it in every request file as "proof", and nowhere else: never in a comment, a note, a log, a reply, a command, or what you hand to a subagent or a run. It shows Test Lab that this session wrote the request.`] : []),
     `- What Test Lab may do without the owner's approval is the owner's setting, per project (Settings → Permissions), and it can change while you run: read ${path.join(dir, 'permissions.json')} each time it matters, not this message. The file only informs you: Test Lab writes it and never reads it. You cannot give or widen a permission, and you never try to.`,
     "- Improve the local workflow conventions: the project's CLAUDE.md, its skills and its conventions documents. Make such a change only through the project's own change process (for example payment-regression's factory-change skill: brief, implement, review, verify), propose it and get the owner's yes before you land it.",
     '- Pull requests: open one only after the change was tested live, only where the owner asks for it or their conventions allow it, and never merge one.',
@@ -209,6 +209,9 @@ function writeResult(dir, name, out) {
   const f = path.join(dir, path.basename(name).replace(/\.json$/, '.result.json')); const tmp = `${f}.${process.pid}.tmp`;
   try { fs.rmSync(tmp, { force: true }); fs.writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2), { flag: 'wx' }); fs.renameSync(tmp, f); return true; } catch { return false; }
 }
+// What no run and no ticket assistant reads, writes or names: the exchange folder, where it was before, and the transcript
+// of the coordinator's session, which has the proof in it.
+const privateOf = ({ dir, legacy, coordinator: c, claudeHome }) => [dir, legacy, c?.sessionId && c.cwd ? path.join(claudeHome, 'projects', c.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${c.sessionId}.jsonl`) : null].filter(Boolean);
 // What tells the coordinator's requests from a file somebody else put there: a random value handed over in the start prompt
 // of the session Test Lab starts, and in no file, setting or environment a run gets. Test Lab keeps only its hash (store:
 // the vault), so it knows it after a restart; a new one counts from the moment the start worked. It is no lock: a program
@@ -233,6 +236,7 @@ async function takeFiles(dir, names, propose, refused = () => {}, proven = () =>
     let out; let raw = null;
     try {
       const st = fs.lstatSync(file); if (!st.isFile()) throw new Error('Not a file.');
+      if (st.size > 64_000 && st.size < 50e6) raw = fs.readFileSync(file, 'utf8'); // only to keep it without the proof
       if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
       raw = fs.readFileSync(file, 'utf8'); let input; try { input = JSON.parse(raw); } catch { throw new Error('It is not valid JSON.'); }
       const key = String(input?.ticket ?? '');
@@ -409,4 +413,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, takeRequests, createProofs, writeResult, permissionEntry, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, takeRequests, createProofs, privateOf, writeResult, permissionEntry, writePermissions, relayMessage, requestBlocks, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
