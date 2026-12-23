@@ -25,12 +25,14 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
     if (!n) return `${nothing}: it has no defect id.`;
     const other = /^([A-Z][A-Z0-9]+-\d+)-D\d+$/i.exec(String(bug.id).trim())?.[1]?.toUpperCase(); if (other && other !== key) return `Its defect id ${String(bug.id).trim()} belongs to ${other}, not to this ticket.`;
     records ??= [...readDefects([repo]).values()].filter((r) => r.ticketKey === key && !r.audit);
-    const r = records.find((x) => defectNo(x.id) === n); if (!r) return `${nothing}.`;
+    const r = records.find((x) => defectNo(x.id) === n); const missing = undecided({ repo, key, n, run, r });
+    if (missing) return `${n} is unconfirmed: it needs ${missing}.`;
+    if (!r) return `${nothing}.`;
     if (r.verdict !== 'bug') return `The independent check of ${n} ended with "${r.verdict}", not "bug".`;
     const at = (x) => Date.parse(x.recordedAt); const early = (x) => !(at(x) >= Date.parse(run.since)); const late = (x) => !!run.until && at(x) > Date.parse(run.until);
     if (early(r)) return `The confirmation of ${n} is from an earlier run, not from this ticket's last one.`;
     if (late(r)) return `The confirmation of ${n} was recorded after this ticket's last run ended, so it is not that run's.`;
-    const j = readJson(r.file) ?? {}; const files = [...(Array.isArray(j.evidence) ? j.evidence : [j.evidence]), ...(Array.isArray(j.video) ? j.video : [j.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
+    const j = readJson(r.file) ?? {}; const film = noFilm(j); const files = [...(Array.isArray(j.evidence) ? j.evidence : [j.evidence]), ...(film ? [] : Array.isArray(j.video) ? j.video : [j.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
     // coarse, by words: half of the title is in what the record says, and no other record of the run says more of it
     const fit = (x) => about(bug.title, x === r ? j : readJson(x.file)); const mine = fit(r);
     if (mine < ABOUT) return `The confirmation of ${n} is about something else: "${r.title.slice(0, 160)}".`;
@@ -39,7 +41,7 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
     if (!files.length) return `The confirmation of ${n} names no evidence.`;
     const gone = files.filter((f) => !fs.existsSync(path.resolve(repo, f))); if (gone.length) return `Its evidence is not there: ${gone.map(base).join(', ')}.`;
     const said = `${bug.title} ${bug.body}`; const lost = refused.filter((x) => files.some((f) => base(f) === base(x.name)) || said.includes(base(x.name)));
-    return lost.length ? `Its evidence could not be attached: ${lost.map((x) => `${x.name} (${x.why})`).join(', ')}.` : null;
+    return lost.length ? `Its evidence could not be attached: ${lost.map((x) => `${x.name} (${x.why})`).join(', ')}.` : film;
   };
   // its text, as a comment's is checked: nobody reads it before it is filed
   const text = (bug) => {
@@ -64,6 +66,44 @@ const TRIED = new RegExp([`\\b${OUTSIDE}\\b[^.;]{0,60}\\b(?:ruled out|excluded|n
 const MAYBE_OUTSIDE = new RegExp(`\\b(?:likely|probably|possibly|perhaps|presumably|suspect(?:ed|s)?|may be|might be|may have|might have|could be|appears to be|seems to be)\\b[^.;]{0,140}\\b${OUTSIDE}\\b`, 'i');
 const ANY_OUTSIDE = new RegExp(`\\b${OUTSIDE}\\b`, 'i'); const IN_CODE = /\b(?:source|component|module|class|file|function|line|caller|call site)\b/i;
 const OUTSIDE_LAYER = /\btest[ -]?data\b|\baccounts?\b|\bbuyer\b|\benvironment\b/i;
+// Newer records say it in fields: who returned the wrong result (failing-party) and, for the account, the test data, the
+// environment and the build, whether that could be the cause and what shows it (other-causes). They decide where they
+// are there; the words then count only against a cause that was called implausible and never tried.
+const CAUSES = [['account', 'account'], ['test-data', 'test data'], ['environment', 'environment'], ['build', 'build']];
+const word = (x) => (typeof x === 'string' ? x.trim() : ''); const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const shown = (c) => c?.tried?.observed > 0 || !!word(c?.['shown-by']);
+const needsOf = (j) => CAUSES.map(([k, name]) => [j['other-causes']?.[k], name]).filter(([c]) => c?.result === 'not-tested').map(([c, name]) => word(c.needs) || word(c.how) || `another ${name}`);
+function byFields(j) {
+  const rep = isObj(j.reproduction) ? j.reproduction : {}; const outside = j['failing-party'] === 'outside-service'; const causes = j['other-causes'];
+  if (rep.observed > rep.attempts) return `it says it was seen ${rep.observed} of ${rep.attempts} times`;
+  if (rep.method === 'source') return 'it was only read in the source, never seen';
+  if (!isObj(causes)) return outside ? 'an outside service returned the wrong result, and it does not say what else could be the cause' : null;
+  const needs = needsOf(j); if (needs.length) return `it is unconfirmed and needs ${needs.join('; ')}`;
+  if (!['product', 'outside-service'].includes(j['failing-party'])) return 'it does not say who returned the wrong result, the product or an outside service';
+  for (const [k, name] of CAUSES) {
+    const c = causes[k]; if (k === 'build' && c === undefined && (word(j.baseline?.['change-build']?.commit) || j.baseline?.origin === 'not-applicable')) continue;
+    if (c?.result === 'is-the-cause') return `it says the ${name} is the cause`;
+    if (!['ruled-out', 'not-plausible'].includes(c?.result)) return `it does not say whether the ${name} could be the cause`;
+    if (c.result === 'ruled-out' && !shown(c)) return isObj(c.tried) ? `the ${name} is called ruled out, yet it was seen 0 of ${c.tried.attempts} times with ${word(c.tried.with).slice(0, 80) || 'another one'}` : `the ${name} is called ruled out with nothing that shows it`;
+    if (c.result === 'not-plausible' && outside && (k === 'account' || k === 'test-data')) return `an outside service returned the wrong result, and the ${name} was not tried`;
+  }
+  return null;
+}
+// What a check that reached no verdict still needs, or null: from the record it handed back, else from the attempts
+// Achilles keeps beside the records (.achilles/defect-attempts), when the last of them is this run's and newer.
+function undecided({ repo, key, n, run, r }) {
+  const j = r && r.verdict !== 'bug' ? readJson(r.file) : null;
+  if (j && !j.verdict && (j.handover?.status === 'blocked' || j['blocked-reason'])) return needsOf(j).join('; ') || word(j['blocked-reason']).slice(0, 300) || 'more than the check could try';
+  const all = readJson(path.join(repo, '.achilles', 'defect-attempts', key, `${key}-${n}.json`))?.dispatches; const last = Array.isArray(all) ? all.at(-1) : null; const at = Date.parse(last?.at);
+  if (last?.outcome !== 'unconfirmed' || !(at >= Date.parse(run.since)) || (run.until && at > Date.parse(run.until)) || (r && Date.parse(r.recordedAt) >= at)) return null;
+  return (Array.isArray(last.needs) ? last.needs.map(word).filter(Boolean).join('; ').slice(0, 300) : '') || 'more than the check could try';
+}
+// "not-captured" and "skipped" stand where the recording's file would: the bug may be real, but a person decides whether
+// it is filed without a video.
+function noFilm(j) {
+  const v = word(j.video); if (v !== 'not-captured' && v !== 'skipped') return null; const why = word(j[`video-${v}`]).replace(/\.+$/, '').slice(0, 300);
+  return `There is no video of it (${v === 'skipped' ? 'skipped' : 'not captured'}): ${why || 'its confirmation gives no reason'}.`;
+}
 function unsettled(j) {
   const str = (x) => (typeof x === 'string' ? x : ''); const causes = (Array.isArray(j['root-cause']) ? j['root-cause'] : [j['root-cause']]).map((c) => (typeof c === 'string' ? { explanation: c } : c)).filter((c) => c && typeof c === 'object');
   const soft = (x) => x.confirmed === false || [x.status, x.confidence, x.certainty].some((v) => /^\s*(?:unconfirmed|suspected|unknown|unverified|inferred|assumed|low)\s*$/i.test(str(v)));
@@ -71,6 +111,8 @@ function unsettled(j) {
   if (j.handover?.status === 'blocked' || j['blocked-reason']) return 'the check was handed back as blocked';
   if (soft(j)) return 'its own fields say it is not confirmed';
   if (causes.some(soft)) return 'its cause is marked as not confirmed';
+  const field = byFields(j); if (field) return field;
+  if (isObj(j['other-causes']) && ['account', 'test-data', 'environment'].every((k) => shown(j['other-causes'][k]))) return null;
   const cause = causes.map((c) => `${str(c.explanation)}.`).join(' '); const next = str(j.handover?.['next-action']); const varied = `${str(j.reproduction?.varied)}. ${str(j['varied-data'])}`;
   const quote = (re, text) => `"${(text.split(/(?<=[.;])\s+/).find((x) => re.test(x)) ?? re.exec(text)[0]).trim().replace(/\.+$/, '').slice(0, 200)}"`;
   // where in the code it sits may stay open: that is no doubt about the bug
