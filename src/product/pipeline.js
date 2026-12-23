@@ -11,6 +11,7 @@ const { tokenName, allStages, stageJql, mayAlone, permissionText, routineOn, ACT
 const { needOf } = require('./device');
 const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place');
 const { routineAnswer, routineBrief, keptSubject, gapsOf, saysGaps } = require('./routine');
+const { saysUntested } = require('./untested');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { createRequests } = require('./requests');
@@ -515,6 +516,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what Test Lab answered by itself with "leave it open": in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, slot.issueText ?? '', (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
+      // the list says nothing was left out, its own words say something was: the person looks
+      if (v.verdict === 'pass' && Array.isArray(v.notTested) && !gaps.lines.length) { const s = [v.comment, v.summary, v.prComment].map(saysUntested).find(Boolean); if (s) changed.push(`The run's own text says something was not tested ("${clip(hideSecrets(s, known), 200)}"), but its list of what was not tested is empty.`); }
       const open_ = gaps.lines.length ? `\n\n**Not tested**\n\n${gaps.lines.map((x) => `- ${x}`).join('\n')}` : '';
       const said = stage.posts.comment ? leadWithVerdict(v.comment.trim(), v.verdict, v.summary) : null; const text = stage.posts.comment ? clip(`${clip(said, 30000 - open_.length - (pr.comments.disclose?.length ?? 0) - 10)}${open_}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && pr.defects.issueType
