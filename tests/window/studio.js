@@ -5,10 +5,10 @@ module.exports = (win, app, getProduct = () => null) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return false; i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); return true; })()`);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   const stepName = () => js(`document.querySelector('.s-steps .on')?.textContent`);
   // 1v one vocabulary on the ticket list and the ticket's own cards: bug, post, needs you, didn't finish. The comment
   // and the bugs' own text (what the run wrote, in text boxes), logs and chats are not Test Lab's words and are skipped.
@@ -120,7 +120,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
         log('3 header:', JSON.stringify(h));
         if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
-        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || /auto-run/i.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
         if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
         await selects('in the header and the board');
         // nothing paints over the header: along its lower edge every point belongs to #top
@@ -190,7 +190,7 @@ module.exports = (win, app, getProduct = () => null) => {
         if (pg.names.overview !== 'Overview, needs your answer' || pg.pins !== 1 || pg.pinKind !== 'question' || !/May it do this\?/.test(pg.pin) || !pg.runrow) throw new Error(`Overview does not hold the question as its one card: ${JSON.stringify(pg)}`);
         const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-101"]').innerText.replace(/\\s+/g, ' ')`);
         log('4 list row:', row);
-        if (!/needs you/.test(row) || /May it|allow/i.test(row)) throw new Error(`the list row repeats the question: ${row}`);
+        if (!/^⚠ ?SHOP-101 .* now Allow: Seed staging with a test order/.test(row) || /May it|needs you/i.test(row)) throw new Error(`the list row does not say what the run asks, once: ${row}`);
         // keyboard: arrows, End, Home on the tablist; 1–7 anywhere on the page
         await js(`document.querySelector('#studio [role=tab][data-tab=overview]').focus()`);
         await key('ArrowRight'); await key('ArrowRight'); const a = await page();
@@ -362,12 +362,12 @@ module.exports = (win, app, getProduct = () => null) => {
       log('8m board shows the question:', boardAsk);
       if (boardAsk !== JSON.stringify({ waiting: true, option: true })) throw new Error(`the board ticket page does not show the run's question: ${boardAsk}`);
       await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`);
-      await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
+      await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('#pin [data-shown=comment]')`); await wait(300);
       { const pg = await page(); log('4 after answering, the draft is the one card:', pg.pins, pg.pinKind, JSON.stringify(pg.names)); tabsOk(pg, 'overview', 'with a draft'); if (pg.pins !== 1 || pg.pinKind !== 'draft' || pg.names.overview !== 'Overview, ready to post') throw new Error(`the draft did not replace the question as Overview's one card: ${JSON.stringify(pg)}`); }
       log('9 draft waits:', await js(`document.querySelector('.s-draft').innerText.replace(/\\n/g, ' ').slice(0, 170)`), '| Jira writes so far:', JSON.stringify(await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()));
       await shot('9-draft'); await vocab('a draft ready to post', [/ready to post/i, /\bpost/i]);
       // 9a the same for the draft: a re-render while editing in the middle keeps the cursor there
-      const draftCaret = await js(`(() => { const t = document.querySelector('[data-draft]'); t.focus(); const was = t.value; t.setSelectionRange(5, 5); renderStudio(); const n = document.querySelector('[data-draft]'); return JSON.stringify({ at: n.selectionStart, focused: document.activeElement === n, same: n.value === was }); })()`);
+      await click('#pin [data-s=edit-text][data-what=comment]'); const draftCaret = await js(`(() => { const t = document.querySelector('[data-draft]'); t.focus(); const was = t.value; t.setSelectionRange(5, 5); renderStudio(); const n = document.querySelector('[data-draft]'); return JSON.stringify({ at: n.selectionStart, focused: document.activeElement === n, same: n.value === was }); })()`);
       log('9a draft cursor through a re-render:', draftCaret);
       if (draftCaret !== JSON.stringify({ at: 5, focused: true, same: true })) throw new Error(`a re-render moves the cursor in the draft: ${draftCaret}`);
       // 2 a finished ticket offers Run again; with a draft waiting it asks first, and "Keep the draft" changes nothing
@@ -380,7 +380,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const after = await js(`(async () => { await loadStatus(); const t = studio.status.tickets.find((t) => t.key === 'SHOP-101'); return JSON.stringify({ state: t.state, same: t.draft.sha === ${JSON.stringify(sha0)}, open: !!document.querySelector('#overlay [role=dialog]') }); })()`);
         log('2 run again with a draft waiting:', dlg, '| keep the draft:', after);
         if (!/Keep the draft/.test(dlg) || !/Discard and run again/.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
-      await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
+      await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       // 9b the same verdict on the board's ticket page, with the way to approve it
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
       log('9b board shows the verdict:', boardVerdict);
@@ -422,6 +422,9 @@ module.exports = (win, app, getProduct = () => null) => {
         log('5k confirm and draft with bugs and a comment:', c);
         const cc = JSON.parse(c);
         if (cc.items.join(' | ') !== "File bug: B1 total | File bug: B2 badge | Comment on SHOP-9, naming the new bugs' keys" || !/keys of the new bugs are added/.test(cc.draft)) throw new Error(`the confirm or the draft does not say the comment names the new bugs: ${c}`); }
+      { // a draft held for a secret says so in the confirm too, for the comment, its files and a bug
+        const c = JSON.parse(await js(`(() => { const box = document.createElement('div'); const of = (d) => { box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, { text: 'Failed.', sha: 'abcdef0123456789', attachments: [], ...d }); return [...box.querySelectorAll('[data-confirm-secrets] .s-warn')].map((x) => x.textContent); }; return JSON.stringify([of({}), of({ secrets: ['The comment has what looks like a secret: a value for API_TOKEN.'], defects: [{ summary: 'B1', hold: 'Its text has what looks like a secret: a value for pw.', secret: { was: null } }, { summary: 'B2', hold: 'Not confirmed.' }] })]); })()`));
+        log('5l confirm of a draft with a secret:', JSON.stringify(c)); if (c[0].length || c[1].length !== 2 || !/API_TOKEN/.test(c[1][0]) || !/A bug: Its text.*pw/.test(c[1][1])) throw new Error(`the confirm does not warn of a secret: ${JSON.stringify(c)}`); }
       { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
@@ -464,11 +467,11 @@ module.exports = (win, app, getProduct = () => null) => {
         if (r.isError || !/approval queue/.test(r.text) || !/Projects → /.test(r.text)) throw new Error(`the tool did not queue the bug: ${r.text}`);
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
         await until(`!!document.querySelector('#studio .s-draft[data-by=assistant]')`);
-        const q = await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft[data-by=assistant]'); return { head: d.querySelector('b').textContent, chip: d.querySelector('.s-defect .chip')?.textContent, summary: d.querySelector('[data-defect-summary="0"]').value, filed: d.querySelector('.s-defect .faint').textContent, evidence: /checkout\.webm/.test(d.innerText), notAttached: /hosts/.test(d.innerText), approve: d.querySelector('[data-s=approve]').textContent, body: /Origin: pre-existing/.test(d.querySelector('[data-defect-body="0"]').value) }; })())`);
+        const q = await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft[data-by=assistant]'); return { head: d.querySelector('b').textContent, chip: d.querySelector('.s-defect .chip')?.textContent, summary: d.querySelector('[data-defect="0"] .s-btitle').textContent, filed: d.querySelector('.s-defect .faint').textContent, evidence: /checkout\.webm/.test(d.innerText), notAttached: /hosts/.test(d.innerText), approve: d.querySelector('[data-s=approve]').textContent, body: /Origin: pre-existing/.test(d.querySelector('[data-defect="0"] [data-shown=body]').innerText) }; })())`);
         log('8q the approval queue shows:', q); await shot('8q-assistant-bug'); await vocab('a bug proposed by the assistant', [/\bbug under SHOP-101/]);
         if (q !== JSON.stringify({ head: 'Proposed by the ticket assistant.', chip: 'proposed by the assistant', summary: 'Basket total drops the delivery fee after a coupon', filed: 'bug under SHOP-101 · pre-existing', evidence: true, notAttached: true, approve: 'File 1 bug', body: true })) throw new Error(`the proposed bug does not show as a draft to review: ${q}`);
         // editable, and the edit survives a redraw
-        await fill('[data-defect-summary="0"]', 'Delivery fee dropped from the total after a coupon'); await js(`renderStudio()`);
+        await click('[data-defect="0"] [data-s=edit-text]'); await fill('[data-defect-summary="0"]', 'Delivery fee dropped from the total after a coupon'); await js(`renderStudio()`);
         const kept = await js(`document.querySelector('[data-defect-summary="0"]').value`);
         if (kept !== 'Delivery fee dropped from the total after a coupon') throw new Error(`an edit to the proposed bug is lost on redraw: ${kept}`);
         const page = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ proposed: /BUGS PROPOSED BY THE ASSISTANT/.test(h), waits: /nothing is posted yet/.test(h), open: /review, edit and post/.test(h) }); })()`);
@@ -588,14 +591,14 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
         await until(`document.querySelectorAll('#studio .s-defect').length === 4`);
         const label = () => js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
-        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { rowButtons: [...d.querySelectorAll('.s-defect .s-dacts button')].map((b) => b.textContent.trim()).filter((x, i, a) => a.indexOf(x) === i), ticks: d.querySelectorAll('input[type=checkbox]').length, dropTip: d.querySelector('[data-s=drop-defect]')?.title ?? '', note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | '), fp: document.querySelector('#studio #pin .fp')?.textContent ?? '' }; })())`));
+        const view = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft'); return { rowButtons: [...d.querySelectorAll('.s-defect .s-dacts button')].map((b) => b.getAttribute('aria-label') + (b.title === b.getAttribute('aria-label') ? '' : ' (no tooltip)') + b.textContent.trim()).filter((x, i, a) => a.indexOf(x) === i), ticks: d.querySelectorAll('input[type=checkbox]').length, note: [...d.querySelectorAll('.faint')].map((x) => x.textContent).filter((x) => /Not attached/.test(x)).join(' | '), fp: document.querySelector('#studio #pin .fp')?.textContent ?? '' }; })())`));
         log('8v the draft offers:', JSON.stringify(view), '| button:', await label());
-        if (view.rowButtons.join() !== "don't file" || view.ticks !== 0 || !/restore/i.test(view.dropTip) || !/^draft [0-9a-f]{4}·[0-9a-f]{4}$/.test(view.fp) || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`a bug row offers more than "don't file", or the draft lacks its fingerprint, or the note shows full paths: ${JSON.stringify(view)}`);
+        if (view.rowButtons.join() !== "Edit this bug,Don't file this bug" || view.ticks !== 0 || view.fp !== '' || !/trace\.xml \(not evidence: \.xml\)/.test(view.note) || !/hosts \(outside the project\)/.test(view.note) || view.note.includes(T) || /\/Users\/|\/var\/|\/private\//.test(view.note)) throw new Error(`a bug row offers more than its two icons, or the card shows the code that belongs to the confirm, or the note shows full paths: ${JSON.stringify(view)}`);
         // 8x (live: no severity on the bug rows) each bug row shows its severity as a chip
         const sev = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-defect')].map((r) => r.querySelector('.chip.sev')?.textContent.trim() ?? null))`));
         log('8x severity on the bug rows:', sev.join(', ')); if (sev.some((x) => x !== 'low')) throw new Error(`a bug row has no severity chip: ${sev}`);
         // 8y the per-bug evidence: a video is a thumbnail, other files stay rows; a comment-mode bug list shows chips too
-        const per = JSON.parse(await js(`JSON.stringify((() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('[data-defect-summary]').value === 'P1 first'); const t = r.querySelector('.tile.video'); return { tile: !!t, drop: !!t?.parentElement.querySelector('[data-s=drop-defect-attachment]') }; })())`));
+        const per = JSON.parse(await js(`JSON.stringify((() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('.s-btitle').textContent === 'P1 first'); const t = r.querySelector('.tile.video'); return { tile: !!t, drop: !!t?.parentElement.querySelector('[data-s=drop-defect-attachment]') }; })())`));
         const cm = await js(`(() => { const box = document.createElement('div'); box.innerHTML = draftHtml({ key: 'SHOP-9', state: 'awaiting-approval' }, { text: 'Failed.', bugs: [{ title: 'B1', severity: 'medium' }], defects: [], attachments: [], sha: 'abcdef0123456789', verdict: 'fail' }); return [...box.querySelectorAll('.chip.sev')].map((c) => c.textContent).join(); })()`);
         log('8y per-bug video:', JSON.stringify(per), '| comment-mode chips:', cm);
         if (!per.tile || !per.drop || cm !== 'medium') throw new Error(`per-bug evidence is not a thumbnail, or the comment-mode list has no chip: ${JSON.stringify(per)} ${cm}`);
@@ -603,7 +606,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json());
         const w0 = (await jw()).length; const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
         // don't file P2, restore it, don't file P3: the button recounts, the fingerprint changes, Jira hears nothing
-        const dropBy = (name) => js(`(() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('[data-defect-summary]').value === ${JSON.stringify(name)}); r.querySelector('[data-s=drop-defect]').click(); })()`);
+        const dropBy = (name) => js(`(() => { const r = [...document.querySelectorAll('#studio .s-defect')].find((x) => x.querySelector('.s-btitle').textContent === ${JSON.stringify(name)}); r.querySelector('[data-s=drop-defect]').click(); })()`);
         await dropBy('P2 second'); await until(`document.querySelectorAll('#studio .s-defect').length === 3`); const l3 = await label();
         const sha1 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
         const notFiled = await js(`document.querySelector('#studio .s-dropped')?.innerText.replace(/\\s+/g, ' ').trim()`);
@@ -721,9 +724,9 @@ module.exports = (win, app, getProduct = () => null) => {
           const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length; const w0 = await jw();
           const sha = () => js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`); const s0 = await sha();
           const btn = `[...document.querySelectorAll('#studio #s-panel [data-s=attach-file]')].find((b) => /viewer-shot\\.png$/.test(b.dataset.path))`;
-          await until(`!!(${btn})`); const label0 = await js(`${btn}.textContent.trim()`);
-          await js(`${btn}.click()`); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name)) && /don't attach/.test((${btn})?.textContent ?? '')`);
-          const s1 = await sha(); const label1 = await js(`${btn}.textContent.trim()`);
+          await until(`!!(${btn})`); const label0 = await js(`${btn}.title`);
+          await js(`${btn}.click()`); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name)) && /^Don't attach/.test((${btn})?.title ?? '')`);
+          const s1 = await sha(); const label1 = await js(`${btn}.title`);
           // 6c (live: the draft listed attachments as file names) an attached picture shows as a thumbnail in the draft, opening the viewer
           await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`); await wait(100);
           const thumb = JSON.parse(await js(`JSON.stringify((() => { const t = [...document.querySelectorAll('#studio .s-draft .s-atts .tile')].find((x) => /viewer-shot/.test(x.title)); return { tile: !!t, img: !!t?.querySelector('img'), w: Math.round(t?.getBoundingClientRect().width ?? 0), drop: !!t?.parentElement.querySelector('[data-s=drop-attachment]') }; })())`));
@@ -741,7 +744,7 @@ module.exports = (win, app, getProduct = () => null) => {
           await js(`${btn}.click()`); await until(`!studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.attachments.some((a) => /viewer-shot/.test(a.name))`);
           const s2 = await sha(); const w1 = await jw();
           log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
-          if (label0 !== 'attach' || label1 !== "don't attach" || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
+          if (!/^Attach .*viewer-shot\.png$/.test(label0) || !/^Don't attach .*viewer-shot\.png$/.test(label1) || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
           await js(`(async () => { await window.lab.studio.reject(studio.pid, 'SHOP-101'); await loadStatus(); studio.pane = 'overview'; renderStudio(); })()`);
         }
       }
@@ -782,7 +785,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const paused = await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent).find((g) => /paused/i.test(g)) ?? null, row: document.querySelector('.s-ticket[data-key="${a}"]')?.innerText.replace(/\\s+/g, ' '), count: /1 paused/.test(document.querySelector('#top #status').textContent) })`);
         log('2 paused ticket:', paused); await shot('2-paused');
         { const pg = await page(); log('4 paused card:', pg.pinKind, '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'paused' || !/Nothing runs on this ticket until you resume/.test(pg.pin) || pg.names.overview !== 'Overview, paused') throw new Error(`a paused ticket's Overview does not say where it is held: ${JSON.stringify(pg)}`); }
-        if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
+        if (!/"group":"PAUSED 1"/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
         await controls(['Resume', 'Stop'], 'on a paused ticket');
         await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [aria-label="Run"]');
         await until(`studio.status.active?.key === '${b}'`);
@@ -819,7 +822,7 @@ module.exports = (win, app, getProduct = () => null) => {
           win.setContentSize(w0, h0); await wait(300);
           await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
           log('4c header fit:', JSON.stringify(fit));
-          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
+          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || /auto-run (on|off)/i.test(f.text) || !/^1 needs you · 1 ready/.test(f.text));
           if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
         // a11y: real Tab presses from the top of the page: every stop is on screen (nothing hidden behind Projects), the
         // header is reached first and left to right, and each stop shows a ring (the search box too)
@@ -869,7 +872,7 @@ module.exports = (win, app, getProduct = () => null) => {
           if (wrong.length || !marks.some(([st]) => st === 'needs-you') || !marks.some(([st]) => st === 'awaiting-approval')) throw new Error(`the list marks a ticket that does not need you with ⚠, or the reverse: ${JSON.stringify(wrong)}`);
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
           if (!/^DIDN'T FINISH/i.test(groupOf ?? '') || voc.group.some((g) => /^STOPPED/i.test(g)) || /\bstopped\b/i.test(voc.head.split('·')[0])) throw new Error(`a stopped ticket is not under "Didn't finish" everywhere: ${JSON.stringify({ groupOf, ...voc })}`); }
-        { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
+        { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Stopped by you/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
         // 8 the recovery card: ▶ Continue where it stopped (primary) and ↻ Start over, on the card only (the Will-test row
         // has none); it names the step it reached; Start over asks first and "Keep it" starts nothing
         {

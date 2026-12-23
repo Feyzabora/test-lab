@@ -711,6 +711,10 @@ async function askAnswer(el) {
 // verdict that was posted. Approving and editing stay in the Projects view, one click away.
 function verdictHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
+  const asks = (c.t?.requests ?? []).filter((r) => r.state === 'waiting').length;
+  return `${asks ? `<div class="s-draft verdict" data-asks>The coordinator asks for ${asks === 1 ? 'a Jira action' : `${asks} Jira actions`} on this ticket. Nothing is sent until you approve it. <button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">open in Projects →</button></div>` : ''}${runVerdictHtml(c)}`;
+}
+function runVerdictHtml(c) {
   const t = c.t; const d = t?.draft;
   const glyph = (v) => v === 'pass' ? '<span class="g v-badge pass">✓ Passed</span>' : v === 'fail' ? '<span class="g v-badge fail">✗ Failed</span>' : '<span class="g v-badge warn">⊘ Blocked</span>';
   const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
@@ -869,7 +873,9 @@ document.addEventListener('click', (e) => {
     else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
     else if (act === 'loop') showLoop();
     else if (act === 'help') toggleHelp();
-    else if (act === 'needs') openNeeds();
+    else if (act === 'needs') openOldest('needs-you');
+    else if (act === 'ready') openOldest('awaiting-approval');
+    else if (act === 'requests') openOldest('request');
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }

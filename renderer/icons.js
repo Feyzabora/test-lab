@@ -13,6 +13,8 @@ const ICON = {
   gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
   help: '<circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4"/><circle cx="8" cy="11.6" r=".4" fill="currentColor"/>',
   search: '<circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3 14 14"/>',
+  pencil: '<path d="M3 13l.7-3L10.9 2.8l2.3 2.3L6 12.3z"/><path d="M9.4 4.3l2.3 2.3"/>',
+  clip: '<path d="M12.8 7.4 7.6 12.6a3 3 0 0 1-4.3-4.3l5.6-5.5a2 2 0 0 1 2.9 2.8l-5.5 5.5a1 1 0 0 1-1.5-1.4l4.9-4.8"/>',
   chevron: '<path d="M4.5 6.2 8 9.8l3.5-3.6"/>',
   // a clock with a plus: add to the queue; the same clock filled: queued (removes it from the queue)
   queue: '<circle cx="7" cy="7.4" r="5.2"/><path d="M7 4.6v2.8l1.8 1.2"/><path d="M12.6 10.4v4.2M10.5 12.5h4.2"/>',
@@ -22,6 +24,18 @@ const icon = (name) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColo
 // attrs: the button's action attributes, already escaped
 const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class="icon-btn ${cls}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${icon(name)}</button>`;
 
+// Two clicks at one place are one wish: when the page changed in between, the second does not press what has just
+// appeared there. The same button may be pressed twice.
+(() => {
+  const what = (e) => { const c = e.target?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]'); return c ? `${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
+  let last = null;
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || !e.detail) return; // the keyboard's, or a script's
+    const at = { x: e.clientX, y: e.clientY, t: e.timeStamp, what: what(e) }; const was = last; last = at;
+    if (!was || !at.what || at.what === was.what || Math.hypot(at.x - was.x, at.y - was.y) > 6 || !(e.detail > 1 || at.t - was.t < 500)) return;
+    last = { ...at, what: was.what }; e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+})();
 // A confirmation over the window: a question, what it does, and the buttons (each with data-dlg). Resolves with the
 // data-dlg of the button pressed, or null on Esc or a click outside.
 function confirmDialog(html, buttons) {
@@ -32,6 +46,7 @@ function confirmDialog(html, buttons) {
     el.innerHTML = `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true">${html}<div class="row">${buttons.map(([v, label, cls = '']) => `<button type="button" class="btn ${cls}" data-dlg="${esc(v)}">${esc(label)}</button>`).join('')}</div></div></div>`;
     el.onclick = (e) => { const b = e.target.closest('[data-dlg]'); if (b) done(b.dataset.dlg); else if (e.target.classList.contains('scrim')) done(null); };
     document.addEventListener('keydown', key, true);
-    el.querySelector('[data-dlg]:last-child')?.focus();
+    // the keyboard starts on the last button, but never on one that ends or throws away something
+    ([...el.querySelectorAll('[data-dlg]')].reverse().find((b) => !b.classList.contains('danger')) ?? el.querySelector('.dialog'))?.focus();
   });
 }

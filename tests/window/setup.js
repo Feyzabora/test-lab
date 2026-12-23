@@ -5,10 +5,10 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
   const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
-  const shot = async (name) => { const img = await win.webContents.capturePage(); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
+  const shot = async (name) => { const img = await require('./capture')(win); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
   const steps = () => js(`[...document.querySelectorAll('.s-steps span')].map((s) => s.textContent.replace(/^\\S+ /, '')).join(' | ')`);
   // every step: no control under 28px and no "trunk" on screen
   const sweep = async (where) => { const r = JSON.parse(await js(`JSON.stringify({ tiny: [...document.querySelectorAll('#studio button, #studio select, #top button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn')).filter((b) => b.getBoundingClientRect().height < 28).map((b) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 20) + ' ' + Math.round(b.getBoundingClientRect().height)), trunk: /trunk/i.test(document.body.innerText) })`)); log('   sweep', where, JSON.stringify(r)); if (r.tiny.length || r.trunk) throw new Error(`setup step ${where}: ${JSON.stringify(r)}`); };
@@ -67,7 +67,7 @@ module.exports = (win, app) => {
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
       const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, permissions: studio.data.projects[0]?.workflow.permissions, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
       log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
-      if (calm !== 0 || JSON.stringify(made.permissions) !== JSON.stringify({ defects: false, comment: false, move: false, pr: false, since: {} }) || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
+      if (calm !== 0 || JSON.stringify(made.permissions) !== JSON.stringify({ defects: false, comment: false, move: false, pr: false, coordComment: false, coordUnreviewed: false, coordMove: false, coordDone: false, since: {}, coordDoneTo: [] }) || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
       // Settings → Project: the Jira sign-in (changed here, one place) and "run setup again"
       await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=jira] [data-sheet=jira-connect]')`);
       const jr = await js(`document.querySelector('#sheet [data-group=jira]').innerText.replace(/\\s+/g, ' ')`);

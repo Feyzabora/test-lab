@@ -13,7 +13,8 @@ function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? [])
 async function loadStatuses() {
   const p = sheetProject(); if (!p || sheet.statuses?.[p.id]) return;
   const r = await window.lab.studio.jiraDiscover({ site: p.jira.site, email: p.jira.email, projectKey: p.jira.projectKey }).catch(() => null);
-  (sheet.statuses ??= {})[p.id] = (r?.discovery?.statuses ?? r?.statuses ?? []).map((x) => x.name ?? x).filter((n) => n && !(p.practices?.moves?.never ?? []).includes(n));
+  const all = r?.discovery?.statuses ?? r?.statuses ?? []; (sheet.done ??= {})[p.id] = all.filter((x) => x.category === 'done').map((x) => x.name);
+  (sheet.statuses ??= {})[p.id] = all.map((x) => x.name ?? x).filter((n) => n && !(p.practices?.moves?.never ?? []).includes(n));
   if (sheet.mode === 'settings') renderSheet();
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
@@ -134,9 +135,12 @@ function permissionsHtml() {
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits for you.</p>
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
-    <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
+    <h4 id="coord-perms-h">When the coordinator asks</h4>
+    <div data-coord-perms role="group" aria-labelledby="coord-perms-h"><p class="dim">The coordinator never writes to Jira; it asks Test Lab with a file. Off, each request waits for one click on its ticket. On, one that passes the checks goes out, at most 20 in an hour, if it carries the proof only the coordinator's session was given; any other waits for you. It may name any ticket of this Jira project.</p><p class="dim" data-coord-limit>Project runs are kept away from that folder and never get the proof. Still, a run or another program has your rights on this computer: one that searches for the proof could pass as the coordinator. Off is the only setting where nothing goes out without you.</p>
+    ${coordRows(on, 'sheet-perm', sheet.done?.[p.id] ?? null)}</div>
+    <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched, apart from the Done statuses picked for the coordinator.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesJira = (on, practices) => { const alone = [...permWords(on, true, practices), ...coordWords(on)]; return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
 const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
@@ -260,11 +264,23 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet-perm]'); if (!b) return;
   const p = sheetProject(); if (!p || sheet.permBusy) return;
   const action = b.dataset.sheetPerm; sheet.permBusy = true;
-  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: b.getAttribute('aria-pressed') !== 'true' });
+  const on = b.getAttribute('aria-pressed') !== 'true'; let r = await window.lab.studio.savePermission({ pid: p.id, action, on });
+  // turned on: "Done" itself is picked, when Jira has it; the person picks any other
+  if (r.ok && action === 'coordDone' && on) { const first = (sheet.done?.[p.id] ?? []).filter((n) => DONE_FIRST.test(n)); if (first.length) r = await window.lab.studio.savePermission({ pid: p.id, action: 'coordDoneTo', on: first }); }
   sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
   if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
   renderSheet();
   if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
+});
+// a Done status the coordinator may ask for: picked or not
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('#sheet [data-sheet-perm-done]'); if (!b) return;
+  const p = sheetProject(); if (!p || sheet.permBusy) return;
+  const n = b.dataset.sheetPermDone; const was = p.workflow.permissions.coordDoneTo ?? []; sheet.permBusy = true;
+  const r = await window.lab.studio.savePermission({ pid: p.id, action: 'coordDoneTo', on: was.includes(n) ? was.filter((x) => x !== n) : [...was, n] });
+  sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet(); [...document.querySelectorAll('#sheet [data-sheet-perm-done]')].find((x) => x.dataset.sheetPermDone === n)?.focus({ preventScroll: true });
 });
 // "file them as tickets": the project's practice changes, from the next run on
 document.addEventListener('click', async (e) => {

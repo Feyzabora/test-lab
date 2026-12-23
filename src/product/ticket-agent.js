@@ -125,7 +125,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
 
   function start(key, prompt) {
     const o = owner(key);
-    const p = o.project; const desk = pipeline.desk?.(p.id, key) ?? { gate: null, letGo: async () => {} }; // a phone it uses is held for as long as it answers
+    const p = o.project; const desk = pipeline.desk?.(p.id, key) ?? { gate: null, env: {}, letGo: async () => {}, close: async () => {} }; // a phone it uses is held for as long as it answers
     const mine = own.get(key) ?? null;
     const from = mine ? null : latestSession(o.t);
     const s = { key, pid: p.id, handle: null, sessionId: null, busy: true, closed: false, reply: '', done: null, onEvent: null, forkedFrom: from, asked: '', requests: [] };
@@ -139,7 +139,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
     const toRelay = relay ? (k, text, userText) => { const q = relay(k, text, userText); if (q) s.requests.push(q); return q; } : null;
     const reads = [path.join(dataDir, 'projects', p.id), ...transcriptDirs(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), p.repo)];
     s.handle = engine.start({
-      cwd: p.repo, prompt, systemAppend: SYSTEM, model: p.agent.model, budgetUsd: p.agent.budgetUsd > 0 ? Math.min(p.agent.budgetUsd, TURN_CAP_USD) : TURN_CAP_USD, autonomy: p.agent.autonomy, ...authFor(),
+      cwd: p.repo, prompt, systemAppend: SYSTEM, model: p.agent.model, budgetUsd: p.agent.budgetUsd > 0 ? Math.min(p.agent.budgetUsd, TURN_CAP_USD) : TURN_CAP_USD, autonomy: p.agent.autonomy, ...authFor(), env: desk.env ?? {},
       resume: mine ?? from, forkSession: !mine && !!from,
       readDirs: reads,
       // reads without asking only where the ticket's material is; anywhere else goes through the owner's permission prompt
@@ -150,7 +150,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       onEvent: forward, ...(desk.gate ? { onCommand: desk.gate } : {}),
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
     });
-    s.handle.done.then((r) => { s.closed = true; settle(r?.ok === false ? { ok: false, error: r.error, text: s.reply } : { ok: true, stopped: true, text: s.reply }); });
+    s.handle.done.then((r) => { s.closed = true; desk.close?.().catch(() => {}); settle(r?.ok === false ? { ok: false, error: r.error, text: s.reply } : { ok: true, stopped: true, text: s.reply }); });
     sessions.set(key, s);
     return s;
   }

@@ -122,9 +122,9 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   if (only.includes('guided-again') && !only.includes('guided')) only.unshift('guided');
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
+  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'inbox', 'drafts', 'slips', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'guided', 'guided-again', 'guided-phone', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
@@ -140,6 +140,12 @@ function electronBin() {
       const home = path.join(T, 'home-posted'); const pj = 'c0ffee57'; fs.mkdirSync(path.join(home, '.claude', 'jobs', pj), { recursive: true });
       fs.writeFileSync(path.join(home, '.claude', 'jobs', pj, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000057', cwd: repo, name: 'fake loop', state: 'working', needs: 'reply to a Zephyr access check? <b>not bold</b>' }));
       extra.posted = { ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
+    }
+    // the inbox, drafts and slips steps: each its own copy of the project, with a busy day's tickets; a question may be set aside soon
+    if (['inbox', 'drafts', 'slips'].includes(step)) {
+      const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
+      const fx = require('./window/inbox-fixture.js'); fx.issues(jira); fx.seed(to, repo, { twins: step === 'slips' }); extra[step] = { TEST_LAB_USERDATA: to, TEST_LAB_AUTORUN_TIMING: JSON.stringify({ tick: 1000, park: 600_000 }) };
     }
     // the permissions step works on its own copy of the studio step's project
     if (step === 'permissions') {
@@ -180,6 +186,12 @@ function electronBin() {
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
+    // it quit with a run's question open: that data, as it is, for the restart step
+    if (step === 'studio' && fs.existsSync(path.join(T, 'userdata', 'projects'))) {
+      const to = path.join(T, 'userdata-restart'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (x) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(x)) || x === path.join(T, 'userdata') }); extra.restart = { TEST_LAB_USERDATA: to };
+    }
+    // the steps share the first one's data: none starts with a question another left open
+    if (fs.existsSync(path.join(T, 'userdata', 'projects'))) for (const pid of fs.readdirSync(path.join(T, 'userdata', 'projects'))) { const f = path.join(T, 'userdata', 'projects', pid, 'state.json'); if (!fs.existsSync(f)) continue; const st = JSON.parse(fs.readFileSync(f, 'utf8')); for (const t of Object.values(st.tickets ?? {})) if (['running', 'needs-you'].includes(t.state)) { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } fs.writeFileSync(f, JSON.stringify(st)); }
     if (step === 'auto-run') for (const [k, v] of Object.entries(asWas)) Object.assign(jira.issues[k].fields, v);
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
     console.log(`— ${step}\n${lines.join('\n')}`);

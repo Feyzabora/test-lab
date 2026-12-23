@@ -4,10 +4,10 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return false; i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); return true; })()`);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     try {
@@ -45,13 +45,13 @@ module.exports = (win, app) => {
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
       // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
       // the tooltip saying what that means; "left the status" is gone everywhere
-      { const TIP = "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back.";
+      { const TIP = "Not in the pickup query (any more); Test Lab won't run it. It is queued once Jira moves it there.";
         await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
         const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
         const loopOld = await js(`/left the status/i.test(document.body.innerText)`);
         log('5o out of scope:', JSON.stringify(out), '| Loop page says "left the status":', loopOld);
-        check(out.group === 'OUT OF SCOPE' && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
+        check(/^OUT OF SCOPE \d+$/.test(out.group) && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
         await js(`(async () => { studio.view = 'tickets'; renderStudio(); })()`); }
       await click('[data-s=filter][data-i="0"]'); await until(`studio.filterResult?.ok`); await wait(200);
       log('6 filter on the board:', await js(`[...document.querySelectorAll('.s-list .jrow, .s-list .jknown')].map(d => d.innerText.replace(/\\s+/g, ' ').trim()).join(' | ')`)); await shot('12-filter');

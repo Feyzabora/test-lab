@@ -11,7 +11,7 @@ const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
-const { createGithub } = require('./github');
+const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 
@@ -30,14 +30,14 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {} }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onTaken = () => {}, onAutoRun = () => {}, onRequest = () => {}, coordPrivate = () => [] }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }];
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }];
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -54,9 +54,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
+  // with a stand-in Jira (checks) nothing outside is asked
+  const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
+  const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onRequest, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onTaken, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -151,9 +155,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine', on }. Nothing that waits is sent by it.
+  // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }. Nothing that waits is sent by it.
+  // coordDoneTo takes the Done statuses the person picked: { pid, action: 'coordDoneTo', on: ['Done'] }
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    if (action === 'coordDoneTo' && Array.isArray(on)) { const d = projects.setPermissions(p.id, { coordDoneTo: on }); if (!d.ok) return d; onProjectsChanged(); return { ok: true, project: pub(d.project) }; }
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, { [action]: on });
     if (!r.ok) return r;
@@ -209,6 +215,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
+  // the click on something the coordinator asked for: { approve, sha, to } (what was shown, and a move's target status)
+  ipcMain.handle('studio-request-decide', P((pid, key, id, o) => pipeline.decideRequest(pid, String(key), String(id), { approve: o?.approve === true, sha: String(o?.sha ?? ''), to: o?.to == null ? null : String(o.to) })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
@@ -216,6 +224,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
   ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
   ipcMain.handle('studio-dequeue', P((pid, key) => pipeline.dequeue(pid, String(key))));
+  // "Test this": nothing is put in the queue when runs cannot start at all on this computer; the reason is said
+  ipcMain.handle('studio-ask', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return /^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.ask(pid, String(key)) : { ok: false, error: 'That is not a ticket key' }; }));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
@@ -223,7 +233,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
   const ticketAgents = createTicketAgents({ engine, pipeline, projects, protect, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
-  return { projects, pipeline, jiraFor, ticketAgents, achillesVersion: () => achilles.current().version ?? null, close: () => { ticketAgents.close(); pipeline.close(); } };
+  return { projects, pipeline, vault, protect, jiraFor, ticketAgents, achillesVersion: () => achilles.current().version ?? null, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
 module.exports = { setupProduct, tokenName };

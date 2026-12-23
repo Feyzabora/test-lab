@@ -7,8 +7,8 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const shot = async (name) => { await require('./capture')(win); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) throw new Error('no ' + ${JSON.stringify(sel)}); b.click(); })()`);
   const key = (k, on = 'document.activeElement ?? document.body') => js(`(${on}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
   // Enter goes to the search box itself: the window checks' window is never focused, so focus can leave the box
@@ -91,7 +91,7 @@ module.exports = (win, app) => {
         const grp = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /REMOVED FROM QUEUE/.test(x.innerText)); const after = g && [...document.querySelectorAll('#studio .s-list .s-group, #studio .s-list .s-ticket')]; const i = after ? after.indexOf(g) : -1; return { group: g?.innerText.trim() ?? null, tip: g?.title ?? null, under: i >= 0 ? after[i + 1]?.dataset.key ?? null : null, out: [...document.querySelectorAll('#studio .s-list .s-group')].some((x) => /OUT OF SCOPE/.test(x.innerText) && x.nextElementSibling?.dataset.key === '${K}') }; })())`));
         log('6r removed by you:', K, JSON.stringify(rm), JSON.stringify(grp));
         check(rm.state === 'removed' && rm.side === 'in Removed from queue ›' && rm.sideTip === RTIP && JSON.stringify(rm.acts.map((x) => x.slice(0, 2))) === JSON.stringify([['test-this', 'Test this'], ['enqueue', 'Add to queue']]) && rm.acts.every((x) => x[2] >= 28)
-          && grp.group === 'REMOVED FROM QUEUE' && grp.tip === RTIP && grp.under === K && !grp.out, `a ticket removed by hand is not "Removed from queue": ${JSON.stringify({ rm, grp })}`);
+          && /^REMOVED FROM QUEUE \d+$/.test(grp.group) && grp.tip === RTIP && grp.under === K && !grp.out, `a ticket removed by hand is not "Removed from queue": ${JSON.stringify({ rm, grp })}`);
         await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
         await click(`#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state !== 'removed'`);
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));

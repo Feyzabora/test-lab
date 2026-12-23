@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const KINDS = [
   { id: 'needs-you', label: 'A run is waiting for your answer', hint: 'after a minute without an answer' },
-  { id: 'approval', label: 'A draft is ready for your approval', hint: 'a run finished, or the assistant proposed a bug' },
+  { id: 'approval', label: 'A draft is ready for your approval', hint: 'a run finished, the assistant proposed a bug, or the coordinator asks for a comment or a move' },
   { id: 'alone', label: 'Test Lab filed, commented or moved on its own', hint: 'only what you allowed in Permissions' },
   { id: 'unfinished', label: "A run didn't finish", hint: 'it failed or Test Lab was closed while it ran' },
   { id: 'post-failed', label: 'Posting to Jira or GitHub failed', hint: 'the draft waits again' },

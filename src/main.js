@@ -228,7 +228,11 @@ const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFo
 function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
-const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+const argsFor = (stopped, request = null, proof = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request, proof }); };
+// what the coordinator asks for in Jira carries a proof only its session has (coordinator.js createProofs)
+let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
+// what no run and no ticket assistant touches: the exchange folder, where it was before, and the coordinator's own transcript
+function coordPrivate() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return coord.privateOf({ dir: coordDir(), legacy: legacyCoordDir, coordinator: c, claudeHome: (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME ? path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude') : null) ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude') }); }
 // Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
 const leaseDir = () => coordDir() ?? legacyCoordDir;
 // which projects run by themselves, for the coordinator to know (never read back)
@@ -265,7 +269,7 @@ function writeHolds() {
 // so a switch changed in Settings reaches it at once.
 function writePermissions(dir = coordDir()) {
   if (!dir || !product || !fs.existsSync(dir)) return;
-  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr, proposedBugs: m.defects && m.proposed !== false } }; })); } catch { /* next tick */ }
+  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => coord.permissionEntry(x, permissionText(x)))); } catch { /* next tick */ }
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
@@ -279,10 +283,11 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
-  ensuring = true;
+  ensuring = true; const proof = c?.owned === false ? null : proofsOf().next();
   try {
     migrateCoordDir(); ensureCoordDir(); writeHolds();
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request, proof?.value) });
+    if (r.ok) proof?.keep();
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) { startProblem = null; if (c?.owned !== false) teller?.started(r.job ?? c?.job); } // one started outside Test Lab goes on without these rules: it is told
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
@@ -437,7 +442,20 @@ async function proposeFor(key, input, when) {
   for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
-function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ }); } }
+// A comment or a status move the coordinator asks for: only on a ticket of a project's Jira project, known here or not, checked and sent by the
+// pipeline (src/product/requests.js). The outcome is written beside the request, again when the owner decides.
+const JIRA_REQUESTS = 'jira-requests';
+async function requestFor(key, input, when) {
+  const all = product?.projects.all().projects ?? []; const p = all.find((x) => product.pipeline.status(x.id).tickets.some((t) => t.key === key)) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`));
+  if (p) return product.pipeline.request(p.id, key, input, when);
+  const error = `${key} is not in the Jira project of a Test Lab project on this computer.`; product?.pipeline.requestRefused(null, key, error); return { ok: false, error };
+}
+const requestDecided = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out)); };
+function takeProposals() {
+  const d = coordDir(); if (!d) return;
+  coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ });
+  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { proven: (p) => proofsOf().ok(p), refused: (name, error) => product?.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ });
+}
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
 // with the owner's own message attached here (not by the model), and is sent only when the owner clicks send.
@@ -655,7 +673,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onTaken: () => writeHolds(), onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
   teller = shared.createTeller({ file: path.join(app.getPath('userData'), 'coordinator-told.json'), send: (sessionId, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId, text }) });
   // "let the coordinator set this up": offered only while the coordinator is used (kept running, or running)
   const coordUp = async () => { const c = coordination(model).coordinator; return !!c && !!(await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); };

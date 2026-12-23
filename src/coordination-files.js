@@ -22,12 +22,12 @@ function appendEvent(dir, e) {
   } catch { return false; }
 }
 
-const VERSION = 1; // of the rules: a running coordinator is told again when they change
+const VERSION = 2; // of the rules: a running coordinator is told again when they change
 function rules(dir) {
   const cmd = `node ${path.join(dir, COMMAND)}`;
   return [
-    `- Phones: one phone, one holder. Test Lab's runs and you share the phones on this computer through ${path.join(dir, FILE)}, keyed by udid: {"<udid>": {"holder": "<project run id>" or "coordinator", "ticket", "since", "heartbeat"}}. Before anything that touches a phone or emulator (adb, an Appium or wdio session, a device test, also by a subagent), take it; keep the heartbeat while you use it; release it when you are done, also after a failure. Never use a phone somebody else holds: wait, or do work that needs no phone. A lease ends after 10 minutes without a heartbeat; if yours ended, stop using the phone and take it again first.`,
-    `  Use the command, never edit the file: "${cmd} take <udid> <ticket>" (exit code 0: it is yours; 1: refused, with the reason), "${cmd} beat <udid>" at least every 5 minutes, "${cmd} release <udid>", "${cmd} status". Simplest for one command: "${cmd} hold <udid> <ticket> -- <command>" takes the phone, keeps the heartbeat and releases it at the end. A file that cannot be read counts as in use: tell the owner, do not repair it by guessing.`,
+    `- Phones: one phone, one holder. Test Lab's runs and you share the phones on this computer through ${path.join(dir, FILE)}, keyed by udid: {"<udid>": {"holder": "<project run id>" or "coordinator:<token>", "ticket", "since", "heartbeat"}}. Before anything that touches a phone or emulator (adb, an Appium or wdio session, a device test, also by a subagent), take it; keep the heartbeat while you use it; release it when you are done, also after a failure. Never use a phone somebody else holds: wait, or do work that needs no phone. That goes for your own agents too: each agent takes the phone it uses itself, under its own token, and lets go of no other. A lease ends after 10 minutes without a heartbeat; if yours ended, stop using the phone and take it again first.`,
+    `  Use the command, never edit the file: "${cmd} take <udid> <ticket>" (exit code 0: it is yours, and it prints a token; 1: refused, with the reason), "${cmd} beat <udid> <token>" at least every 5 minutes, "${cmd} release <udid> <token>", "${cmd} status". Simplest for one command: "${cmd} hold <udid> <ticket> -- <command>" takes the phone, keeps the heartbeat, stops the command when the phone is lost, and releases it at the end (no token needed). A file that cannot be read counts as in use: tell the owner, do not repair it by guessing.`,
     `- ${path.join(dir, 'auto-run.json')} says per project whether auto-run is on, and by whom: "Test Lab" starts and continues the runs itself, "coordinator" is the ticket watcher of the coordinator's session. It is information only; the owner switches it in Test Lab.`,
     `- ${path.join(dir, 'events.jsonl')} gets one line whenever a Test Lab run lets go of a ticket or a phone ({at, type: "ticket-released" or "device-released", key or udid, project, reason}). When you wait for one, watch that file instead of asking, then take the phone (or read the held tickets) as always: the line is news, not a reservation.`,
   ].join('\n');
@@ -45,7 +45,7 @@ function createTeller({ file, send, now = Date.now, again = 5 * 60e3 }) {
     started: (job) => { if (job) know(`job:${job}`); },
     async tell(c, dir) {
       if (!c?.sessionId || !dir || busy || now() < next) return false; const l = load(); if (l.includes(`session:${c.sessionId}`) || (c.job && l.includes(`job:${c.job}`))) return false;
-      busy = true; try { const r = await send(c.sessionId, `Test Lab was updated. These rules now hold for you as well, beside those you were started with:\n${rules(dir)}\nIf you use a phone right now, take it first ("take"), then go on. No reply is needed.`); if (r?.ok) { know(`session:${c.sessionId}`); return true; } next = now() + again; return false; } catch { next = now() + again; return false; } finally { busy = false; }
+      busy = true; try { const r = await send(c.sessionId, `Test Lab was updated. These rules now hold for you as well, beside those you were started with:\n${rules(dir)}\nIf you use a phone right now, take it first ("take"), then go on; a phone you took before this message is refreshed and released without a token. No reply is needed.`); if (r?.ok) { know(`session:${c.sessionId}`); return true; } next = now() + again; return false; } catch { next = now() + again; return false; } finally { busy = false; }
     },
   };
 }
