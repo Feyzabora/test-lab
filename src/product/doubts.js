@@ -35,6 +35,7 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
     const fit = (x) => about(bug.title, x === r ? j : readJson(x.file)); const mine = fit(r);
     if (mine < ABOUT) return `The confirmation of ${n} is about something else: "${r.title.slice(0, 160)}".`;
     const better = records.find((x) => x !== r && !early(x) && !late(x) && fit(x) > mine); if (better) return `The confirmation of ${defectNo(better.id) ?? better.id} fits this bug better than that of ${n}, which it names.`;
+    const open = unsettled(j); if (open) return `The confirmation of ${n} contradicts itself: its verdict is "bug", but ${open}.`;
     if (!files.length) return `The confirmation of ${n} names no evidence.`;
     const gone = files.filter((f) => !fs.existsSync(path.resolve(repo, f))); if (gone.length) return `Its evidence is not there: ${gone.map(base).join(', ')}.`;
     const said = `${bug.title} ${bug.body}`; const lost = refused.filter((x) => files.some((f) => base(f) === base(x.name)) || said.includes(base(x.name)));
@@ -51,6 +52,39 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
   };
   return (bug) => unconfirmed(bug) ?? text(bug);
 }
+// A record with the verdict "bug" that itself says the bug is not settled: by its fields first, then by its words, which
+// can only add a wait. A cause that may be the account, the data or the environment stays open until the record shows
+// that another one was tried or that it was ruled out; how often the failure was seen says nothing about that. The
+// product's own words are not the record's: "unconfirmed" counts only where the record speaks of the cause or what is next.
+const OUTSIDE = '(?:accounts?|users?|buyers?|test[ -]?data|seed(?:ed)?[ -]data|data ?sets?|environments?|sandbox|staging)';
+const OTHER = '(?:second|other|another|different|fresh|new|spare)';
+const IN_DOUBT = /\bunconfirmed\b|\b(?:not|never) (?:yet |been |independently )*(?:confirmed|verified|proven|settled)\b|\binconclusive\b/i;
+const UNTRIED = new RegExp([`\\bno ${OTHER} (?:[\\w-]+ ){0,3}${OUTSIDE}\\b`, `\\b(?:confirm|re-?test|verify|re-?check|repeat|try|check)\\b (?:[\\w-]+ ){0,3}(?:with|on|using) (?:an?|another|the ${OTHER})\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:could not|couldn't|cannot|can't|was not|were not|not|never) (?:be |been )?(?:tested|tried|checked|test|try|check|ruled out|rule out)\\b[^.;]{0,60}\\b${OUTSIDE}\\b`].join('|'), 'i');
+const TRIED = new RegExp([`\\b${OUTSIDE}\\b[^.;]{0,60}\\b(?:ruled out|excluded|not the cause)\\b`, `\\b(?:ruled out|excluded)\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:same|also|too|again|reproduce[sd]?|fail(?:s|ed)?)\\b[^.;]{0,60}\\b(?:with|on|for|using) (?:an? |the )?${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b`, `\\b${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b[^.;]{0,30}\\b(?:same|also|too|reproduce[sd]?|fail(?:s|ed)?|shows?|gives?)\\b`].join('|'), 'i');
+const MAYBE_OUTSIDE = new RegExp(`\\b(?:likely|probably|possibly|perhaps|presumably|suspect(?:ed|s)?|may be|might be|may have|might have|could be|appears to be|seems to be)\\b[^.;]{0,140}\\b${OUTSIDE}\\b`, 'i');
+const OUTSIDE_LAYER = /\btest[ -]?data\b|\baccounts?\b|\bbuyer\b|\benvironment\b/i;
+function unsettled(j) {
+  const str = (x) => (typeof x === 'string' ? x : ''); const causes = (Array.isArray(j['root-cause']) ? j['root-cause'] : [j['root-cause']]).map((c) => (typeof c === 'string' ? { explanation: c } : c)).filter((c) => c && typeof c === 'object');
+  const soft = (x) => x.confirmed === false || [x.status, x.confidence, x.certainty].some((v) => /^\s*(?:unconfirmed|suspected|unknown|unverified|inferred|assumed|low)\s*$/i.test(str(v)));
+  if (j.reproduction?.observed === 0) return 'it was never seen in the check';
+  if (j.handover?.status === 'blocked' || j['blocked-reason']) return 'the check was handed back as blocked';
+  if (soft(j)) return 'its own fields say it is not confirmed';
+  if (causes.some(soft)) return 'its cause is marked as not confirmed';
+  const cause = causes.map((c) => `${str(c.explanation)}.`).join(' '); const next = str(j.handover?.['next-action']); const varied = `${str(j.reproduction?.varied)}. ${str(j['varied-data'])}`;
+  const quote = (re, text) => `"${(text.split(/(?<=[.;])\s+/).find((x) => re.test(x)) ?? re.exec(text)[0]).trim().slice(0, 200)}"`;
+  for (const [re, text] of [[IN_DOUBT, `${cause} ${next}`], [UNTRIED, `${cause} ${next}. ${varied}`]]) if (re.test(text)) return `it says ${quote(re, text)}`;
+  if (TRIED.test(`${varied}. ${cause} ${str(j.summary)}`)) return null;
+  const at = causes.find((c) => OUTSIDE_LAYER.test(str(c.layer))); if (at) return `it puts the cause in "${at.layer.slice(0, 80)}" and does not show that another one was tried`;
+  const why = `${cause} ${str(j.summary)}. ${next}`; return MAYBE_OUTSIDE.test(why) ? `the cause may lie outside the product, and it does not show that this was ruled out: ${quote(MAYBE_OUTSIDE, why)}` : null;
+}
+// What a defect's record says, to recognise the defect under another title; '' when there is none.
+function recordOf({ repo, key }, n) {
+  const r = n ? [...readDefects([repo]).values()].find((x) => x.ticketKey === key && defectNo(x.id) === n) : null; const j = r ? readJson(r.file) : null; if (!j) return '';
+  const causes = Array.isArray(j['root-cause']) ? j['root-cause'] : []; const steps = Array.isArray(j.steps) ? j.steps : [j.steps];
+  return [j.summary, j.claim, j.question, j.actual, j.expected, ...steps, ...causes.flatMap((c) => [c?.location, c?.explanation])].filter((x) => typeof x === 'string').join(' ');
+}
+// A title whose words the record has, three in four, is that defect. A title of a few words would fit anything.
+const tellsOf = (record, title) => { const w = wordsOf(title); return !!record && w.length >= 4 && share(w, record) >= NEAR; };
 // Steps: a list, or a "steps" / "to reproduce" line with something after it that is not the next heading.
 const hasSteps = (body) => /^\s*(?:\d+[.)]|[-*•])\s+\S/m.test(body) || /(?:\bsteps?\b[^\n:]*|\breproduc\w*\b[^\n:]*)(?::\**|\n)\s*(?!\**(?:expected|actual)\b)\S/i.test(body) || /\b(?:to reproduce|repro(?:duction)?)\b[ ,]+\w+/i.test(body);
 const ABOUT = 0.5;
@@ -81,16 +115,17 @@ function nearQuery(words) {
 }
 // Why this bug may be in Jira already, or null. not: keys filed from this very draft (its other bugs). Not being able to
 // tell is a reason too.
-async function duplicateDoubt(jira, { project, key, title, not = [] }) {
+// record: what the bug's defect record says, to find it on this ticket under another title.
+async function duplicateDoubt(jira, { project, key, title, record = '', not = [] }) {
   const words = wordsOf(title); if (!words.length) return 'Jira could not be searched for a bug like this one: its title has no words to search for.';
   try {
     const say = (i, where) => `Possibly a duplicate of ${i.key} "${i.summary}" (${i.status ?? 'no status'})${where}.`; const other = (i) => !not.includes(i.key);
     const near = (await jira.searchAll(`project = "${project}" AND statusCategory != Done AND (${nearQuery(words)}) ORDER BY created DESC`)).filter(other).find((i) => share(words, i.summary) >= NEAR);
     if (near) return say(near, '');
     // one on this ticket already, open or closed, needs less to be the same defect
-    const here = (await jira.searchAll(`issue in linkedIssues("${key}") OR parent = "${key}"`)).filter(other).find((i) => share(words, i.summary) >= 0.5);
+    const here = (await jira.searchAll(`issue in linkedIssues("${key}") OR parent = "${key}"`)).filter(other).find((i) => share(words, i.summary) >= 0.5 || (!/story|epic/i.test(i.type ?? '') && tellsOf(record, i.summary)));
     return here ? say(here, `, already on ${key}`) : null;
   } catch (err) { return `Jira could not be searched for a bug like this one: ${err?.message ?? err}.`; }
 }
 
-module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, nearQuery };
+module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, nearQuery, recordOf, tellsOf };
