@@ -261,6 +261,10 @@ Where it is kept: `coordinator-settings.json` in Test Lab's data folder (`keepRu
 
 Test Lab tells you, once per event, when a run has waited a minute for your answer, a draft (or a bug the assistant proposed) is ready for your approval, a run did not finish, posting to Jira or GitHub failed, the QA coordinator stopped or needs your OK, and when Achilles was updated. Clicking a notification opens that ticket in Projects, or the console for the coordinator. Each kind can be switched off in Settings → Notifications (all are on by default; kept in `notifications.json` in Test Lab's data folder).
 
+**This computer.** Every five minutes Test Lab looks at five things: free disk (a line under 50 GB, red under 25 GB), the last good Jira check while auto-run is on (red after three missed checks or a refused token), something waiting for your answer for over two hours, the phone and Appium while a phone ticket waits, and the last Time Machine backup (red after 48 hours). What is wrong is one line in the header with what to do, and one notification when it turns red; it never stops a run. Settings → This computer lists all five; "known: quiet for a week" silences one. While auto-run is on, a run is in progress or a phone is in use, Test Lab keeps the Mac from going to sleep by itself, on battery too; the screen may go dark, and closing the lid still sleeps.
+
+Test Lab cannot say that it is not running itself. `sh scripts/watchdog.sh install` adds a small launch agent that says "Test Lab is not running while auto-run is on", once; `uninstall` removes it. Nothing installs it for you.
+
 macOS decides whether an app may notify and does not tell the app. "send a test notification" in Settings shows what macOS did with one: taken (if you still saw nothing, notifications for Test Lab are off or a Focus mode is on), refused, or no answer. "open System Settings → Notifications → Test Lab" opens that pane.
 
 In development the app runs from Electron's own bundle, which `scripts/dev-name.js` (run at install and before `npm start`) renames to "Test Lab" and gives its own bundle id, `com.civitas-cerebrum.testlab.dev`, re-signing it ad hoc so its signature covers the change. macOS then lists, asks about and remembers notifications for Test Lab itself instead of the shared `com.github.Electron`. Anything that knew the app by its old id needs it again: macOS asks once for notification permission, and a tool that was given access to the app by bundle id (computer use, for example) needs that access again for `com.civitas-cerebrum.testlab.dev`. The window checks' headless clone of the bundle gets yet another id, `com.civitas-cerebrum.testlab.windowcheck`, so a test run never registers as your Test Lab, and its notifications are recorded, never shown.
@@ -327,6 +331,8 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | `TEST_LAB_COORDINATOR_JOB` | Treat this Claude Code job as the loop's coordinator (unpackaged only). |
 | `TEST_LAB_SESSIONS_HOME` | Read Claude Code's background sessions from this folder instead of the home folder (unpackaged only). |
 | `TEST_LAB_BIN_DRY`, `TEST_LAB_ELECTRON_DIR`, `TEST_LAB_PTY_DIR` | Product checks: `bin/test-lab.js` runs its setup step (app name and id, terminal helper) on these stand-in folders and stops before starting Electron. |
+| `TEST_LAB_SETUP_FACTS`, `TEST_LAB_SETUP_MS` | Window checks: a file with what the check of this computer finds (`{ disk, backup, appium }`), and how often it looks. |
+| `TEST_LAB_KEEP=1` | Checks keep their temp folder (screenshots) after a pass; else a pass leaves nothing and the last three failures stay. |
 | `TEST_LAB_NOTIFY_FAIL` | Window checks: the recorded notifications report this refusal instead of being taken. |
 | `TEST_LAB_HEALTH_MS` | Check the coordinator this often instead of every 20 seconds (unpackaged only; the window checks). |
 

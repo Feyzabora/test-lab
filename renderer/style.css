@@ -774,3 +774,5 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
 .s-bug > summary:has(.s-bug-hold) .grow { display: none; }
 .s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }
+/* Settings → This computer: a line of any length stays in its column */
+#setup-health .frow2 { margin: 0; flex-wrap: wrap; } #setup-health .frow2 > span { flex: 0 1 auto; min-width: 0; text-align: left; }

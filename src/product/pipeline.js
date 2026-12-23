@@ -1356,6 +1356,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t), ...(t.state === 'queued' ? { turn: turnOf(pid, t, line, co, on, slot) } : {}), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     auto: (pid) => autoOf(projects.get(pid)),
+    // the first waiting ticket that needs a phone: { key, phone: whether one is connected }, or null (for src/health.js)
+    async phoneWait(pid) {
+      const project = projects.get(pid); if (!project || !phones.on()) return null; const on = autoOn(pid);
+      for (const t of Object.values(load(pid).tickets)) { if (t.state !== 'queued' || !(on || t.asked)) continue; const need = needFor(project, t, stageOf(project, t.stage ?? 'main')); if (need) return { key: t.key, phone: !phones.off(need.phones, await phones.adb()) }; }
+      return null;
+    },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); try { onAutoRun(pid, !!on); } catch { /* information only */ } if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
     send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },

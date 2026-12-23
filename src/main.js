@@ -23,6 +23,7 @@ const { ticketContext } = require('./product/ticket');
 const os = require('node:os');
 const loop = require('./loop');
 const { createKeepAwake, workNow } = require('./keep-awake');
+const fit = require('./health');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -113,6 +114,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
 let lastHealth = null;
 let needSince = 0; let needTold = false; // a wait is announced once it has lasted a minute
 let awake = null; // src/keep-awake.js
+let fitness = null; // src/health.js: is this computer fit for testing
 let notifier = null; // src/notify.js: one notification per event, per-kind switches in Settings
 let coordWasUp = null; // the coordinator was running at the last check (to tell when it stops)
 // In window checks notifications are recorded, never shown: a stand-in that says "shown" (or "failed" when
@@ -125,6 +127,24 @@ function harnessNotification() {
     constructor(o) { super(); this.title = o.title; this.body = o.body; }
     show() { global.testLabNotifications.push(this); setTimeout(() => (process.env.TEST_LAB_NOTIFY_FAIL ? this.emit('failed', {}, process.env.TEST_LAB_NOTIFY_FAIL) : this.emit('show')), 50); }
   };
+}
+// The five-point check of this computer: every five minutes, beside the runs and never in their way. Window checks say
+// what it finds (TEST_LAB_SETUP_FACTS, a file: { disk, backup, appium }); without that all is well there.
+let alive = null; // for the watchdog outside the app
+function tellAlive() { if (product) alive?.write((product.projects.all().projects ?? []).some((p) => { const co = product.pipeline.auto(p.id); return co ? co.on : product.pipeline.isOn(p.id); })).catch(() => {}); }
+function startFitness() {
+  const data = app.getPath('userData'); alive = fit.createAlive({ file: path.join(data, 'alive.txt') });
+  const said = () => { let j = {}; try { j = JSON.parse(fs.readFileSync(process.env.TEST_LAB_SETUP_FACTS, 'utf8')); } catch { /* all is well */ } return { disk: { freeGb: 500 }, backup: { at: Date.now() }, appium: true, ...j }; };
+  const facts = async () => {
+    const s = HARNESS ? said() : { disk: await fit.diskFacts(data), backup: await fit.backupFacts() };
+    let co = null; try { const h = loopStatus(); co = { ...h.own, name: h.coordinator?.name }; } catch { /* no model yet */ }
+    return { disk: s.disk, backup: s.backup, ...(await fit.workFacts({ projects: product.projects.all().projects ?? [], pipeline: product.pipeline, coordinator: co, appium: HARNESS ? async () => s.appium : fit.appiumUp })) };
+  };
+  const everyMs = !app.isPackaged && Number(process.env.TEST_LAB_SETUP_MS) >= 200 ? Number(process.env.TEST_LAB_SETUP_MS) : fit.EVERY;
+  fitness = fit.createHealth({ file: path.join(data, 'health.json'), facts, everyMs, notify: (ev) => notifier.event(ev), onChange: () => { if (win && !win.webContents.isDestroyed()) win.webContents.send('setup-health'); } });
+  const look = () => { tellAlive(); fitness.check().catch(() => { /* the next look */ }); };
+  setTimeout(look, Math.min(everyMs, 20_000)); setInterval(look, everyMs); tellAlive();
+  ipcMain.handle('setup-health', () => fitness.state()); ipcMain.handle('setup-known', (_e, id, on) => fitness.known(String(id), !!on));
 }
 // Clicking a notification opens what it is about
 function openTarget(target) {
@@ -150,7 +170,7 @@ function loopStatus() {
   // the coordinator's own problem (a folder to trust, a failed start) is kept whatever status is shown
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
-  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
+  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, at: h.at ?? null };
   return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: co.coordinator?.owned === false ? !!co.coordinator.watching && !!running?.has(co.coordinator.job) : !!pr.watcher, attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
@@ -673,10 +693,11 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onTaken: () => { writeHolds(); awake?.update(); }, onRelease, onAutoRun: () => { writeAutoRun(); awake?.update(); }, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onTaken: () => { writeHolds(); awake?.update(); }, onRelease, onAutoRun: () => { writeAutoRun(); awake?.update(); tellAlive(); }, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
   // awake while there is work; asked again every few seconds, so whatever ended is noticed
   awake = createKeepAwake({ blocker: powerSaveBlocker, work: () => workNow({ projects: product.projects.all().projects ?? [], pipeline: product.pipeline, leaseDir: leaseDir() }) });
   awake.update(); setInterval(() => awake.update(), 5000);
+  startFitness();
   teller = shared.createTeller({ file: path.join(app.getPath('userData'), 'coordinator-told.json'), send: (sessionId, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId, text }) });
   protocol.handle('lab', handle);
   jira = createJira({
