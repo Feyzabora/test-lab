@@ -2,13 +2,14 @@
 // list's reasons, ages, counts and order; the header's links; answering on the ticket; why a queued ticket waits and what
 // "Test this" does. Everything the person would do is real mouse and key input to the window, and every click is counted.
 const fs = require('node:fs'); const path = require('node:path');
+const { capture } = require('./capture.js');
 module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
   const check = (ok, what) => { if (!ok) throw new Error(typeof what === 'string' ? what : JSON.stringify(what)); };
   const until = async (fn, why, ms = 15_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await (typeof fn === 'string' ? js(fn) : fn()); if (v) return v; await wait(60); } throw new Error(`timed out: ${why ?? fn}`); };
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `inbox-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const shot = async (name) => { await capture(win); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `inbox-${name}.png`), (await capture(win)).toPNG()); };
   let clicks = 0; let keys = 0;
   // a real click in the middle of what is seen of the element; it has to be in view and on top
   const click = async (sel) => {
