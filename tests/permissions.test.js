@@ -226,6 +226,9 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     createEngine({ pluginPath: '/tmp/plugin', sdk }).start({ cwd: L.dir, prompt: 'x', protect: [`${L.dir}/projects.json`, `${L.dir}/vault.json`, { under: `${L.dir}/projects`, name: 'state.json' }], onEvent: () => {}, onTurnEnd: async () => null }).stop(); await wait(50);
     const hook = o.hooks.PreToolUse.find((x) => /Write/.test(x.matcher) && /Edit/.test(x.matcher)).hooks[0]; const denied = async (f) => (await hook({ tool_input: { file_path: f } }))?.hookSpecificOutput?.permissionDecision === 'deny';
     for (const f of [`${L.dir}/projects.json`, 'projects.json', `${L.dir}/vault.json`, `${L.dir}/projects/p1/state.json`]) assert(await denied(f), f); for (const f of [`${L.dir}/projects/p1/notes.md`, `${L.dir}/other.json`]) assert(!(await denied(f)), f);
+    // a check that fails must refuse: onFailure is the SDK's name for it, and an option it does not know is dropped without a word (tests/runtime-hooks.js proves it in the runtime)
+    let all; createEngine({ pluginPath: '/tmp/plugin', sdk: () => ({ query: (q) => { all = q.options; return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } }) }).start({ cwd: L.dir, prompt: 'x', protect: ['x'], readRoots: [L.dir], onCommand: async () => null, onEvent: () => {}, onTurnEnd: async () => null }).stop(); await wait(50);
+    assert.equal(all.hooks.PreToolUse.length, 4); for (const m of all.hooks.PreToolUse) { assert.equal(m.onFailure, 'block', m.matcher); assert(m.timeout > 0); assert.deepEqual(Object.keys(m).filter((k) => !['matcher', 'hooks', 'timeout', 'onFailure'].includes(k)), []); }
     console.log('P8 the run, the assistant (with every message) and the coordinator (its file) are told the setting as it is; no session edits Test Lab\'s files');
   }
   // P9 what waits although its switch is on: a bug nobody confirmed, evidence that is not there, a possible duplicate. Each
