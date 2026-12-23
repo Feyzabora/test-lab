@@ -1,5 +1,6 @@
 // Jira actions the coordinator asks Test Lab for: a comment, a status move, or a comment and the move that follows it, on
-// one ticket of a project. The request is a file any program on this computer could have written, so it is data: only its
+// one ticket of a project. The request is a file any program on this computer could have written, so it is data (and without the
+// coordinator's proof it always waits for the person): only its
 // own few fields are read, everything about it is checked here, and nothing in it can approve it, change a switch or name
 // another project. Test Lab sends it with its own Jira client, either after the person's click on exactly what they saw
 // (fingerprint), or without a click where the project's coordinator switches allow it and no check finds anything. A move
@@ -23,6 +24,7 @@ const CLICK_WITHIN = 7 * DAY; // one that waited longer is not sent any more
 const IDS_KEPT = 90 * DAY;
 const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
 const NOT_A_BUG = /^\s*(?:[✓✗⊘]\s*)?(?:\*\*)?not a bug(?::\*\*|\*\*:|:)\s*\S/i; // a coordinator's answer to a bug ticket
+const UNPROVEN = 'It does not show that the coordinator Test Lab started wrote it, so any program on this computer may have. Restart the coordinator in the console if it was running before Test Lab was updated; one started outside Test Lab always needs your click.';
 const LEADS = /^The comment does not open with its verdict line/;
 
 // The mark a review leaves next to a file: <file>.reviewed.json, { "reviewed": true, "sha256": "<of the file>" }.
@@ -40,7 +42,7 @@ const partsOf = (r) => [...(r.text != null ? [{ kind: 'comment', text: r.text }]
 const wentIn = (r, w) => (r.writes ?? []).some((x) => x.ok && slotOf(x) === slotOf(w));
 const allWent = (r) => partsOf(r).every((w) => wentIn(r, w));
 
-function createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, busy = () => null, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
+function createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, busy = () => null, landedMs = 45e3, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
   const maskFor = (project) => masker(secretsOf(project));
   // what is shown or kept beside the request itself: no value the secrets check finds stays in it
   const hideFor = (project) => { const mask = maskFor(project); const known = knownIn(project); return (x) => hideSecrets(mask(x), known); };
@@ -94,8 +96,14 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const last = l.at(-1); return last?.unread ? 'A request for this ticket could not be read, perhaps its comment, so its move waits for you.' : last && !commentIn(last) ? 'The last comment asked for on this ticket was not posted, so its move waits for you.' : null;
   }
 
+  // A write whose answer never came may still be on its way: it is looked for until it could have landed, then it is not there.
+  async function landed(jira, key, w, since) {
+    const end = Math.min(Date.parse(since), Date.now()) + landedMs;
+    for (;;) { const late = Date.now() >= end; if (await arrived(jira, key, w)) return true; if (late) return false; await new Promise((r) => { setTimeout(r, Math.max(20, Math.min(2000, end - Date.now()))); }); }
+  }
+
   // the checks of a comment: what makes it wait for a person although the switch is on
-  async function commentDoubts(project, jira, r, body, refused, given) {
+  async function commentDoubts(project, jira, r, body, refused, given, held) {
     const known = knownIn(project); const vault = secretsOf(project); const out = commentWarnings(body, project.practices).filter((w) => !(LEADS.test(w) && NOT_A_BUG.test(body)));
     if (HIDDEN.test(r.text)) out.push('The comment has invisible characters.');
     const secret = looksSecret('The comment', secretsIn(given, known)); if (secret) out.push(`${secret}${vault.some((k) => given.includes(k)) ? ' The ones Test Lab knows are shown and sent as ••••••.' : ''}`);
@@ -105,7 +113,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const until = Date.now() + IN_TIME; const env = unreadEnv(known); if (env) out.push(env);
     for (const a of r.attachments) {
       const why = free ? null : reviewDoubt(a.path, a.sha256); if (why) out.push(`${a.name} ${why}.`);
-      const s = fileSecret(a, known, until); if (s) out.push(s);
+      const s = fileSecret(a, known, until, held.get(a.path)); if (s) out.push(s);
     }
     try { if (await arrived(jira, r.key, { kind: 'comment', text: r.text })) out.push(`${r.key} already has a comment with this text.`); } catch (err) { out.push(`Jira could not be asked whether this comment is there already: ${err.message}.`); }
     return out.map(hideFor(project));
@@ -123,8 +131,9 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     });
   }
 
-  // One request from the coordinator's folder. madeAt: when the file was written; file: its name.
-  function ask(pid, key, input = {}, { madeAt = null, file = '' } = {}) {
+  // One request from the coordinator's folder. madeAt: when the file was written; file: its name; proven: it
+  // carried the proof only the coordinator's session was given (src/coordinator.js), which is never passed on to here.
+  function ask(pid, key, input = {}, { madeAt = null, file = '', proven = false } = {}) {
     return inLine(`${pid}:${key}`, async () => {
       const project = projects.get(pid); const str = (v) => (typeof v === 'string' ? v.trim() : '');
       if (!project || !key.startsWith(`${project.jira.projectKey}-`)) { const error = `${key} is not a ticket of this Test Lab project.`; refusedNote(null, key, error); return { ok: false, error }; }
@@ -137,6 +146,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
         const x = { ...r, ...(replay ? { id: `jr-${sha(JSON.stringify([key, file, at, 'again'])).slice(0, 12)}`, replay: true } : {}), state: 'refused', error: hide(error), doneAt: now(), ...(hasText ? { text: hide(str(input.text).slice(0, 40000)).slice(0, 2000) } : {}), ...(r.to != null ? { from: hide(r.from), to: hide(r.to) } : {}), attachments: [], told: 'refused' };
         x.sha = fingerprint(x); store(pid, x, { rid: okId && !replay ? rid : null, sum, issue }); refusedNote(pid, key, x.error); return answer(x);
       };
+      if (/\btlp_[\w-]{20}/.test(JSON.stringify(input))) return no('The coordinator\'s proof goes in "proof" and nowhere else.');
       if (action === 'bug') return no('Bugs go in the proposals folder, not here.');
       if (action !== 'comment' && action !== 'move') return no('"action" must be "comment" or "move"; Test Lab does nothing else for the coordinator.');
       const named = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/.exec(file)?.[1]; if (file && named !== key) return no(`The file is named "${file}" but its ticket is ${key}. Name it ${key}-<anything>.json.`);
@@ -149,7 +159,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
       r.asked = new Date(Math.min(asked, Date.parse(at))).toISOString();
       const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
       if (waiting.length >= WAITING_MAX) return no(`${WAITING_MAX} requests already wait on ${key}.`);
-      let body = ''; let refused = []; let given = '';
+      let body = ''; let refused = []; let given = ''; const held = new Map(); // path -> its bytes, read once: what is hashed is what is looked through
       if (hasText) {
         body = str(input.text).replace(/\r\n?/g, '\n'); if (!body) return no('A comment needs its "text".');
         given = body; body = mask(body); // a password or token Test Lab knows is never kept, shown or posted
@@ -158,7 +168,7 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
         const list = input.attachments ?? []; if (!Array.isArray(list) || list.some((x) => typeof x !== 'string')) return no('"attachments" must be a list of file paths.');
         if (list.length > FILES_MAX) return no(`The request names ${list.length} files; a comment takes at most ${FILES_MAX}. Nothing was sent: choose the ones that matter, or ask for a second comment.`);
         const v = vetAttachments(list, project); refused = v.refused;
-        r.attachments = v.out.map((a) => ({ ...a, sha256: sha(fs.readFileSync(a.path)) }));
+        r.attachments = v.out.map((a) => { const b = fs.readFileSync(a.path); held.set(a.path, b); return { ...a, size: b.length, sha256: sha(b) }; });
         if (waiting.some((x) => x.text === r.text)) return no('The same comment already waits for the owner.');
       } else if (input.attachments != null) return no('Files go with a comment: give the request its "text".');
       if (mv) {
@@ -181,7 +191,8 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
         const open = hasText ? null : commentOpen(load(pid).tickets[key], r.id); if (open) r.hold.push(open);
         if (hasText && mayAlone(project, 'coordComment', at) !== mayAlone(project, 'coordMove', at)) r.hold.push(`Only its ${mayAlone(project, 'coordMove', at) ? 'move' : 'comment'} may go without you; they go together, so both wait for your click.`);
       }
-      if (hasText) r.hold.push(...await commentDoubts(project, jira, r, body, refused, given));
+      if (hasText) r.hold.push(...await commentDoubts(project, jira, r, body, refused, given, held));
+      if (!proven) r.hold.push(UNPROVEN);
       const free = !r.hold.length && may(pid, r); const over = free && lately() >= ALONE_PER_HOUR;
       if (over) r.hold.push(`Test Lab already did ${ALONE_PER_HOUR} coordinator requests without a click in the last hour; the rest waits for you.`);
       r.sha = fingerprint(r); store(pid, r, { rid, sum, issue });
@@ -213,11 +224,12 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const jira = jiraFor(project); const went = (w) => wentIn(recOf(pid, key, id), w); const some = () => recOf(pid, key, id).writes.some((w) => w.ok);
     const back = (error, failed = true) => { const x = change(pid, key, id, (y) => { y.state = 'waiting'; y.error = error; y.noted = false; }); say(pid, x, failed ? { kind: 'post-failed', id: `${pid}:${id}:${now()}`, title: `${key}: ${some() ? 'only part of what the coordinator asked for was sent' : 'what the coordinator asked for was not sent'}`, body: error } : { kind: 'approval', id: `${pid}:${id}:${now()}`, title: `${key}: the rest of a coordinator request waits for you`, body: error }); tell(pid, x); return { ok: false, error }; };
     const off = () => back(`The switch was turned off${some() ? '; what is posted stays, the rest waits' : ''}.`, false);
+    const held = new Map(); // the files as they were compared with what was checked: these bytes go, whatever lies there by then
     const once = async (w, go) => {
       const tried = recOf(pid, key, id).tried[slotOf(w)]; let got = {};
-      if (!(tried && await arrived(jira, key, { ...w, tried }))) {
+      if (!(tried && await landed(jira, key, { ...w, tried }, recOf(pid, key, id).gaveUp?.[slotOf(w)] ?? tried))) {
         change(pid, key, id, (x) => { x.tried[slotOf(w)] = now(); });
-        try { got = (await go()) ?? {}; } catch (err) { if (!err.unsure) change(pid, key, id, (x) => { delete x.tried[slotOf(w)]; }); throw err; }
+        try { got = (await go()) ?? {}; } catch (err) { change(pid, key, id, (x) => { if (err.unsure) (x.gaveUp ??= {})[slotOf(w)] = now(); else delete x.tried[slotOf(w)]; }); throw err; }
       }
       change(pid, key, id, (x) => { wrote(x, w); if (got.url) x.url = got.url; });
     };
@@ -233,10 +245,10 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
       const issue = await jira.issue(key); const there = r.to && (went(mv) || (r.tried.move && same(issue.status, r.to))); // an earlier try had arrived
       const stop = there ? null : r.to ? await noMove(issue) : forbidden(project, r, issue); if (stop) return back(`Not sent: ${stop}`);
       if (r.text != null) {
-        for (const a of r.attachments) if (!went({ kind: 'attachment', path: a.path })) { let h = null; try { h = sha(fs.readFileSync(a.path)); } catch { h = null; } if (h !== a.sha256) return back(`Not sent: ${a.name} ${h ? 'changed' : 'is gone'} since you were shown it.`); }
+        for (const a of r.attachments) if (!went({ kind: 'attachment', path: a.path })) { let h = null; try { const b = fs.readFileSync(a.path); h = sha(b); held.set(a.path, b); } catch { h = null; } if (h !== a.sha256) return back(`Not sent: ${a.name} ${h ? 'changed' : 'is gone'} since you were shown it.`); }
         for (const w of partsOf(r)) {
           if (w.kind === 'move' || went(w)) continue; if (auto && !may(pid, r)) return off();
-          await once(w, () => (w.kind === 'comment' ? jira.comment(key, r.text) : attachChecked(jira, project, key, w.path).then(() => null)));
+          await once(w, () => (w.kind === 'comment' ? jira.comment(key, r.text) : attachChecked(jira, project, key, w.path, held.get(w.path)).then(() => null)));
         }
       }
       if (r.to && !went(mv)) {

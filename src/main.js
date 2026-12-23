@@ -227,7 +227,11 @@ const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFo
 function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
-const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+const argsFor = (stopped, request = null, proof = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request, proof }); };
+// what the coordinator asks for in Jira carries a proof only its session has (coordinator.js createProofs)
+let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
+// what no run and no ticket assistant touches: the exchange folder, where it was before, and the coordinator's own transcript
+function coordPrivate() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return [coordDir(), legacyCoordDir, c?.sessionId && c.cwd ? path.join(claudeConfig(), 'projects', c.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${c.sessionId}.jsonl`) : null].filter(Boolean); }
 // Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
 const leaseDir = () => coordDir() ?? legacyCoordDir;
 // which projects run by themselves, for the coordinator to know (never read back)
@@ -278,10 +282,11 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
-  ensuring = true;
+  ensuring = true; const proof = c?.owned === false ? null : proofsOf().next();
   try {
     migrateCoordDir(); ensureCoordDir(); writeHolds();
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request, proof?.value) });
+    if (r.ok) proof?.keep();
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) { startProblem = null; if (c?.owned !== false) teller?.started(r.job ?? c?.job); } // one started outside Test Lab goes on without these rules: it is told
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
@@ -448,7 +453,7 @@ const requestDecided = ({ file, ...out }) => { const d = coordDir(); return !fil
 function takeProposals() {
   const d = coordDir(); if (!d) return;
   coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ });
-  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { refused: (name, error) => product?.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ });
+  coord.takeRequests(path.join(d, JIRA_REQUESTS), requestFor, { proven: (p) => proofsOf().ok(p), refused: (name, error) => product?.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ });
 }
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
@@ -666,7 +671,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
   teller = shared.createTeller({ file: path.join(app.getPath('userData'), 'coordinator-told.json'), send: (sessionId, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId, text }) });
   protocol.handle('lab', handle);
   jira = createJira({

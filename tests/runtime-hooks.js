@@ -6,7 +6,7 @@ const assert = require('node:assert/strict'); const fs = require('node:fs'); con
 const { createEngine } = require('../src/product/engine'); const claudePath = process.argv[2] || null; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-runtime-hooks-')));
 const repo = path.join(T, 'repo'); const made = path.join(T, 'repo', 'made'); fs.mkdirSync(repo); fs.mkdirSync(path.join(T, 'home', '.claude'), { recursive: true }); fs.writeFileSync(path.join(T, 'outside.txt'), 'OUTSIDE-MARK\n');
 const ACTS = { Bash: { command: `echo x > '${made}'`, description: 'Write a file' }, Write: { file_path: made, content: 'x' }, Read: { file_path: path.join(T, 'outside.txt') } };
-const HOOKS = [['publishing', 'Bash', (m) => m.matcher === 'Bash'], ['the phone', 'Bash', (m) => m.matcher === 'Bash|Monitor|PowerShell'], ['its own files', 'Write', (m) => /Write/.test(m.matcher ?? '')], ['reading outside', 'Read', (m) => /Read/.test(m.matcher ?? '')]];
+const HOOKS = [['publishing', 'Bash', (m) => m.matcher === 'Bash'], ['the phone', 'Bash', (m) => m.matcher === 'Bash|Monitor|PowerShell'], ['its own files', 'Write', (m) => /Write/.test(m.matcher ?? '')], ['reading outside', 'Read', (m) => m.matcher === 'Read|Glob|Grep']];
 const BAD = { throws: async () => { throw new Error('boom'); }, hangs: () => new Promise(() => {}), 'answers rubbish': async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'maybe' } }), 'answers a text': async () => 'rubbish' };
 let act = 'Bash'; let read = false;
 const server = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', () => {

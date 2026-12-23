@@ -86,7 +86,19 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
     const roots = readRoots?.map((d) => real(d)) ?? null;
     // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records). No session
     // edits them; the permissions are sealed in the vault as well, for a write that goes another way.
-    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return protect.some((x) => (typeof x === 'string' ? same(real(x), f) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
+    const FOLDER_REFUSED = 'Only the QA coordinator asks for things there. A run and the ticket assistant leave their result and Test Lab posts it.';
+    // { all() }: folders and files no session of Test Lab's reads, writes or names in a command, looked up at each call. It
+    // stops a run that tries, not a program that hides the name: a run has the person's rights on this computer.
+    const shut = () => protect.flatMap((x) => (typeof x?.all === 'function' ? x.all() : [])); const low = (s) => (process.platform === 'linux' ? s : s.toLowerCase());
+    const inShut = (p) => { const f = low(real(p)); return shut().some((d) => { const r = low(real(d)); return f === r || f.startsWith(r + path.sep); }); };
+    const touches = (command, at) => {
+      if (inShut(at)) return true; const plain = low(String(command ?? '').replace(/["']/g, '')); const all = shut();
+      // a backslash hides a letter in a shell, and is a folder's mark on Windows: both are looked at
+      return [plain.replace(/\\/g, ''), plain.replace(/\\+/g, '/')].some((c) => /(?:^|[^\w-])\.testlab(?![\w-])|jira-requests|\btlp_/.test(c)
+        || all.some((d) => [d, real(d)].some((x) => c.includes(low(String(x).replace(/\\/g, '/')))) || (d.endsWith('.jsonl') && c.includes(low(path.basename(d)))))
+        || c.split(/[\s;|&<>()=`$]+/).some((w) => w.includes('/') && inShut(path.resolve(at, w))));
+    };
+    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return inShut(p) || protect.filter((x) => !x.all).some((x) => (typeof x === 'string' ? same(real(x), f) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
     const outside = (p) => { const f = real(p); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
     // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
     // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.
@@ -134,6 +146,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           // the longest wait inside (a phone restarting) ends well before this timeout, so the refusal says why
           ...(onCommand ? [{ matcher: 'Bash|Monitor|PowerShell', timeout: 180, onFailure: 'block', hooks: [async (h) => { try { const r = await onCommand(String(h?.tool_input?.command ?? ''), { cwd: h?.cwd ?? cwd }); return r?.deny ? no(r.deny) : {}; } catch (err) { return no(`Test Lab could not check this command (${err?.message ?? err}), so it did not run.`); } }] }] : []),
           ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', timeout: 60, onFailure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
+          ...(protect.some((x) => x?.all) ? [{ matcher: 'Bash|Monitor|PowerShell|Read|Glob|Grep', timeout: 60, onFailure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const at = h?.cwd ?? cwd; const where = [t.file_path, t.path, h?.tool_name === 'Glob' ? String(t.pattern ?? '').split(/[*?[{]/)[0] : null].filter(Boolean); return where.some((p) => inShut(path.resolve(at, p))) || (t.command != null && touches(t.command, at)) ? no(FOLDER_REFUSED) : {}; }] }] : []),
           ...(roots ? [{ matcher: 'Read|Glob|Grep', timeout: 60, onFailure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};

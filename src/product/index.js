@@ -30,14 +30,14 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {}, onRequest = () => {} }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {}, onRequest = () => {}, coordPrivate = () => [] }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }];
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }];
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -231,7 +231,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
   const ticketAgents = createTicketAgents({ engine, pipeline, projects, protect, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
-  return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
+  return { projects, pipeline, vault, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
 module.exports = { setupProduct, tokenName };

@@ -30,7 +30,7 @@ const inHandOf = (t) => IN_HAND.includes(t?.state) || (t?.state === 'queued' && 
 // run that was cut off, and after giveUp of them it stops; steady: a run that lived this long starts that count again;
 // tellAfter, tellWait: the person hears once, after so many tries or so long a wait; grace: a phone may be off adb this
 // long (a restart); blind: with no network found for this long it is tried all the same.
-const TIMING = { tick: 30e3, beat: 60e3, park: 120e3, backoff: [60e3, 120e3, 300e3, 900e3, 1800e3, 3600e3], tellAfter: 3, tellWait: 30 * 60e3, giveUp: 8, grace: 45e3, steady: 10 * 60e3, blind: 30 * 60e3, limitFloor: [0, 60e3, 300e3, 900e3, 1800e3], limitCalm: 10 * 60e3 };
+const TIMING = { tick: 30e3, beat: 60e3, park: 120e3, backoff: [60e3, 120e3, 300e3, 900e3, 1800e3, 3600e3], tellAfter: 3, tellWait: 30 * 60e3, giveUp: 8, grace: 45e3, steady: 10 * 60e3, landed: 45e3, blind: 30 * 60e3, limitFloor: [0, 60e3, 300e3, 900e3, 1800e3], limitCalm: 10 * 60e3 };
 const ROUTINE_MAX = 20; // answers a run gets by itself; one that asks more has lost its way
 // The network, or Claude, was out of reach. In a turn's text only the runtime's own error counts, not what the run says
 // about the application it tests.
@@ -313,9 +313,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const unreadEnv = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
   // until: a draft's files share the time. A long file that was looked through is not read again while it stays the same.
   const looked = new Map();
-  const fileSecret = (a, known, until = Date.now() + IN_TIME) => {
-    let id = null; try { const st = fs.statSync(a.path); id = st.size > 500_000 ? crypto.createHash('sha256').update(JSON.stringify([a.path, st.size, st.mtimeMs, st.ctimeMs, st.ino, known])).digest('hex') : null; } catch { id = null; }
-    let found = id ? looked.get(id) : null; if (!found) { found = secretsInFile(a.path, known, { until }); if (id && !found.some((x) => x.startsWith('it could not'))) { if (looked.size > 200) looked.clear(); looked.set(id, found); } }
+  const fileSecret = (a, known, until = Date.now() + IN_TIME, bytes = null) => {
+    let id = null; if (bytes) id = bytes.length > 500_000 ? crypto.createHash('sha256').update(JSON.stringify([a.path, a.sha256, known])).digest('hex') : null; else try { const st = fs.statSync(a.path); id = st.size > 500_000 ? crypto.createHash('sha256').update(JSON.stringify([a.path, st.size, st.mtimeMs, st.ctimeMs, st.ino, known])).digest('hex') : null; } catch { id = null; }
+    let found = id ? looked.get(id) : null; if (!found) { found = secretsInFile(a.path, known, { until, bytes }); if (id && !found.some((x) => x.startsWith('it could not'))) { if (looked.size > 200) looked.clear(); looked.set(id, found); } }
     return looksSecret(hideSecrets(a.name, known), [...secretsIn(a.name, known), ...found]);
   };
   function markBug(x, known, until = Date.now() + IN_TIME) {
@@ -459,10 +459,11 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
 
   // Evidence is checked again the moment it goes out, not only when it was proposed: a file swapped for a link to
   // somewhere else after approval is refused, and what is sent is the checked file itself.
-  function attachChecked(jira, project, on, file) {
+  // bytes: the file as it was checked, sent instead of what lies there now.
+  function attachChecked(jira, project, on, file, bytes = null) {
     const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, project.id, 'out'));
     if (!out.length) return Promise.reject(new Error(`not sent: ${refused[0]?.why ?? 'not evidence'}`));
-    return jira.attach(on, out[0].path);
+    return jira.attach(on, out[0].path, bytes);
   }
 
   // the verdict file, when it holds a verdict (null otherwise)
@@ -1165,7 +1166,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // what the coordinator asks for in Jira: a comment or a move, sent by the same client with the same look-ups (requests.js)
   const requests = createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, commentWarnings, saidError, startedAt, onRequest,
     // what of the ticket's own run is unfinished, in words, or null
-    busy: (pid, key) => { const s = load(pid).tickets[key]?.state; return live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you'].includes(s) ? 'has a run in progress' : s === 'paused' ? 'has a paused run' : s === 'posting' ? 'has a draft being posted' : s === 'awaiting-approval' ? 'has a draft that waits for the owner' : null; },
+    busy: (pid, key) => { const t = load(pid).tickets[key]; const s = t?.state; return live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you'].includes(s) ? 'has a run in progress' : s === 'paused' ? 'has a paused run' : s === 'posting' ? 'has a draft being posted' : s === 'awaiting-approval' ? 'has a draft that waits for the owner' : s === 'queued' && t.wait ? 'has a run that was set aside and goes on later' : null; },
+    landedMs: T.landed,
     vetAttachments: (list, project) => vetAttachments(list, project, path.join(dir, project.id, 'out')) });
 
   // phones an earlier Test Lab on this computer still held when it crashed
