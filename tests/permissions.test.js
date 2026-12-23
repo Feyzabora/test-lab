@@ -168,6 +168,10 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       for (let i = 0; i < 3; i++) { const t = tk(L); if (t.state === 'awaiting-approval') await L.pipe.post(L.pid, KEY, t.draft.sha); else if (t.posted?.writes.some((w) => !w.ok && w.retry)) await L.pipe.retryPost(L.pid, KEY); }
       const k = kinds(since(n)); assert.equal(k.filter((x) => x === kind).length, kind === 'issue' ? 2 : 1, `${label}: ${k}`); for (const x of ['comment', 'attachment', 'move', 'pr-comment']) assert.equal(k.filter((y) => y === x).length, 1, `${label}: one ${x}: ${k}`); L.pipe.close();
     }
+    { // a comment with a table (sent as one) is found again too
+      const L = lab(NONE); const n = jira.writes.length; await runs(L); const text = '**Failed:** the total is off.\n\n| Step | Seen |\n|---|---|\n| Remove \\| undo | **37.00** |\n| Reload |\n\nAfter it.'; const e = L.pipe.editDraft(L.pid, KEY, text); assert(e.ok, e.error); jira.lost.comment = 1; await L.pipe.post(L.pid, KEY, e.sha); assert.equal(jira.lost.comment, 0);
+      for (let i = 0; i < 3 && tk(L).state === 'awaiting-approval'; i++) await L.pipe.post(L.pid, KEY, tk(L).draft.sha); assert.equal(tk(L).state, 'posted'); const sent = since(n).filter((w) => w.kind === 'comment'); assert.equal(sent.length, 1, 'a comment with a table was sent twice'); assert(sent[0].body.content.some((x) => x.type === 'table')); L.pipe.close();
+    }
     // refused for sure: the bug waits, and so does everything that names it; approving sends it once
     const L = lab(ALL, { fail: true }); const n = jira.writes.length; jira.fails.issue = 1; await runs(L); assert.deepEqual(kinds(since(n)), ['issue'], 'one bug was refused: the other is filed, the comment, move and pull-request note wait');
     assert.equal(tk(L).draft.defects.length, 1); assert(/Jira is busy/.test(tk(L).error)); assert.deepEqual(L.notes.map((x) => x.kind).filter((k) => !['alone', 'needs-you'].includes(k)), ['post-failed'], JSON.stringify(L.notes)); assert((await L.pipe.post(L.pid, KEY, tk(L).draft.sha)).ok); assert.equal(since(n).length, 6); L.pipe.close();
