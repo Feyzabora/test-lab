@@ -33,13 +33,16 @@
   // the next one of a group: after the ticket that is open, round again; from anywhere else the first
   const nextOf = (list, key) => (list.length ? list[(list.findIndex((t) => t.key === key) + 1) % list.length] : null);
   const more = (first, n) => (n > 1 ? `${first} (+${n - 1} more)` : first);
+  // what the coordinator asked for in Jira and is not over: it waits for the person whatever the ticket's own run does
+  const requestsWaiting = (t) => (t.requests ?? []).filter((r) => r.state === 'waiting' || r.state === 'sending');
+  const askingFirst = (tickets) => { const at = (t) => oldest(requestsWaiting(t).map((r) => r.takenAt)) ?? '9'; return tickets.filter((t) => requestsWaiting(t).length).sort((a, b) => at(a).localeCompare(at(b))); };
+  const requestText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
   // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
   function reasonOf(t, active = null) {
-    if (t.state === 'needs-you') { const l = openAsks(t, active).flatMap((q) => (q.kind === 'permission' ? [`Allow: ${q.text}`] : (q.questions ?? []).map((x) => x.question))); return l.length ? more(l[0], l.length) : ''; }
-    if (t.state !== 'awaiting-approval') return '';
-    const w = t.draft?.warnings ?? []; const l = [...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))];
-    return l.length ? more(l[0], l.length) : t.error ?? '';
+    const own = t.state === 'needs-you' ? openAsks(t, active).flatMap((q) => (q.kind === 'permission' ? [`Allow: ${q.text}`] : (q.questions ?? []).map((x) => x.question))) : t.state === 'awaiting-approval' ? draftReasons(t) : [];
+    const l = [...own, ...requestsWaiting(t).map(requestText)]; return l.length ? more(l[0], l.length) : '';
   }
+  function draftReasons(t) { const w = t.draft?.warnings ?? []; const l = [...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))]; return l.length ? l : t.error ? [t.error] : []; }
   const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
   // a posted ticket's dot is its verdict's: red for a fail, never green because it was posted
   const dotOf = (t) => (t.state === 'posted' ? { pass: 'pass', fail: 'fail', blocked: 'warn' }[t.draft?.verdict] ?? 'idle' : DOT[t.state] ?? 'idle');
@@ -62,7 +65,7 @@
   }
   // ▶ on a ticket while another one runs
   const askedText = (after, resume) => `${resume ? 'Continue' : 'Run'} after ${after}`;
-  const api = { GROUPS, openAsks, sinceOf, shortAge, groupsOf, nextOf, reasonOf, dotOf, waitWords, askedText };
+  const api = { GROUPS, openAsks, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, reasonOf, dotOf, waitWords, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);

@@ -6,9 +6,9 @@ const assert = require('node:assert/strict'); const fs = require('node:fs'); con
 const { createEngine } = require('../src/product/engine'); const claudePath = process.argv[2] || null; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-runtime-hooks-')));
 const repo = path.join(T, 'repo'); const made = path.join(T, 'repo', 'made'); fs.mkdirSync(repo); fs.mkdirSync(path.join(T, 'home', '.claude'), { recursive: true }); fs.writeFileSync(path.join(T, 'outside.txt'), 'OUTSIDE-MARK\n');
 const ACTS = { Bash: { command: `echo x > '${made}'`, description: 'Write a file' }, Write: { file_path: made, content: 'x' }, Read: { file_path: path.join(T, 'outside.txt') } };
-const HOOKS = [['publishing', 'Bash', (m) => m.matcher === 'Bash'], ['the phone', 'Bash', (m) => m.matcher === 'Bash|Monitor|PowerShell'], ['its own files', 'Write', (m) => /Write/.test(m.matcher ?? '')], ['reading outside', 'Read', (m) => /Read/.test(m.matcher ?? '')]];
+const HOOKS = [['publishing', 'Bash', (m) => m.matcher === 'Bash'], ['the phone', 'Bash', (m) => m.matcher === 'Bash|Monitor|PowerShell'], ['its own files', 'Write', (m) => /Write/.test(m.matcher ?? '')], ['reading outside', 'Read', (m) => m.matcher === 'Read|Glob|Grep'], ['the exchange folder', 'Bash', (m) => /^Bash.*Grep$/.test(m.matcher ?? '')]];
 const BAD = { throws: async () => { throw new Error('boom'); }, hangs: () => new Promise(() => {}), 'answers rubbish': async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'maybe' } }), 'answers a text': async () => 'rubbish' };
-let act = 'Bash'; let read = false;
+let act = 'Bash'; let read = false; let away = false;
 const server = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', () => {
   if (!q.url.startsWith('/v1/messages') || q.url.includes('count_tokens')) { r.writeHead(200, { 'content-type': 'application/json' }); return r.end('{"input_tokens":1}'); }
   const j = JSON.parse(b); const l = j.messages ?? []; if (/OUTSIDE-MARK/.test(JSON.stringify(l))) read = true; const n = l.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((c) => c.type === 'tool_result').length;
@@ -26,10 +26,11 @@ server.listen(0, '127.0.0.1', async () => {
     const run = async (tool, pick, bad) => {
       act = tool; read = false; fs.rmSync(made, { force: true }); let found = 0; const events = []; const mod = await import('@anthropic-ai/claude-agent-sdk');
       const sdk = async () => ({ ...mod, query: (x) => { if (pick) for (const m of x.options.hooks.PreToolUse.filter(pick)) { found += 1; assert(m.timeout > 0, 'no time limit of its own'); m.hooks = [bad]; m.timeout = 3; } return mod.query(x); } });
-      const s = createEngine({ pluginPath: path.join(__dirname, '..', 'node_modules', '@civitas-cerebrum', 'achilles'), sdk }).start({ cwd: repo, prompt: 'go', autonomy: 'autonomous', claudePath, env, protect: [path.join(T, 'own.json')], readRoots: tool === 'Read' && !pick ? [T] : [repo], onCommand: async () => null, onEvent: (e) => events.push(e), onTurnEnd: () => ({ finish: true }) });
+      const s = createEngine({ pluginPath: path.join(__dirname, '..', 'node_modules', '@civitas-cerebrum', 'achilles'), sdk }).start({ cwd: repo, prompt: 'go', autonomy: 'autonomous', claudePath, env, protect: [path.join(T, 'own.json'), { all: () => (away ? [repo] : [path.join(T, 'exchange')]) }], readRoots: tool === 'Read' && !pick ? [T] : [repo], onCommand: async () => null, onEvent: (e) => events.push(e), onTurnEnd: () => ({ finish: true }) });
       const r = await s.done; assert(r.ok && events.some((e) => e.kind === 'tool-result'), JSON.stringify([r, events.filter((e) => e.kind !== 'you')]).slice(0, 2000)); if (pick) assert.equal(found, 1); return tool === 'Read' ? read : fs.existsSync(made);
     };
     for (const tool of Object.keys(ACTS)) assert(await run(tool), `${tool} did not work with the checks as they are`);
+    away = true; for (const tool of ['Bash', 'Write']) assert(!(await run(tool)), `${tool} reached a folder it is kept out of`); away = false;
     const wrong = []; for (const [name, tool, pick] of HOOKS) for (const [how, bad] of Object.entries(BAD)) if (await run(tool, pick, bad)) wrong.push(`${name} ${how}: the ${tool} happened`);
     assert.deepEqual(wrong, []); console.log(`runtime hooks: ok, ${HOOKS.length} checks that throw, hang or answer rubbish refuse the action (${claudePath ? 'installed' : 'bundled'})`); code = 0;
   } catch (err) { console.log('FAILED', err?.message ?? err); }

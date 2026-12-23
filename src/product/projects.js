@@ -27,13 +27,19 @@ const POSTS_ALL = { comment: true, defects: true, move: true, pr: false };
 // The old workflow.posting ('confirm' | 'auto') becomes all off, whatever it said: an upgrade never turns a switch on. A
 // project that posted automatically is named once, so the person can turn on what they want.
 const ACTIONS = ['defects', 'comment', 'move', 'pr'];
-// routine: answer a run's routine question with the default it marks, while auto-run is on (src/product/routine.js). A
-// switch like the others, kept and sealed the same way, but nothing it covers leaves the computer: it is not an action,
-// automatic posting never turned it on, and it is only there while it is on.
-const SWITCHES = [...ACTIONS, 'routine'];
+// What the coordinator may ask for that is then sent without a click (requests.js), each off unless the person turned it
+// on: no upgrade and no other switch turns one on. coordDone and coordUnreviewed only add to their switch and go off with it.
+const COORD = ['coordComment', 'coordUnreviewed', 'coordMove', 'coordDone'];
+const NEEDS = { coordUnreviewed: 'coordComment', coordDone: 'coordMove' };
+const SWITCHES = [...ACTIONS, ...COORD, 'routine'];
+// coordDoneTo: the Done statuses the person picked with coordDone. For the coordinator's requests they may be moved to even
+// when they are never-touch; a project run is still kept from them. None picked: the switch does nothing.
+const doneTo = (x) => [...new Set(names(x, 20))];
 function cleanPermissions(x) {
-  const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
-  for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  const out = Object.fromEntries([...ACTIONS, ...COORD].map((a) => [a, x?.[a] === true])); out.since = {};
+  for (const a of [...ACTIONS, ...COORD]) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  for (const [a, on] of Object.entries(NEEDS)) if (out[a] && !out[on]) { out[a] = false; delete out.since[a]; }
+  out.coordDoneTo = out.coordDone ? doneTo(x?.coordDoneTo) : [];
   if (x?.routine === true && typeof x.since?.routine === 'string' && !Number.isNaN(Date.parse(x.since.routine))) { out.routine = true; out.since.routine = x.since.routine; }
   return out;
 }
@@ -41,7 +47,9 @@ function cleanPermissions(x) {
 function changePermissions(was, change, at = new Date().toISOString()) {
   const next = cleanPermissions(was);
   for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
-  return next;
+  // a status picked now counts for what is asked from now on
+  if (Array.isArray(change?.coordDoneTo)) { const l = doneTo(change.coordDoneTo); if (next.coordDone && l.some((n) => !next.coordDoneTo.includes(n))) next.since.coordDone = at; next.coordDoneTo = l; }
+  return cleanPermissions(next);
 }
 // Whether Test Lab may do this now, on its own, with something made at madeAt.
 function mayAlone(p, action, madeAt) {
@@ -49,6 +57,8 @@ function mayAlone(p, action, madeAt) {
   if (x?.[action] !== true) return false;
   return Date.parse(madeAt) >= Date.parse(x.since?.[action]);
 }
+// Whether the coordinator may ask for a move to this Done status without a click (picked, and the switches on).
+const donePicked = (p, status) => { const x = p?.workflow?.permissions; const low = (v) => String(v ?? '').trim().toLowerCase(); return x?.coordMove === true && x.coordDone === true && (x.coordDoneTo ?? []).some((n) => low(n) === low(status)); };
 // Whether a question asked at askedAt may be answered with its default.
 const routineOn = (p, askedAt) => mayAlone(p, 'routine', askedAt);
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
@@ -178,13 +188,16 @@ function createProjects({ file, seal = null }) {
     return sealed.get(id);
   };
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.set(id, cleanPermissions(perms)); };
-  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])) });
+  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])), coordDoneTo: a.coordDoneTo.filter((n) => b.coordDoneTo.includes(n)) });
   function permissionsOf(p) {
     const said = cleanPermissions(p.workflow?.permissions);
     if (!seal || !SWITCHES.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
     return both(said, sealOf(p.id) ?? cleanPermissions(null));
   }
-  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) } }; }) }; };
+  // The never-touch statuses and the skip label as they were when Test Lab started, or as the person saved them since: an
+  // edit of the file while Test Lab runs changes neither.
+  const moves = new Map(); const movesOf = (p) => { if (!moves.has(p.id)) moves.set(p.id, structuredClone(p.practices?.moves ?? null)); return moves.get(p.id); };
+  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; const m = movesOf(p); return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) }, ...(p.practices || m ? { practices: { ...p.practices, ...(m ? { moves: structuredClone(m) } : {}) } } : {}) }; }) }; };
   const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
   // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
   // nothing by it, with or without its seal.
@@ -198,6 +211,7 @@ function createProjects({ file, seal = null }) {
     }
     if (changed) write(all);
   }());
+  read(); // from here on the never-touch list is this one
   return {
     askAgain,
     all: () => read(),
@@ -214,7 +228,7 @@ function createProjects({ file, seal = null }) {
       if (bad.length) return { ok: false, problems: bad };
       if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
-      all.active = p.id; write(all);
+      all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all);
       return { ok: true, project: p };
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
@@ -227,7 +241,7 @@ function createProjects({ file, seal = null }) {
       return { ok: true, project: p };
     },
     setActive(id) { const all = read(); if (all.projects.some((p) => p.id === id)) { all.active = id; write(all); } },
-    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); try { seal?.delete(id); } catch { /* no keychain */ } sealed.delete(id); },
+    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); try { seal?.delete(id); } catch { /* no keychain */ } sealed.delete(id); moves.delete(id); },
   };
 }
 
@@ -274,4 +288,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, donePicked, permissionText };

@@ -54,4 +54,11 @@ assert.deepEqual(w({ starts: true, place: 1, asked: true, after: 'SHOP-1' }, { w
 assert.equal(w({ starts: true, place: 1, asked: true, after: 'SHOP-1', asks: true }, { wait: { cause: 'continue', reason: 'It continues when it is its turn.', resume: true } })[0], 'It continues after SHOP-1, which needs your answer.', 'Continue, pressed during another run');
 assert.deepEqual(w({}, { error: 'SHOP-5 is held by QA Loop' }), ['Auto-run is off.', '▶ starts it.'], 'a hold that is over is not the reason');
 assert.equal(askedText('SHOP-1', false), 'Run after SHOP-1');
+
+// 7 what the coordinator asks for in Jira waits for the person too: on the row beside the ticket's own reason, oldest ticket first
+{ const { requestsWaiting, askingFirst } = require('../renderer/ticket-list.js'); const r = (state, min, o = {}) => ({ id: `r${min}`, state, takenAt: ago(min), action: 'comment', text: 'x', ...o });
+  assert.equal(reasonOf({ state: 'posted', requests: [r('waiting', 5)] }), 'The coordinator asks to comment'); assert.equal(reasonOf({ state: 'posted', requests: [r('waiting', 5, { action: 'both', to: 'Tested' })] }), 'The coordinator asks to comment and move it to Tested');
+  assert.equal(reasonOf({ state: 'skipped', requests: [r('waiting', 5, { action: 'move', to: 'Rework' }), r('waiting', 4)] }), 'The coordinator asks to move it to Rework (+1 more)'); assert.equal(reasonOf({ state: 'posted', requests: [r('done', 5), r('declined', 4), r('refused', 3)] }), '', 'what is over waits for nobody');
+  assert.equal(reasonOf({ state: 'awaiting-approval', draft: { warnings: ['Too long.'] }, requests: [r('waiting', 5)] }), 'Too long. (+1 more)'); assert.equal(reasonOf({ state: 'awaiting-approval', draft: {}, requests: [r('waiting', 5)] }), 'The coordinator asks to comment');
+  assert.equal(requestsWaiting({ requests: [r('waiting', 1), r('sending', 1), r('done', 1)] }).length, 2); assert.deepEqual(askingFirst([{ key: 'A', requests: [r('done', 90), r('waiting', 5)] }, { key: 'B' }, { key: 'C', requests: [r('waiting', 9)] }]).map((t) => t.key), ['C', 'A']); }
 console.log('all ticket-list checks passed');

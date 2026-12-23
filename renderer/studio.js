@@ -23,7 +23,7 @@ const newStage = (tpl = {}) => ({ id: `s${Math.random().toString(36).slice(2, 8)
   posts: { comment: tpl.purpose !== 'prepare', defects: tpl.purpose !== 'prepare', move: false, pr: tpl.purpose === 'pre-merge' }, here: true, environment: '', instructions: '' });
 const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready to post', running: 'running', posting: 'posting', queued: 'queued', failed: "didn't finish", interrupted: "didn't finish", paused: 'paused', stopped: "didn't finish", posted: 'posted', rejected: 'rejected', removed: 'removed from queue', skipped: 'out of scope' };
 // what a state means, where it is not plain: shown as the tooltip on its name
-const STATE_TIP = { skipped: "No longer matches the pickup query; Test Lab won't run or post on it. It comes back if Jira moves it back.",
+const STATE_TIP = { skipped: "Not in the pickup query (any more); Test Lab won't run it. It is queued once Jira moves it there.",
   removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back." };
 
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
@@ -375,8 +375,9 @@ function permsStep(b) {
       ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
 }
 function permsSummary(b) {
+  const kept = coordWords(studio.data?.projects?.find((p) => p.id === b.id)?.workflow.permissions); // set in Settings only; the setup keeps them
   const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}${kept.length ? `<li data-perms="coord"><b>For the coordinator, without asking you:</b> ${esc(andList(kept))} (Settings → Permissions).</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option while auto-run is on; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -794,6 +795,22 @@ function outcomeText(d) {
   return `${OUTCOME_LEAD[d.verdict]}: ${String(d.summary ?? '').replace(/\s+/g, ' ').trim() || 'details below.'}\n\n${text}`;
 }
 const readyList = () => groupsOf(studio.status.tickets.filter((x) => x.state === 'awaiting-approval'), studio.status.active)[0]?.tickets ?? [];
+// What the coordinator asked for on this ticket: what waits, exactly as it would be sent, with its one button; then the record.
+function requestsHtml(t) {
+  const all = t.requests ?? []; if (!all.length) return ''; const wait = requestsWaiting(t); const past = all.filter((r) => !wait.includes(r)).reverse();
+  const files = (r) => (r.attachments?.length ? `<div class="s-part">Attachments · ${r.attachments.length}</div>${r.attachments.map((a) => `<div title="${esc(a.path)}">${esc(a.name)}</div>`).join('')}` : '');
+  const parts = (r) => (r.text != null ? 1 : 0) + (r.attachments?.length ?? 0) + (r.to ? 1 : 0);
+  // refused today: said in the open; older ones are in the record
+  const no = all.filter((r) => r.state === 'refused' && Date.now() - Date.parse(r.doneAt) < 864e5).slice(-3).reverse().map((r) => `<div class="s-warn" data-request-refused="${esc(r.id)}">Refused: ${r.unread ? 'a request of the coordinator' : `the coordinator asked to ${r.to ? `move this to "${esc(r.to)}"` : 'comment'}`}. ${esc(r.error)} Nothing was sent.</div>`).join('');
+  const cards = wait.map((r) => { const gone = (r.writes ?? []).filter((w) => w.ok); const busy = r.state === 'sending' || studio.busy === `req:${r.id}`;
+    return `<section class="pin" data-request="${esc(r.id)}" tabindex="-1"><div class="pin-h"><span class="what">The coordinator asks to ${r.action === 'move' ? 'move' : r.action === 'both' ? 'comment on and move' : 'comment on'} ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(r.sha).replace('draft', 'request')}</span></div>
+      <div class="s-draft">${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => `<div class="s-warn" data-request-hold>${esc(h)}</div>`).join('')}${gone.length ? `<div class="dim">Already sent: ${esc(gone.map((w) => w.name ?? w.kind).join(', '))}. The button sends the rest.</div>` : ''}
+      ${r.text != null ? `<pre class="s-pre" data-request-text>${esc(r.text)}</pre>${files(r)}` : ''}${r.to ? `<div>${r.text != null ? 'then ' : ''}moves from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b></div>` : ''}
+      <div class="faint">asked by the coordinator ${esc(ago(r.takenAt))}</div>
+      <div class="frow2"><button class="btn primary" data-s="request-yes" data-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>${busy ? 'sending…' : gone.length && gone.length < parts(r) ? (r.to && gone.length === parts(r) - 1 ? `Move to ${esc(r.to)}` : 'Send the rest') : r.action === 'move' ? `Move to ${esc(r.to)}` : r.action === 'both' ? `Post comment, move to ${esc(r.to)}` : 'Post comment'}</button><button class="btn" data-s="request-no" data-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>${r.action === 'move' || (r.to && gone.some((w) => w.kind === 'comment')) ? "Don't move" : "Don't post"}</button></div></div></section>`; }).join('');
+  const record = past.length ? `<details class="posted-fold" data-requests-past data-keep="requests:${esc(t.key)}"${studio.kept[`requests:${t.key}`] ? ' open' : ''}><summary><span class="dim">Asked by the coordinator · ${past.length}</span></summary>${past.map((r) => `<div class="pw" data-request-past="${esc(r.id)}">${r.state === 'done' ? '✓' : '✗'} ${r.action === 'move' ? '' : 'comment'}${r.action === 'both' ? ', then ' : ''}${r.to ? `move from "${esc(r.from)}" to "${esc(r.to)}"` : ''} · ${esc(new Date(r.doneAt).toLocaleString())} · <span class="faint">asked by the coordinator, ${esc(r.state === 'done' ? r.how : r.state === 'refused' ? `refused: ${r.error}` : (r.writes ?? []).some((w) => w.ok) ? `you said no to the rest; sent before: ${r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', ')}` : 'you said no: not sent')}</span>${r.url ? ` · <a class="jira" data-href="${esc(r.url)}">open</a>` : ''}${r.text ? `<pre class="s-pre">${esc(r.text)}</pre>${files(r)}` : ''}</div>`).join('')}</details>` : '';
+  return cards + no + record;
+}
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const extra = active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
@@ -801,7 +818,7 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays where the person can see that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-next" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${pin}${extra}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${pin}${extra}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
@@ -992,7 +1009,7 @@ const ageTip = (iso, state) => `${AGE_WORD[state] ?? 'ended'} ${ago(iso)}`;
 // One ticket of yours: its sign, key and title, the verdict and how long it waits; under it why it waits, where the
 // person has something to answer or to look at first.
 function ticketRowHtml(t, st) {
-  const need = t.state === 'needs-you' || t.state === 'awaiting-approval'; const why = reasonOf(t, st.active); const since = sinceOf(t, st.active);
+  const need = t.state === 'needs-you' || t.state === 'awaiting-approval' || requestsWaiting(t).length > 0; const why = reasonOf(t, st.active); const since = sinceOf(t, st.active);
   const sign = t.state === 'needs-you' ? '<span class="g need-sign" title="needs you: the run asks something">⚠</span>' : `<span class="g ${t.state === 'awaiting-approval' ? 'ready' : dotOf(t)}"${t.state === 'awaiting-approval' ? ' title="ready to post"' : ''}>●</span>`;
   const v = t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : '<span></span>';
   return `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${sign}<b>${hl(t.key)}</b><span class="sum" title="${esc(t.summary)}">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${v}${since ? `<span class="age" data-at="${esc(since)}" data-state="${esc(t.state)}" title="${esc(ageTip(since, t.state))}">${shortAge(since)}</span>` : '<span></span>'}${why ? `<span class="why" title="${esc(why)}">${esc(why)}</span>` : ''}</button>`;
@@ -1032,7 +1049,7 @@ function renderStudio() {
   const finding = document.activeElement?.id === 's-find' && el.contains(document.activeElement) ? caretOf(document.activeElement) : null;
   // a button with the keyboard keeps it: the same one is found again by what it does
   const bEl = document.activeElement?.closest?.('#studio button[data-s]'); const again = bEl ? `button${['data-s', 'data-key', 'data-id', 'data-q', 'data-label', 'data-i', 'data-j', 'data-pane'].filter((k) => bEl.hasAttribute(k)).map((k) => `[${k}="${CSS.escape(bEl.getAttribute(k))}"]`).join('')}` : null;
-  const pinned = document.activeElement?.id === 'pin';
+  const card = document.activeElement?.closest?.('#studio') && document.activeElement.matches('.pin') ? (document.activeElement.id ? '#pin' : `[data-request="${CSS.escape(document.activeElement.dataset.request ?? '')}"]`) : null;
   const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
@@ -1050,7 +1067,7 @@ function renderStudio() {
   if (aEl) restoreCaret($(`#studio [data-answer="${CSS.escape(aEl)}"]`), aCaret);
   if (finding) restoreCaret($('#studio #s-find'), finding);
   if (again && document.activeElement === document.body) $(`#studio ${again}`)?.focus({ preventScroll: true });
-  if (pinned) $('#studio #pin')?.focus({ preventScroll: true });
+  if (card) $(`#studio ${card}`)?.focus({ preventScroll: true });
   studio.drawn = studio.sel; // the ticket the page on screen is about
   renderStatus();
   placePreview();
@@ -1120,7 +1137,7 @@ const noteHere = () => (studio.note && (!studio.noteFor || (studio.view === 'tic
 const readNote = () => { if (!studio.noteFor || studio.noteFor === studio.sel) studio.note = null; };
 // the person is typing: the keyboard stays where it is
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]');
-async function act(name, fn, key = null) { const here = key !== studio.sel; studio.busy = name; say('', null); renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) say(r.error ?? 'That did not work.', key, here); await loadStatus(); renderStudio(); return r; }
+async function act(name, fn, key = null) { const here = key !== studio.sel; studio.busy = name; say('', null); renderStudio(); const r = await fn(); if (studio.busy === name) studio.busy = null; if (r && r.ok === false) say(r.error ?? 'That did not work.', key, here); await loadStatus(); renderStudio(); return r; }
 
 document.addEventListener('click', async (e) => {
   const link = e.target.closest('#studio .jira[data-href]');
@@ -1190,11 +1207,15 @@ document.addEventListener('click', async (e) => {
   if (a === 'pane') return setPane(btn.dataset.pane, { focusInput: true });
   if (!t) return;
   if (a === 'start-over') {
-    const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3><div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'primary']]);
+    const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3><div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'danger']]);
     if (yes !== 'over') return;
     const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
   }
   if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key), t.key); }
+  if (a === 'request-yes' || a === 'request-no') {
+    const r = (t.requests ?? []).find((x) => x.id === btn.dataset.id); if (!r || studio.busy === `req:${r.id}`) return;
+    return act(`req:${r.id}`, () => S().decideRequest(pid, t.key, r.id, a === 'request-yes' ? { approve: true, sha: r.sha, to: r.to ?? null } : { approve: false }), t.key);
+  }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;
     const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3><div>The run ends where it is and nothing is posted. Its session is kept: ▶ can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : t.state === 'paused' ? 'Keep it paused' : 'Keep it'], ['stop', 'Stop the run', 'danger']]);

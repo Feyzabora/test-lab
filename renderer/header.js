@@ -49,7 +49,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto-run: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
+  const need = n('needs-you'); const ready = n('awaiting-approval'); const asks = askingFirst(st.tickets).length; const running = n('running', 'posting'); const paused = n('paused');
   const jira = (short) => (studio.busy === 'poll' ? `<span class="faint">${short ? 'Jira…' : 'checking Jira…'}</span>` : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${short ? `Jira${st.lastError ? ' !' : ''}` : st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
   // what waits for the person first; whether auto-run is on is on its switch, just beside. cut: what goes when it does not
   // fit, one after the other: Jira's age, then the words, then who does auto-run. What waits for the person stays.
@@ -57,6 +57,7 @@ function renderStatus() {
     const parts = []; const short = cut > 1;
     if (need) parts.push(`<button type="button" class="link-btn need" data-act="needs" title="The oldest question; again for the next">${need === 1 ? '1 needs you' : `${need} need you`}</button>`);
     if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
+    if (asks) parts.push(`<button type="button" class="link-btn need" data-act="requests" title="What the coordinator asks for in Jira, the oldest first; again for the next">${asks} ${asks === 1 ? 'request' : 'requests'}</button>`);
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
@@ -93,20 +94,20 @@ function renderSwitcher() {
 }
 // "needs you" and "ready" in the status line: the ticket that has waited longest, its card in view and with the keyboard;
 // pressed again there, the next one. From wherever the window is: the Loop page, Settings, another tab.
-async function openOldest(state) {
+async function openOldest(state) { // state 'request': a ticket the coordinator asks something for
   if (typeof studio === 'undefined' || !studio.status || studio.builder) return;
-  const list = groupsOf(studio.status.tickets.filter((t) => t.state === state), studio.status.active)[0]?.tickets ?? [];
+  const asks = state === 'request'; const list = asks ? askingFirst(studio.status.tickets) : groupsOf(studio.status.tickets.filter((t) => t.state === state), studio.status.active)[0]?.tickets ?? [];
   const here = studio.open && studio.view === 'tickets' && !studio.foreign && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode);
-  const t = nextOf(list, here ? studio.sel : null); if (t) return openTicketCard(t.key);
+  const t = nextOf(list, here ? studio.sel : null); if (t) return openTicketCard(t.key, asks ? '[data-request]' : '#pin');
 }
 // a ticket's page on its state card, with the keyboard on the card
-async function openTicketCard(key) {
+async function openTicketCard(key, card = '#pin') {
   if (typeof sheet !== 'undefined' && sheet.mode) closeSheet();
   if (leaveViewer()) showViewer();
   if (!studio.open) await openStudio();
   readNote(); if (studio.sel !== key) studio.det = null;
   Object.assign(studio, { sel: key, view: 'tickets', pane: 'overview', foreign: null, next: null, eventsRun: undefined }); await loadStatus(); renderStudio();
-  document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); if (!typing()) document.querySelector('#studio #pin')?.focus({ preventScroll: true });
+  document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); if (!typing()) document.querySelector(`#studio ${card}`)?.focus({ preventScroll: true });
   document.querySelector('#studio .s-ticket.on')?.scrollIntoView({ block: 'nearest' });
 }
 // a file open in the viewer is closed first
