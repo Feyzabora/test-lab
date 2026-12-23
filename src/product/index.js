@@ -11,7 +11,7 @@ const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createAdb } = require('./device');
 const { createTicketAgents } = require('./ticket-agent');
-const { createGithub } = require('./github');
+const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 
@@ -54,11 +54,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
+  // with a stand-in Jira (checks) nothing outside is asked
+  const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
