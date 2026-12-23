@@ -42,7 +42,7 @@ const partsOf = (r) => [...(r.text != null ? [{ kind: 'comment', text: r.text }]
 const wentIn = (r, w) => (r.writes ?? []).some((x) => x.ok && slotOf(x) === slotOf(w));
 const allWent = (r) => partsOf(r).every((w) => wentIn(r, w));
 
-function createRequests({ projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, busy = () => null, landedMs = 45e3, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
+function createRequests({ saved = () => true, projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, attachChecked, secretsOf, masker, knownIn, looksSecret, secretsIn, fileSecret, unreadEnv, hideSecrets, busy = () => null, landedMs = 45e3, commentWarnings, saidError, startedAt, onRequest = () => {} }) {
   const maskFor = (project) => masker(secretsOf(project));
   // what is shown or kept beside the request itself: no value the secrets check finds stays in it
   const hideFor = (project) => { const mask = maskFor(project); const known = knownIn(project); return (x) => hideSecrets(mask(x), known); };
@@ -224,11 +224,12 @@ function createRequests({ projects, load, update, jiraFor, notify, inLine, arriv
     const jira = jiraFor(project); const went = (w) => wentIn(recOf(pid, key, id), w); const some = () => recOf(pid, key, id).writes.some((w) => w.ok);
     const back = (error, failed = true) => { const x = change(pid, key, id, (y) => { y.state = 'waiting'; y.error = error; y.noted = false; }); say(pid, x, failed ? { kind: 'post-failed', id: `${pid}:${id}:${now()}`, title: `${key}: ${some() ? 'only part of what the coordinator asked for was sent' : 'what the coordinator asked for was not sent'}`, body: error } : { kind: 'approval', id: `${pid}:${id}:${now()}`, title: `${key}: the rest of a coordinator request waits for you`, body: error }); tell(pid, x); return { ok: false, error }; };
     const off = () => back(`The switch was turned off${some() ? '; what is posted stays, the rest waits' : ''}.`, false);
+    { const why = saved(); if (why !== true) return back(why); } // what cannot be noted is not sent
     const held = new Map(); // the files as they were compared with what was checked: these bytes go, whatever lies there by then
     const once = async (w, go) => {
       const tried = recOf(pid, key, id).tried[slotOf(w)]; let got = {};
       if (!(tried && await landed(jira, key, { ...w, tried }, recOf(pid, key, id).gaveUp?.[slotOf(w)] ?? tried))) {
-        change(pid, key, id, (x) => { x.tried[slotOf(w)] = now(); });
+        change(pid, key, id, (x) => { x.tried[slotOf(w)] = now(); }); const why = saved(); if (why !== true) { change(pid, key, id, (x) => { delete x.tried[slotOf(w)]; }); throw new Error(why); }
         try { got = (await go()) ?? {}; } catch (err) { change(pid, key, id, (x) => { if (err.unsure) (x.gaveUp ??= {})[slotOf(w)] = now(); else delete x.tried[slotOf(w)]; }); throw err; }
       }
       change(pid, key, id, (x) => { wrote(x, w); if (got.url) x.url = got.url; });
