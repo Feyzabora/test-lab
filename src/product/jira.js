@@ -21,12 +21,17 @@ function adfText(node, depth = 0) {
     case 'text': return node.text ?? '';
     case 'hardBreak': return '\n';
     case 'mention': return node.attrs?.text ?? '@someone';
-    case 'emoji': return node.attrs?.text ?? '';
+    case 'emoji': return node.attrs?.text ?? node.attrs?.shortName ?? '';
     case 'inlineCard': case 'blockCard': return node.attrs?.url ?? '';
     case 'paragraph': return `${kids()}\n\n`;
     case 'heading': return `${'#'.repeat(node.attrs?.level ?? 2)} ${kids()}\n\n`;
     case 'bulletList': return `${(node.content ?? []).map((li) => `${'  '.repeat(depth)}- ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
     case 'orderedList': return `${(node.content ?? []).map((li, i) => `${'  '.repeat(depth)}${i + 1}. ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
+    // check boxes, one line each; one inside another is a detail of it
+    case 'taskList': return `${(node.content ?? []).map((x) => (x.type === 'taskList' ? adfText(x, depth + 1).trimEnd() : `${'  '.repeat(depth)}- [${x.attrs?.state === 'DONE' ? 'x' : ' '}] ${adfText(x.content ?? [], depth + 1).trim()}`)).join('\n')}\n\n`;
+    case 'decisionList': return `${(node.content ?? []).map((x) => `${'  '.repeat(depth)}- ${adfText(x.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
+    // a panel that opens: its title, and where it ends, so that what follows is not read as part of it (coverage.js)
+    case 'expand': case 'nestedExpand': { const title = String(node.attrs?.title ?? '').replace(/\s+/g, ' ').trim(); return title ? `**${title}**\n\n${kids().trim()}\n\n(end of “${title}”)\n\n` : `${kids()}\n\n`; }
     case 'codeBlock': return `\`\`\`\n${kids()}\n\`\`\`\n\n`;
     case 'rule': return '---\n\n';
     case 'tableRow': return `${(node.content ?? []).map((c) => adfText(c.content ?? [], depth).trim()).join(' | ')}\n`;

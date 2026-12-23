@@ -749,6 +749,8 @@ function waitingHtml(t) {
 // What it leaves to the person: listed with its verdict instead of asked
 function decisionsHtml(t) { const l = (t.runs ?? []).at(-1)?.decisions ?? []; return l.length ? `<section class="s-answers" data-decisions aria-label="For you to decide"><h3>For you to decide · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
+// What a run took from a ticket that names no criteria Test Lab can read: a pass is held against this list
+function requirementsHtml(t) { const l = (t.runs ?? []).at(-1)?.requirements ?? []; return l.length ? `<section class="s-answers" data-requirements aria-label="Requirements taken from the text by the run"><h3>Requirements taken from the text by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x.text)}</li>`).join('')}</ul></section>` : ''; }
 // The project's own rules a run had, and what its checks did: refused, could not answer, changed; each thing once
 function checksHtmlOf(t) {
   const run = (t.runs ?? []).at(-1); if (!run?.rules) return ''; const r = run.rules; const chain = []; for (let x = run; x && !chain.includes(x); x = t.runs.find((y) => y.id === x.resumedFrom)) chain.push(x);
@@ -839,7 +841,7 @@ function overviewHtml(t, active, canRun) {
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-next" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
   return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}${checksHtmlOf(t)}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${requirementsHtml(t)}${answersHtml(t)}${assumedHtml(t)}${checksHtmlOf(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant

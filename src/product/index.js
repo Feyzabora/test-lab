@@ -37,7 +37,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }, { all: path.join(data, 'checks') }];
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'rules-on.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: coordPrivate }, { all: path.join(data, 'checks') }];
   // the copies of the projects' own checks, as approved; what no project needs any more goes at the start
   const checkStore = PR.createStore(path.join(data, 'checks'));
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
@@ -60,6 +60,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
+  // an older Test Lab does not know the switch for the project's own rules and dropped it: said once, by name
+  if (projects.rulesLost.length) notify({ kind: 'approval', id: `rules-lost:${projects.rulesLost.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'The project\'s own rules and checks are off', body: `${projects.rulesLost.map((p) => p.name).join(', ')}: an older Test Lab was used in between, and it turned them off. Runs don't see the project's CLAUDE.md or its checks until you turn them on again in Settings → Permissions.` });
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
   const pathReady = widenPath().catch(() => {});

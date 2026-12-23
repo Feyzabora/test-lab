@@ -191,7 +191,7 @@ function problems(p) {
 // when both say so: editing the file gives Test Lab no permission. Without a seal the file is taken.
 function createProjects({ file, seal = null }) {
   const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects : [] }; } catch { return { active: null, projects: [] }; } };
-  const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
+  const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); noteRules(all); };
   const sealed = new Map(); // id -> permissions, read from the seal once
   const sealOf = (id) => {
     if (!sealed.has(id)) { let x = null; try { x = JSON.parse(seal.get(id)); } catch { x = null; } sealed.set(id, x?.project === id ? cleanPermissions(x) : null); } // another project's seal counts for nothing
@@ -208,6 +208,10 @@ function createProjects({ file, seal = null }) {
   // edit of the file while Test Lab runs changes neither.
   const moves = new Map(); const movesOf = (p) => { if (!moves.has(p.id)) moves.set(p.id, structuredClone(p.practices?.moves ?? null)); return moves.get(p.id); };
   const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; const m = movesOf(p); return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) }, ...(p.practices || m ? { practices: { ...p.practices, ...(m ? { moves: structuredClone(m) } : {}) } } : {}) }; }) }; };
+  // The projects whose own rules are on, kept beside the file: an older Test Lab does not know that switch and drops it when
+  // any switch is changed there. Coming back from it, the person is told once (rulesLost). It is a memory, not a permission.
+  const onFile = path.join(path.dirname(file), 'rules-on.json'); const rulesLost = []; const rulesOn = (all) => all.projects.filter((p) => cleanPermissions(p.workflow?.permissions).rules).map((p) => p.id).sort(); let noted = null;
+  const noteRules = (all) => { const ids = JSON.stringify(rulesOn(all)); if (ids === noted) return; try { if (ids === '[]' && !fs.existsSync(onFile)) { noted = ids; return; } const tmp = `${onFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, ids); fs.renameSync(tmp, onFile); noted = ids; } catch { /* a full disk: at the next change or start */ } };
   const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
   // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
   // nothing by it, with or without its seal.
@@ -221,9 +225,10 @@ function createProjects({ file, seal = null }) {
     }
     if (changed) try { write(all); } catch (err) { if (err.code !== 'ENOSPC') throw err; } // a full disk: done at the next start; without permissions in the file nothing goes alone
   }());
+  { const all = raw(); let was = []; try { was = JSON.parse(fs.readFileSync(onFile, 'utf8')); } catch { /* the first start that keeps it */ } const on = rulesOn(all); if (Array.isArray(was)) for (const p of all.projects) if (was.includes(p.id) && !on.includes(p.id)) rulesLost.push({ id: p.id, name: p.name }); noteRules(all); } // as the file says it: a keychain that is locked now is no older Test Lab
   read(); // from here on the never-touch list is this one
   return {
-    askAgain,
+    askAgain, rulesLost,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
