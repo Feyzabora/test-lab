@@ -3,7 +3,7 @@
 // launch that sets part of a test setup without its own data folder must refuse to start. Every launch here also
 // gets --user-data-dir on a throwaway folder, so even a broken guard could not reach the owner's real data.
 const fs = require('node:fs'); const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 module.exports = (win, app) => {
   // a copy this check started that did get running (the guard failed): it stops at once instead of checking again
   if (process.env.TEST_LAB_INSTANCE_CHILD) { console.log('[h] FAILED a second copy got running'); app.quit(); return; }
@@ -34,6 +34,12 @@ module.exports = (win, app) => {
         const r = await launch(bare);
         log('3 window-check copy, no test setup → exit', r.code, '|', r.out.split('\n').find((l) => /did not start/.test(l))?.slice(0, 120) ?? '(no message)');
         if (r.code !== 3) throw new Error(`the window-check copy started without a data folder: ${JSON.stringify(r)}`);
+      }
+      // 3b a data folder on a full disk (a small disk image of this check's own): it says so, not that it is running already
+      if (process.platform === 'darwin') {
+        const at = path.join(process.env.T, 'full-disk'); fs.mkdirSync(at); const h = (...a) => execFileSync('/usr/bin/hdiutil', a, { stdio: 'pipe' }); h('create', '-size', '12m', '-fs', 'HFS+', '-volname', 'testlab-check', '-quiet', `${at}.dmg`); h('attach', `${at}.dmg`, '-nobrowse', '-noautoopen', '-mountpoint', at, '-quiet');
+        const spare = path.join(at, 'spare'); fs.writeFileSync(spare, 'x'); let r; try { const fd = fs.openSync(path.join(at, 'filler'), 'a'); for (let n = 1 << 20; n >= 512;) { try { fs.writeSync(fd, Buffer.alloc(n)); } catch { n >>= 1; } } fs.closeSync(fd); fs.rmSync(spare); r = await launch({ ...process.env, TEST_LAB_USERDATA: at }); } finally { h('detach', at, '-force', '-quiet'); }
+        log('3b on a full disk → exit', r.code, '|', r.out.split('\n').find((l) => /did not start/.test(l))?.slice(0, 120) ?? '(no message)'); if (r.code !== 4 || !/disk .* full/.test(r.out) || /already running/.test(r.out)) throw new Error(`a full disk is not said: ${JSON.stringify(r)}`);
       }
       // 4 and this copy is still the one running
       log('4 first window still open:', !win.isDestroyed());

@@ -34,7 +34,13 @@ if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', pr
   const guard = require('./guard');
   const refusal = guard.startRefusal({ env: process.env, packaged: app.isPackaged, bundleId: guard.bundleIdOf(process.execPath) });
   if (refusal) { console.error(`Test Lab: ${refusal}`); process.exit(3); }
-  if (!app.requestSingleInstanceLock()) { console.error('Test Lab is already running with this data folder; its window was brought to the front.'); process.exit(0); }
+  if (!app.requestSingleInstanceLock()) {
+    // no room for the lock itself: nobody has this data folder, and without the lock it is not opened
+    const at = app.getPath('userData'); let lock = false; try { const pid = Number(/-(\d+)$/.exec(fs.readlinkSync(path.join(at, 'SingletonLock')))[1]); lock = pid !== process.pid && process.kill(pid, 0); } catch { /* nobody holds it */ }
+    let full = false; const probe = path.join(at, `room.${process.pid}`); if (!lock) { try { fs.writeFileSync(probe, 'x'.repeat(65536)); } catch (err) { full = ['ENOSPC', 'EDQUOT'].includes(err.code); } try { fs.rmSync(probe, { force: true }); } catch { /* it was not written */ } }
+    if (full) { const text = 'The disk of this computer is full, so Test Lab cannot start. Nothing is lost. Empty the Trash or delete old recordings, then open Test Lab again.'; console.error(`Test Lab did not start: ${text}`); if (app.isPackaged || !process.env.TEST_LAB_HARNESS) dialog.showErrorBox('The disk is full', text); process.exit(4); }
+    console.error('Test Lab is already running with this data folder; its window was brought to the front.'); process.exit(0);
+  }
   app.on('second-instance', () => {
     global.testLabSecondLaunches = (global.testLabSecondLaunches ?? 0) + 1;
     const w = BrowserWindow.getAllWindows()[0];
