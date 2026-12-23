@@ -32,7 +32,7 @@ function criteriaOf(description) {
     const head = headOf(l); if (head.rank !== null) { inside = panel ? 0.5 : level ?? 0; rank = head.rank; aside = false; last = null; base = 0; continue; } // 0.5: a heading inside the panel does not end it
     if (panel && inside !== null) { last = null; continue; }
     const label = LABEL.exec(l.replace(/^(?:[-*+•]|\d+[.)])\s+/, '')); const scenario = SCENARIO.exec(l);
-    if (inside !== null && ((level !== null && (inside === 0 || level <= inside)) || head.other)) { inside = null; last = null; aside = head.other; if (!label && !scenario) continue; } if (level !== null || head.other) aside = head.other;
+    if (inside !== null && ((level !== null && (inside === 0 || level <= inside)) || head.other)) { inside = null; last = null; aside = head.other; if (!label && !scenario) continue; } if (level !== null || panel || head.other) aside = true; // check boxes under a heading of their own are its
     if (scenario) { add(scenario[1]); last.gherkin = true; continue; }
     if (last?.gherkin && GHERKIN.test(l)) { last.text += ` ${l}`; continue; }
     const b = BULLET.exec(raw); const box = inside === null && !aside && !label ? BOX.exec(raw) : null; if (box) { if (last?.box !== undefined && /^\s*/.exec(raw)[0].length > last.box) last.text += ` ${plain(box[1])}`; else { add(plain(box[1]), 3); last.box = /^\s*/.exec(raw)[0].length; } continue; } // one bullet that is a whole "given …, when …, then …" is a criterion wherever it stands
@@ -52,10 +52,10 @@ function criteriaOf(description) {
 
 // What a run wrote down as the ticket's requirements, where none can be read from the ticket: [{ id, text }] or null.
 const NONE = /^\W*(?:none|nothing|n\/?a)?\W*$/i;
-function understood(x) {
+function understood(x, hide = (s) => s) {
   const l = (Array.isArray(x) ? x : Array.isArray(x?.requirements) ? x.requirements : []).map((y) => (typeof y === 'string' ? { text: y } : y)).filter((y) => typeof y?.text === 'string' && !NONE.test(y.text)).slice(0, 200); if (!l.length) return null;
-  const said = l.map((y) => (typeof y.id === 'string' && /^[\w .-]{1,40}$/.test(y.id.trim()) ? idOf(y.id) : null)); const taken = new Set(said.filter(Boolean)); const used = new Set(); let n = 0;
-  return l.map((y, i) => { let id = said[i]; if (!id || used.has(id)) { do n += 1; while (taken.has(`R${n}`)); id = `R${n}`; taken.add(id); } used.add(id); return { id, text: line(y.text, 300) }; });
+  const said = l.map((y) => (typeof y.id === 'string' && /^[\w .-]{1,40}$/.test(y.id.trim()) && hide(y.id) === y.id ? idOf(y.id) : null)); const taken = new Set(said.filter(Boolean)); const used = new Set(); let n = 0;
+  return l.map((y, i) => { let id = said[i]; if (!id || used.has(id)) { do n += 1; while (taken.has(`R${n}`)); id = `R${n}`; taken.add(id); } used.add(id); return { id, text: line(hide(y.text), 300) }; });
 }
 const UNDERSTOOD = (file) => `write down what you take from the ticket as its requirements, from its title, its text and its parent, at: ${file}
    It is a JSON list with one entry for each requirement that can be tested: {"id": "R1", "text": "<the requirement, in one sentence>"}. A ticket that says little has at least the one its title names. Test Lab shows the list on the ticket, the comment says that the run took it from the text, and what is on it stays on it. "checked" in the verdict file has an entry for each of its ids.`;
@@ -110,16 +110,18 @@ function testedPart(v, open, given = null, hide = (s) => s) {
   return both && given?.by === 'run' ? `\n\n${TAKEN}${both}` : both;
 }
 const TAKEN = 'Requirements taken from the text by the run.';
-// A part of the run's own under one of these two headings is taken out of its comment. open: what it names as not tested.
-const OWN = /^(?:what (?:was|is|were) )?(not )?tested\s*:?$/i;
+// A part of the run's own under one of these two headings is taken out of its comment: its list, or its first paragraph, and
+// nothing after that. open: what it names as not tested.
+const OWN = /^(?:what (?:was|is|were) )?(not )?tested\s*:?$/i; const NOTHING_LEFT = /^\W*(?:nothing|none)(?: (?:was|is|were))?(?: (?:left|skipped))?(?: (?:out|open|untested|over))?\W*$/i;
 function ownParts(comment) {
-  const out = []; const open = []; let inside = null;
-  for (const raw of String(comment ?? '').split(/\r?\n/)) {
-    const l = plain(raw); const own = /^\s*[-*+•]\s/.test(raw) ? null : OWN.exec(l); if (own) { inside = own[1] ? 'open' : 'done'; continue; }
-    if (inside && (/^\s*#{1,6}\s/.test(raw) || /^\s*(?:\*\*|__).+(?:\*\*|__)\s*:?\s*$/.test(raw))) inside = null;
-    if (!inside) out.push(raw); else if (inside === 'open') { const x = l.replace(/^(?:[-*+•]|\d+[.)])\s+/, ''); if (!NONE.test(x)) open.push(line(x, 300)); }
+  const text = String(comment ?? ''); const out = []; const open = []; let inside = null; let found = false; let item = null; let bullets = false; let gap = true;
+  for (const raw of text.split(/\r?\n/)) {
+    const l = plain(raw); const bullet = /^\s*(?:[-*+•]|\d+[.)])\s+/.test(raw); const own = bullet ? null : OWN.exec(l); if (own) { inside = own[1] ? 'open' : 'done'; found = true; item = null; bullets = false; gap = true; continue; }
+    if (inside && l && (/^\s*#{1,6}\s/.test(raw) || /^\s*(?:\*\*|__).+(?:\*\*|__)\s*:?\s*$/.test(raw) || (gap && item !== null && !bullet && !(bullets && /^\s/.test(raw))) || (bullet && item !== null && !bullets))) inside = null;
+    if (!inside) { out.push(raw); continue; } if (!l) { gap = true; continue; } gap = false;
+    if (bullet || item === null) { item = open.length; bullets ||= bullet; if (inside === 'open') open.push(l.replace(/^(?:[-*+•]|\d+[.)])\s+/, '')); } else if (inside === 'open') open[item] += ` ${l}`;
   }
-  return { text: open.length || out.length < String(comment ?? '').split(/\r?\n/).length ? out.join('\n').replace(/\n{3,}/g, '\n\n').trim() : String(comment ?? ''), open };
+  return { text: found ? out.join('\n').replace(/\n{3,}/g, '\n\n').trim() : text, open: open.filter((x) => !NONE.test(x) && !NOTHING_LEFT.test(x)).map((x) => line(x, 300)) };
 }
 // for the brief and for asking once
 const givenText = (given, scenarios = []) => { const l = [...(given?.list ?? []).map((x) => `${x.id}: ${x.text}`), ...scenarios.map((id) => `${id}: a scenario of this ticket's specs`)]; return [...(given?.list?.length ? [] : ['   (Test Lab can read no list of requirements in the ticket: use the ids of the list you write down in requirements.json)']), ...l.map((x) => `   - ${x}`)].join('\n'); };

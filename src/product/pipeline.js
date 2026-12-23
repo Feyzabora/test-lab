@@ -417,7 +417,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   function noteUnderstood(pid, key, runId, slot, file) {
     if (!slot.given || (slot.given.list.length && slot.given.by !== 'run')) return; let raw;
     try { const st = fs.statSync(file); const at = `${file}:${st.mtimeMs}:${st.size}`; if (slot.reqSeen === at || st.size > 400_000) return; raw = JSON.parse(fs.readFileSync(file, 'utf8')); slot.reqSeen = at; } catch { return; } // not there, or half written
-    const project = projects.get(pid); if (!project) return; const mask = masker(secretsOf(project)); const known = knownIn(project); const got = understood(raw)?.map((x) => ({ id: x.id, text: hideSecrets(mask(x.text), known) })); if (!got) return;
+    const project = projects.get(pid); if (!project) return; const mask = masker(secretsOf(project)); const known = knownIn(project); const got = understood(raw, (s) => hideSecrets(mask(s), known)); if (!got) return;
     const had = slot.given.by === 'run' ? slot.given.list : []; const more = got.filter((x) => !had.some((y) => idOf(y.id) === idOf(x.id))); if (!more.length) return;
     slot.given = { ...slot.given, list: [...had, ...more], by: 'run' }; delete slot.given.unknown; try { fs.writeFileSync(givenFile(pid, runId), JSON.stringify(slot.given)); } catch { /* it is in memory */ }
     update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.requirements = slot.given.list; });
