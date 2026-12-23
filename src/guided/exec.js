@@ -20,8 +20,14 @@ function createWhich({ only = null, harness = false, env = process.env, home = o
 function parseDevices(out) { return String(out).split(/\r?\n/).map((l) => /^(\S+)\s+(device|offline|unauthorized|authorizing|recovery|sideload|bootloader)\b/.exec(l)).filter(Boolean).map((m) => ({ udid: m[1], state: m[2] })); }
 
 function endTree(pid, hard) { try { if (WIN) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }); else process.kill(-pid, hard ? 'SIGKILL' : 'SIGTERM'); } catch { /* gone */ } }
+// When a process began, in words of its own computer's clock. The number of a process is used again after it ended; the
+// number with this is not.
+const ask = (file, args) => new Promise((resolve) => { execFile(file, args, { timeout: 8000, maxBuffer: 16e6, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }, (_e, out) => resolve(String(out ?? ''))); });
+const beganAt = async (pid) => (await (WIN ? ask('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`]) : ask('ps', ['-p', String(pid), '-o', 'lstart=']))).replace(/\s+/g, ' ').trim() || null;
+// everything still in the group a command was started in, its own process included
+const groupOf = async (pid) => (WIN ? ((await beganAt(pid)) ? [pid] : []) : (await ask('ps', ['-ax', '-o', 'pid=,pgid=,stat='])).split('\n').map((l) => l.trim().split(/\s+/)).filter((x) => x[1] === String(pid) && !/^Z/.test(x[2] ?? '')).map((x) => Number(x[0])));
 // local: whether a repository's own programs (node_modules/.bin) may start; a test run without stand-ins says no
-function createExec({ which, env = process.env, local = true }) {
+function createExec({ which, env = process.env, local = true, graceMs = 3000 }) {
   const envFor = (file) => { const e = { ...env, NO_COLOR: '1', GIT_TERMINAL_PROMPT: '0', PATH: [path.dirname(file), env.PATH].filter(Boolean).join(path.delimiter) }; for (const k of ['ELECTRON_RUN_AS_NODE', 'FORCE_COLOR', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']) delete e[k]; return e; };
   function start({ argv, repo, cwd, line, timeoutMs = 0 }) {
     if (!known(argv)) throw new Error('That is not one of the commands the setup may run'); const [tool, ...args] = argv; const file = LOCAL.includes(tool) ? local && inDir(path.join(repo, 'node_modules', '.bin'), tool) : which(tool);
@@ -37,7 +43,7 @@ function createExec({ which, env = process.env, local = true }) {
       // something it started may keep its output open after it ended: do not wait for that for ever
       child.on('exit', (code) => setTimeout(() => end({ code }), 2000));
     });
-    return { osPid: child.pid ?? null, done, kill };
+    return { osPid: child.pid ?? null, started: child.pid ? beganAt(child.pid) : Promise.resolve(null), done, kill };
   }
   // whether a command from before a crash is still running: the number alone could be another program by now
   function alive(pid, command) {
@@ -45,8 +51,15 @@ function createExec({ which, env = process.env, local = true }) {
     const r = WIN ? spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', timeout: 8000, windowsHide: true }) : spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5000 });
     const tool = path.basename(String(command).split(' ')[0]); return !!tool && String(r.stdout ?? '').includes(tool);
   }
+  // What a command of a setup that broke off left running: ended, with all it started, when it is surely that one (its
+  // number and the moment it began). In doubt nothing is ended, and the setup does not go on beside it.
+  async function endLeft({ osPid, started, command } = {}) {
+    if (!Number.isInteger(osPid) || osPid <= 1) return { ok: true, ended: false }; const still = { ok: false, error: `"${command}" from before is still running. Try again when it has ended.` };
+    const now = await beganAt(osPid); if (now ? started && now !== started : !(await groupOf(osPid)).length) return { ok: true, ended: false }; if (!now) return still; if (!started) return alive(osPid, command) ? still : { ok: true, ended: false };
+    for (const hard of [false, true]) { endTree(osPid, hard); const end = Date.now() + (hard ? 3000 : graceMs); do { if (!(await groupOf(osPid)).length) return { ok: true, ended: true }; await new Promise((r) => setTimeout(r, 100)); } while (Date.now() < end); } return still;
+  }
   // the phones adb lists; asked only when the project tests an app
   const devices = () => new Promise((resolve) => { const f = which('adb'); if (!f) { resolve([]); return; } const l = launcher(f); execFile(l.file, [...l.pre, 'devices'], { timeout: 10_000, windowsHide: true, env: envFor(f) }, (err, out) => resolve(err ? [] : parseDevices(out))); });
-  return { start, alive, devices };
+  return { start, alive, endLeft, devices };
 }
 module.exports = { createExec, createWhich, parseDevices };

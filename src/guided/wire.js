@@ -18,13 +18,13 @@ function setupGuided({ app, ipcMain, safeStorage, clipboard, harness, product, c
   const lease = createLease({ dir: co.leaseDir, dataDir }); lease.leftovers().catch(() => { /* it runs out by itself */ });
   let timing = {}; if (dev && process.env.TEST_LAB_GUIDED_TIMING) try { timing = JSON.parse(process.env.TEST_LAB_GUIDED_TIMING); } catch { /* the usual */ }
   const guided = createGuided({
-    file: path.join(dataDir, 'guided-setup.json'), dataDir, project, used: co.used, busy, start: exec.start, alive: exec.alive, ask: co.send, seal, lease, timing, onChange: (pid) => send('guided-changed', { pid }),
+    file: path.join(dataDir, 'guided-setup.json'), dataDir, project, used: co.used, busy, start: exec.start, endLeft: exec.endLeft, ask: co.send, seal, lease, timing, onChange: (pid) => send('guided-changed', { pid }),
     secrets: () => vault.names().filter((n) => !n.startsWith('permissions:')).map((n) => vault.get(n)),
     context: () => { const cwd = co.cwd(); return { cwd, home: os.homedir(), claudeDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), claudeConfig: co.config(), coordDir: co.dir(), legacyDir: co.legacyDir(), env: process.env, which, claude: async () => { const f = which('claude'); return f ? claudeStatus(f) : { installed: false }; }, devices: exec.devices, coordinatorUp: co.up, achillesVersion: product.achillesVersion() }; },
   });
   const call = (name, fn) => ipcMain.handle(`guided-${name}`, async (_e, pid, ...rest) => { try { return await fn(String(pid ?? ''), ...rest); } catch (err) { return { ok: false, error: String(err?.message ?? 'That did not work.').slice(0, 300) }; } });
   call('info', (pid) => ({ ok: true, used: co.used(), unfinished: co.used() && project(pid) ? guided.unfinished(pid) : null }));
-  for (const n of ['view', 'open', 'recheck', 'go', 'stop']) call(n, (pid) => guided[n](pid));
+  for (const n of ['view', 'open', 'recheck', 'refresh', 'go', 'stop']) call(n, (pid) => guided[n](pid));
   call('approve', (pid, o) => guided.approve(pid, { fingerprint: o?.fingerprint, items: o?.items })); call('explain', (pid, id) => guided.explain(pid, String(id))); call('did', (pid, id) => guided.did(pid, String(id)));
   // copies the command or the names of one line of the list, as Test Lab holds it
   call('copy', (pid, id) => { const v = guided.view(pid); const x = [...(v.result?.left ?? []), ...(v.plan?.person ?? [])].find((y) => y.id === id); const text = x?.command ?? x?.names?.map((n) => `${n}=`).join('\n'); if (!text) return { ok: false, error: 'There is nothing to copy.' }; if (harness) global.testLabCopied = text; else clipboard.writeText(text); return { ok: true }; });

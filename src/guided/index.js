@@ -4,10 +4,10 @@
 // deps: file, dataDir            where the record and the copies of changed settings are kept
 //       project(pid), context(project)  the project, and what checks.js needs to read its computer
 //       used(), busy(pid)        whether the coordinator is used; why not now, or null
-//       start({ argv, repo, cwd, line })  → { osPid, done → { code, killed, timedOut, missing }, kill() }  (exec.js)
+//       start({ argv, repo, cwd, line })  → { osPid, started, done → { code, killed, timedOut, missing }, kill() }  (exec.js)
 //       ask(text)                hands the coordinator a message → { ok, error }
 //       seal { close(text), open(text) }  the approval is sealed on disk, so no other program can write one
-//       lease { take(udid), release(udid) } or null; secrets(pid); alive(osPid, command); onChange(pid); timing
+//       lease { take(udid), release(udid) } or null; secrets(pid); endLeft({ osPid, started, command }) → { ok, ended } or { ok: false, error }; onChange(pid); timing
 'use strict';
 const fs = require('node:fs'); const path = require('node:path');
 const { readFacts } = require('./checks'); const { buildPlan } = require('./plan'); const { argvOf, shownOf } = require('./commands'); const { createScrub, deep } = require('./scrub'); const { reasonOf } = require('./reasons'); const talk = require('./talk'); const { prepareCoordDir } = require('../coordinator');
@@ -39,11 +39,11 @@ function createGuided(deps) {
   async function look(pid) { // the facts and the list, fresh
     const s = slot(pid); const project = deps.project(pid); if (!project?.repo) throw new Error('No such project'); const ctx = { ...deps.context(project), repo: project.repo };
     const facts = await readFacts(ctx); if (closed) throw quiet; const wanted = s.rec.suggested.filter((x) => !s.rec.did.includes(`${x.title}|${x.command ?? ''}`));
-    s.plan = buildPlan(facts, { pid, repo: project.repo, claudeDir: ctx.claudeDir, coordDir: ctx.coordDir, dataDir: deps.dataDir, suggested: wanted }); return { s, project, ctx, facts, plan: s.plan };
+    s.plan = buildPlan(facts, { pid, repo: project.repo, claudeDir: ctx.claudeDir, coordDir: ctx.coordDir, dataDir: deps.dataDir, suggested: wanted }); s.canAsk = !!canTalk(facts); return { s, project, ctx, facts, plan: s.plan };
   }
   function view(pid) {
     const s = live.get(pid) ?? (load()[pid] ? slot(pid) : null); if (!s) return { ok: true, phase: 'none', plan: null, steps: [], result: null, reading: false, note: null, said: null };
-    const { rec } = s; return { ok: true, phase: rec.phase, plan: s.plan, steps: rec.steps.map((x) => ({ ...x, asking: s.asking === x.id })), result: rec.result, reading: !!s.reading, note: rec.note, said: rec.said, more: !!s.more };
+    const { rec } = s; return { ok: true, phase: rec.phase, plan: s.plan, steps: rec.steps.map((x) => ({ ...x, asking: s.asking === x.id })), result: rec.result, reading: !!s.reading, note: rec.note, said: rec.said, more: !!s.more, canAsk: !!s.canAsk };
   }
 
   /* ---------- the coordinator's part ---------- */
@@ -62,12 +62,20 @@ function createGuided(deps) {
   async function recheck(pid) {
     if (!deps.used()) return { ok: false, error: 'The coordinator is switched off (Settings → Coordinator), so this is not offered.' }; if (!deps.project(pid)) return { ok: false, error: 'No such project' };
     if (slot(pid).rec.phase === 'running') return view(pid); const { s, facts } = await look(pid); if (s.rec.phase === 'running') return view(pid);
-    Object.assign(s.rec, { phase: 'plan', steps: [], approval: null, note: null, result: null, current: null }); save(pid); if (canTalk(facts) && !deps.busy(pid)) readNotes(pid); return view(pid);
+    Object.assign(s.rec, { phase: 'plan', steps: [], approval: null, note: null, result: null }); save(pid); if (canTalk(facts) && !deps.busy(pid)) readNotes(pid); return view(pid);
   }
   async function open(pid) {
     if (!deps.used() || !deps.project(pid)) return recheck(pid); const s = slot(pid);
     if (s.rec.phase === 'stopped') { await look(pid); return view(pid); } return recheck(pid);
   }
+  // something the page stands on changed outside it (the coordinator came up, its folder was allowed): the facts are read
+  // again and the page says what is so now. Nothing is tried or done for it.
+  async function refresh(pid) {
+    const s = slot(pid); if (!['stopped', 'done'].includes(s.rec.phase) || !deps.used() || !deps.project(pid)) return view(pid); const { plan, facts } = await look(pid); if (!['stopped', 'done'].includes(s.rec.phase) || s.starting) return view(pid);
+    const x = s.rec.steps.find((y) => y.id === 'try-coordinator' && y.state === 'failed' && y.action === 'start'); if (x && facts.coordinator.up) Object.assign(x, { action: 'try', reason: 'It was not there yet when this was tried. It runs now.' }); if (s.rec.phase === 'done') s.rec.result = resultOf(s.rec, plan); save(pid); return view(pid);
+  }
+  // what a closed or crashed Test Lab left running, before anything is started again; an error, or null
+  async function clearLeft(s) { const { rec } = s; if (!rec.current?.osPid) return null; const { osPid, started = null, command: c } = rec.current; const r = await deps.endLeft({ osPid, started, command: c }); if (!r.ok) return r.error; rec.current = null; return null; }
   async function approve(pid, { fingerprint, items } = {}) {
     const project = deps.project(pid); if (!project || !deps.used()) return { ok: false, error: 'No such project' }; const s = slot(pid);
     if (running() || s.starting) return { ok: false, error: 'A setup is already running.' }; const why = deps.busy(pid); if (why) return { ok: false, error: `${why} Start the setup when that is done.` };
@@ -77,14 +85,14 @@ function createGuided(deps) {
       const all = [...plan.todo, ...plan.trial]; if (!Array.isArray(items) || !items.length || items.some((id) => !all.some((x) => x.id === id))) return { ok: false, error: 'Choose what to do from the list.' };
       s.rec.approval = deps.seal.close(JSON.stringify({ pid, fingerprint, at: new Date().toISOString(), items: Object.fromEntries(all.filter((x) => items.includes(x.id)).map((x) => [x.id, { sha: x.sha, commands: x.commands, udid: x.udid ?? null }])) }));
       s.rec.steps = all.map((x) => ({ id: x.id, title: x.title, shown: x.shown, trial: plan.trial.includes(x), needs: x.needs ?? [], state: items.includes(x.id) ? 'waiting' : 'left out', reason: null, out: [] })); Object.assign(s.rec, { note: null, result: null });
-      work(pid); return { ok: true };
+      const left = await clearLeft(s); if (left) { Object.assign(s.rec, { phase: 'plan', steps: [], approval: null }); return { ok: false, error: left }; } work(pid); return { ok: true };
     } finally { s.starting = false; }
   }
   async function go(pid) { // try again, or go on after a restart: the same approval, compared step by step
     const s = slot(pid); const { rec } = s; if (!deps.used() || !deps.project(pid)) return { ok: false, error: 'No such project' }; if (running() || s.starting) return { ok: false, error: 'A setup is already running.' };
     if (!['stopped', 'done'].includes(rec.phase)) return { ok: false, error: 'Approve the list first.' }; const why = deps.busy(pid); if (why) return { ok: false, error: `${why} Go on when that is done.` };
     if (!open_(rec.approval, pid)) { await recheck(pid); rec.note = 'Your approval was not found. Look at the list and approve it again.'; save(pid); return { ok: false, error: rec.note }; }
-    if (rec.current?.osPid && deps.alive(rec.current.osPid, rec.current.command)) return { ok: false, error: `"${rec.current.command}" from before is still running. Try again when it has ended.` };
+    s.starting = true; try { const left = await clearLeft(s); if (left) return { ok: false, error: left }; } finally { s.starting = false; }
     for (const x of rec.steps) if (!SETTLED.includes(x.state)) Object.assign(x, { state: 'waiting', reason: null, out: [] }); rec.result = null; work(pid); return { ok: true };
   }
   function stop(pid) { const s = live.get(pid); if (s?.rec.phase !== 'running') return { ok: false, error: 'Nothing is running.' }; s.stop = true; s.child?.kill(); return { ok: true }; }
@@ -94,7 +102,7 @@ function createGuided(deps) {
   async function command(pid, step, id, o, timeoutMs) {
     const s = slot(pid); const project = deps.project(pid); const scrub = scrubOf(s, project); const argv = argvOf(id, o); const shown = shownOf(id, o); step.out.push(`$ ${shown}`); let late = null;
     const line = (t) => { for (const l of scrub(String(t)).split(/\r?\n|\r/)) if (l.trim()) step.out.push(l.slice(0, 400)); if (step.out.length > OUT) step.out.splice(0, step.out.length - OUT); late ??= setTimeout(() => { late = null; if (!closed) deps.onChange(pid); }, 150); };
-    const child = deps.start({ argv, repo: project.repo, cwd: project.repo, line, timeoutMs }); s.child = child; s.rec.current = { osPid: child.osPid ?? null, command: shown }; save(pid);
+    const child = deps.start({ argv, repo: project.repo, cwd: project.repo, line, timeoutMs }); s.child = child; const now = { osPid: child.osPid ?? null, started: null, command: shown }; s.rec.current = now; save(pid); Promise.resolve(child.started).then((t) => { now.started = t ?? null; if (s.rec.current === now) save(pid); }).catch(() => {});
     const r = await child.done; clearTimeout(late); s.child = null; s.rec.current = null; if (closed) throw quiet; return { ...r, lines: step.out.slice(1) };
   }
   const fail = (step, reason) => { Object.assign(step, { state: 'failed', reason }); return false; };
@@ -146,7 +154,7 @@ function createGuided(deps) {
   }
   function resultOf(rec, plan) {
     const left = plan.todo.map((x) => ({ id: x.id, title: x.title, detail: rec.steps.find((y) => y.id === x.id)?.state === 'left out' ? 'You left this out.' : x.detail, action: 'list' }));
-    left.push(...plan.person); for (const x of rec.steps) if (x.trial && x.state === 'failed') { if (x.id === 'try-phone' && plan.person.some((p) => p.id === 'phone')) continue; left.push({ id: x.id, title: { 'try-coordinator': 'The coordinator did not answer', 'try-runner': 'The test runner did not start', 'try-phone': x.held ? 'The phone is in use' : 'The phone did not answer' }[x.id] ?? x.title, detail: x.reason, action: x.action ?? 'again' }); }
+    left.push(...plan.person); for (const x of rec.steps) if (x.trial && x.state === 'failed') { if (x.id === 'try-phone' && plan.person.some((p) => p.id === 'phone')) continue; left.push({ id: x.id, title: { 'try-coordinator': x.action === 'try' ? 'The coordinator has not been tried' : 'The coordinator did not answer', 'try-runner': 'The test runner did not start', 'try-phone': x.held ? 'The phone is in use' : 'The phone did not answer' }[x.id] ?? x.title, detail: x.reason, action: x.action === 'try' ? 'again' : x.action ?? 'again' }); }
     return { ready: !left.length, left, untried: rec.steps.filter((x) => x.trial && x.state === 'left out').map((x) => x.title), at: new Date().toISOString() };
   }
 
@@ -161,12 +169,12 @@ function createGuided(deps) {
     const s = live.get(pid); const x = s?.plan?.person.find((y) => y.id === id && y.from === 'coordinator'); if (!x) return { ok: false, error: 'That is not on the list.' }; s.rec.did.push(`${x.title}|${x.command ?? ''}`); const { plan } = await look(pid); if (s.rec.phase === 'done') s.rec.result = resultOf(s.rec, plan); save(pid); return { ok: true };
   }
   return {
-    open, recheck, view, approve, go, stop, explain, did,
+    open, recheck, refresh, view, approve, go, stop, explain, did,
     // a setup that stopped before its end, for the reminder on Projects
     unfinished(pid) { const v = view(pid); if (v.phase !== 'stopped') return null; const l = v.steps.filter((x) => !x.trial); const at = l.findIndex((x) => !SETTLED.includes(x.state)); return { at: at < 0 ? l.length : at + 1, of: l.length, title: l[at]?.title ?? null }; },
     holding: (pid) => (live.get(pid)?.rec.phase === 'running' ? 'Test Lab is setting this project up. It starts when that is done.' : null), running,
     async idle(pid) { for (;;) { const s = live.get(pid); const l = [s?.work, s?.why, s?.reading].filter(Boolean); if (!s?.work && !s?.asking && !s?.reading) return; await Promise.all(l); await new Promise((r) => setImmediate(r)); } },
-    close() { if (closed) return; for (const [pid, s] of live) if (s.rec.phase === 'running') { for (const x of s.rec.steps) if (x.state === 'running') Object.assign(x, { state: 'failed', reason: 'Test Lab was closed while this ran.' }); s.rec.phase = 'stopped'; s.rec.current = null; save(pid); } closed = true; for (const s of live.values()) s.child?.kill(); },
+    close() { if (closed) return; for (const [pid, s] of live) if (s.rec.phase === 'running') { for (const x of s.rec.steps) if (x.state === 'running') Object.assign(x, { state: 'failed', reason: 'Test Lab was closed while this ran.' }); s.rec.phase = 'stopped'; save(pid); } closed = true; for (const s of live.values()) s.child?.kill(); },
   };
 }
 module.exports = { createGuided };

@@ -148,6 +148,8 @@ At the end of the setup (also when you run it again, and in Settings → Coordin
 
 Test Lab runs the steps itself, from a fixed list (`src/guided/commands.js`): the lockfile's install (`npm ci`, `yarn install --frozen-lockfile` or `--immutable`, `pnpm install --frozen-lockfile`), `playwright install <browser>`, `claude plugin` for Achilles, and `lets-code claude-hook install`. The coordinator reads the project's setup notes and explains a failure; a command it suggests that is not on the list is shown for you to run. Test Lab never uses sudo, signs in for you, asks for a secret, or changes permissions or trust; `.env` values are blanked from what is shown and kept.
 
+A command a crash left running (an install that hangs, say) is ended before the setup goes on: only when its process number and the moment it began are the ones Test Lab wrote down, otherwise it says so and waits. When the coordinator comes up after the result was shown, the result follows by itself; nothing is tried again without a click.
+
 ## The board
 
 The board lists tickets by state: needs you, ready for approval, running, queued, did not finish, posted. A ticket waiting for an answer or an approval shows a blinking sign and an **ACTION NEEDED** badge. For the chosen ticket you see the agent's activity live, answer its questions, allow or refuse a command, send it a message, stop it, and read the draft. **Approve and send** sends exactly what is in the draft (your edits included); until then nothing reaches Jira. "Turn the loop on" makes Test Lab check Jira on its own and run tickets one at a time. Saved filters appear as tabs.

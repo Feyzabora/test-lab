@@ -66,7 +66,7 @@ function guidedStep(x, v) {
   return `<div class="g-item" data-guided-step="${esc(x.id)}" data-state="${esc(x.state)}"><span class="g ${cls}" aria-hidden="true">${sign}</span><div><b>${esc(x.title)}</b> <span class="faint">${word}</span>${x.reason ? `<div class="${x.state === 'failed' ? 'g fail' : 'dim'}">${esc(x.reason)}</div>` : ''}
     ${x.asking ? '<div class="dim" role="status">Asking the coordinator…</div>' : x.said ? `<div class="g-said"><span class="faint">The coordinator:</span> ${esc(x.said)}</div>` : ''}
     ${out.length ? `<details data-guided-out="${esc(x.id)}" ${guide.open.has(x.id) || x.state === 'running' ? 'open' : ''}><summary class="dim">what it printed</summary><pre>${esc(out.slice(x.state === 'running' ? -8 : -60).join('\n'))}</pre></details>` : ''}</div>
-    ${x.state === 'failed' && v.phase !== 'running' && !x.asking && !x.said ? `<span class="g-act"><button class="btn" data-guided="explain" data-id="${esc(x.id)}">ask the coordinator why</button></span>` : ''}</div>`;
+    ${x.state === 'failed' && v.phase !== 'running' && !x.asking && !x.said && v.canAsk && x.action !== 'try' ? `<span class="g-act"><button class="btn" data-guided="explain" data-id="${esc(x.id)}">ask the coordinator why</button></span>` : ''}</div>`;
 }
 const guidedSteps = (v) => `<section class="sgroup"><h3>${v.phase === 'running' ? 'Setting up' : 'Steps'}</h3>${v.steps.map((x) => guidedStep(x, v)).join('')}</section>`;
 function guidedBody(v) {
@@ -117,9 +117,10 @@ window.addEventListener('keydown', (e) => {
 window.lab.onGuided(({ pid }) => { if (pid === guide.pid) loadGuided(); else refreshGuided(); });
 // the coordinator started, stopped or was allowed its folder: what is offered and the list on screen follow (called when
 // the coordinator's health is read, studio.js; more often while the page is open)
-const healthKey = async () => { const h = await window.lab.loopStatus(); return JSON.stringify([h?.coordinator?.job ?? null, !!h?.workspaceTrusted]); };
+// list: what the list depends on; down: what the result and the steps say besides
+const healthKey = async () => { const h = await window.lab.loopStatus(); return { list: JSON.stringify([h?.coordinator?.job ?? null, !!h?.workspaceTrusted]), down: h?.status === 'down' }; };
 async function followHealth() {
-  await refreshGuided(); if (guide.view?.phase !== 'plan') return; const now = await healthKey(); const was = guide.health; guide.health = now;
-  if (guide.pid && was && was !== now && guide.view?.phase === 'plan' && !guide.busy) guidedDo('check', () => guidedApi().recheck(guide.pid));
+  await refreshGuided(); if (!['plan', 'stopped', 'done'].includes(guide.view?.phase)) return; const now = await healthKey(); if (!guide.pid || guide.busy) return; const was = guide.health; guide.health = now; if (!was) return; const list = was.list !== now.list;
+  if (guide.view?.phase === 'plan') { if (list) guidedDo('check', () => guidedApi().recheck(guide.pid)); } else if (list || was.down !== now.down) guidedApi().refresh(guide.pid); // the page is drawn again when it has been read (onGuided)
 }
 setInterval(() => { if (guide.pid) followHealth(); }, 3000);
