@@ -51,7 +51,7 @@ module.exports = (win, app) => {
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
         const loopOld = await js(`/left the status/i.test(document.body.innerText)`);
         log('5o out of scope:', JSON.stringify(out), '| Loop page says "left the status":', loopOld);
-        check(out.group === 'OUT OF SCOPE' && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
+        check(/^OUT OF SCOPE \d+$/.test(out.group) && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
         await js(`(async () => { studio.view = 'tickets'; renderStudio(); })()`); }
       await click('[data-s=filter][data-i="0"]'); await until(`studio.filterResult?.ok`); await wait(200);
       log('6 filter on the board:', await js(`[...document.querySelectorAll('.s-list .jrow, .s-list .jknown')].map(d => d.innerText.replace(/\\s+/g, ' ').trim()).join(' | ')`)); await shot('12-filter');

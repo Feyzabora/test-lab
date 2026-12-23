@@ -218,6 +218,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
   ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
   ipcMain.handle('studio-dequeue', P((pid, key) => pipeline.dequeue(pid, String(key))));
+  // "Test this": nothing is put in the queue when runs cannot start at all on this computer; the reason is said
+  ipcMain.handle('studio-ask', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return /^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.ask(pid, String(key)) : { ok: false, error: 'That is not a ticket key' }; }));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));

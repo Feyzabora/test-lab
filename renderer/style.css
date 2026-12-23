@@ -37,9 +37,8 @@ body.plain-titlebar #top { padding-left: 12px; }
 .navtab.on { color: var(--text); background: var(--raise); }
 #status { display: flex; align-items: center; gap: 0; white-space: nowrap; overflow: hidden; color: var(--dim); min-width: 0; }
 #status b { color: var(--text); font-weight: 500; }
-#status .dot { color: var(--faint); } #status .dot.on { color: var(--green); }
 #status .sep { color: var(--faint); }
-#status .need { color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+#status .need { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 #status .paused { color: var(--yellow); }
 .link-btn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; min-height: 28px; }
 .link-btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
@@ -406,8 +405,11 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .s-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); }
 .s-list { overflow: auto; border-right: 1px solid var(--line); padding: 6px 0; }
 .s-group { padding: 10px 16px 4px; color: var(--dim); font-size: 11px; letter-spacing: .1em; }
-.s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
+.s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 0 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
 .s-ticket:hover { background: var(--panel); } .s-ticket.on { background: var(--raise); box-shadow: inset 2px 0 var(--accent); }
+.s-ticket .age { color: var(--faint); font-size: 11px; min-width: 24px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.s-ticket .why { grid-column: 2 / -1; color: var(--text); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pin:focus { outline: none; } .pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .s-ticket .sum { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
    than the window, and "hidden" let only focus (the chat box after an answer) move it, never the wheel */
@@ -561,7 +563,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet .sel select, .s-step .field .fi > .sel select { width: 100%; }
 #sheet select:focus-visible, #sheet input:focus-visible, #studio select:focus-visible, #studio input:focus-visible, #studio textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #status .sep { padding: 0 8px; }
-#status .dot { margin-right: 6px; } #status #auto-by { margin-left: 7px; }
 
 /* the ticket page: the tab row at the top (an ARIA tablist), one state card on Overview */
 .tabrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); position: sticky; top: -12px; background: var(--bg); z-index: 3; margin: 0 -2px; }

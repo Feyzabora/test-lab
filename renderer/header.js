@@ -21,8 +21,8 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => { const pop = document.getElementById('help-pop'); if (!pop.hidden && !e.target.closest?.('#help-pop, #help')) toggleHelp(false); });
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-// The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
-// there asks now). "needs you" leads to the first ticket that needs you.
+// The status line: what needs you, what is ready, running and paused, and when Jira was last asked (a click there asks
+// now). "needs you" and "ready" lead to those tickets.
 // The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
 function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
@@ -50,29 +50,30 @@ function renderStatus() {
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto-run: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
-  const line = (short) => {
-    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
+  const jira = (short) => (studio.busy === 'poll' ? `<span class="faint">${short ? 'Jira…' : 'checking Jira…'}</span>` : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${short ? `Jira${st.lastError ? ' !' : ''}` : st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+  // what waits for the person first; whether auto-run is on is on its switch, just beside. cut: what goes when it does not
+  // fit, one after the other: Jira's age, then the words, then who does auto-run. What waits for the person stays.
+  const line = (cut) => {
+    const parts = []; const short = cut > 1;
+    if (need) parts.push(`<button type="button" class="link-btn need" data-act="needs" title="The oldest question; again for the next">${need === 1 ? '1 needs you' : `${need} need you`}</button>`);
+    if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
-    if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
-    if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-    parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    if (st.auto && cut < 3) parts.push(`<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `auto-run by ${st.auto.name}`)}</span>`);
+    parts.push(jira(cut > 0));
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
-  fitStatus(el, line(false), line(true));
+  fitStatus(el, line(0), line(1), line(2), line(3));
   renderSwitcher();
 }
-// The status line fits the header: in full, else in short words; if even that does not fit beside the controls, it
-// takes its own row under them (never clipped, never under the auto-run switch).
-function jiraShort(st) { return `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Jira: click to check now')}">Jira${st.lastError ? ' !' : ''}</button>`; }
-function fitStatus(el, full, short) {
-  const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
-  const over = () => el.scrollWidth > el.clientWidth + 1;
-  const done = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); // the pages below follow its height
-  top.classList.remove('two-row'); set(full); if (!over()) return done();
-  set(short); if (!over()) return done();
-  top.classList.add('two-row'); set(full); if (over()) set(short); done();
+// The status line fits the header: the first of the forms that does, the fullest first; if none fits beside the controls,
+// it takes its own row under them (never clipped, never under the auto-run switch).
+function fitStatus(el, ...forms) {
+  const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { const at = el.contains(document.activeElement) ? document.activeElement.dataset.act : null; el.innerHTML = html; el.dataset.html = html; if (at) el.querySelector(`[data-act="${at}"]`)?.focus(); } };
+  const fits = (l) => l.some((html) => { set(html); return el.scrollWidth <= el.clientWidth + 1; });
+  top.classList.remove('two-row'); if (!fits(forms)) { top.classList.add('two-row'); fits(forms); }
+  document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); // the pages below follow its height
 }
 // refit when the window's width changes (a ResizeObserver also sees it in a window that is never shown)
 { let w = 0; const refit = () => { if (innerWidth === w) return; w = innerWidth; if (typeof studio !== 'undefined') { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } };
@@ -90,10 +91,21 @@ function renderSwitcher() {
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
 }
-// "needs you" in the status line: the first ticket that needs you, on Projects
-async function openNeeds() {
-  const t = studio.status?.tickets.find((x) => x.state === 'needs-you'); if (!t) return;
+// "needs you" and "ready" in the status line: the ticket that has waited longest, its card in view and with the keyboard;
+// pressed again there, the next one. From wherever the window is: the Loop page, Settings, another tab.
+async function openOldest(state) {
+  if (typeof studio === 'undefined' || !studio.status || studio.builder) return;
+  const list = groupsOf(studio.status.tickets.filter((t) => t.state === state), studio.status.active)[0]?.tickets ?? [];
+  const here = studio.open && studio.view === 'tickets' && !studio.foreign && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode);
+  const t = nextOf(list, here ? studio.sel : null); if (!t) return;
+  if (typeof sheet !== 'undefined' && sheet.mode) closeSheet();
+  if (leaveViewer()) showViewer();
   if (!studio.open) await openStudio();
-  studio.sel = t.key; studio.eventsRun = undefined; await loadStatus(); renderStudio();
+  if (studio.sel !== t.key) studio.det = null;
+  Object.assign(studio, { sel: t.key, view: 'tickets', pane: 'overview', foreign: null, note: null, eventsRun: undefined }); await loadStatus(); renderStudio();
+  document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); document.querySelector('#studio #pin')?.focus({ preventScroll: true });
+  document.querySelector('#studio .s-ticket.on')?.scrollIntoView({ block: 'nearest' });
 }
-setInterval(() => { if (typeof studio !== 'undefined' && studio.status) renderStatus(); }, 30_000);
+// a file open in the viewer is closed first
+function leaveViewer() { if (typeof state === 'undefined' || !state.viewer) return false; state.viewer = null; return true; }
+setInterval(() => { if (typeof studio !== 'undefined' && studio.status) { renderStatus(); refreshAges(); } }, 30_000);

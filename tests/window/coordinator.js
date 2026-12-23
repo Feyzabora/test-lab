@@ -236,7 +236,7 @@ module.exports = (win, app, product) => {
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
         // b2 auto-run on: one message to that session; the switch does not claim it is on before it is
-        await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
+        await until(async () => /auto-run by My loop/.test(await line()), 8000, 'the header names the session');
         check(await pressed() === 'false', 'auto-run shows on while the attached session does not watch');
         await flip(); await until(() => asks().length, 8000, 'the ask'); await wait(900);
         log('b2 auto-run on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());

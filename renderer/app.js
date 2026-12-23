@@ -869,7 +869,8 @@ document.addEventListener('click', (e) => {
     else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
     else if (act === 'loop') showLoop();
     else if (act === 'help') toggleHelp();
-    else if (act === 'needs') openNeeds();
+    else if (act === 'needs') openOldest('needs-you');
+    else if (act === 'ready') openOldest('awaiting-approval');
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }

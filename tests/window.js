@@ -120,8 +120,8 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
+  if (['restart', 'search', 'jql', 'settings', 'console', 'posted', 'permissions', 'auto-run', 'inbox'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'restart', 'search', 'jql', 'setup', 'settings', 'permissions', 'auto-run', 'inbox', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
@@ -137,6 +137,12 @@ function electronBin() {
       const home = path.join(T, 'home-posted'); const pj = 'c0ffee57'; fs.mkdirSync(path.join(home, '.claude', 'jobs', pj), { recursive: true });
       fs.writeFileSync(path.join(home, '.claude', 'jobs', pj, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000057', cwd: repo, name: 'fake loop', state: 'working', needs: 'reply to a Zephyr access check? <b>not bold</b>' }));
       extra.posted = { ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
+    }
+    // the inbox step: its own copy of the project, with a busy day's tickets; a question may be set aside soon
+    if (step === 'inbox') {
+      const to = path.join(T, 'userdata-inbox'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
+      const fx = require('./window/inbox-fixture.js'); fx.issues(jira); fx.seed(to, repo); extra[step] = { TEST_LAB_USERDATA: to, TEST_LAB_AUTORUN_TIMING: JSON.stringify({ tick: 1000, park: 600_000 }) };
     }
     // the permissions step works on its own copy of the studio step's project
     if (step === 'permissions') {

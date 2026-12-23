@@ -120,7 +120,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
         log('3 header:', JSON.stringify(h));
         if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
-        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || /auto-run/i.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
         if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
         await selects('in the header and the board');
         // nothing paints over the header: along its lower edge every point belongs to #top
@@ -190,7 +190,7 @@ module.exports = (win, app, getProduct = () => null) => {
         if (pg.names.overview !== 'Overview, needs your answer' || pg.pins !== 1 || pg.pinKind !== 'question' || !/May it do this\?/.test(pg.pin) || !pg.runrow) throw new Error(`Overview does not hold the question as its one card: ${JSON.stringify(pg)}`);
         const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-101"]').innerText.replace(/\\s+/g, ' ')`);
         log('4 list row:', row);
-        if (!/needs you/.test(row) || /May it|allow/i.test(row)) throw new Error(`the list row repeats the question: ${row}`);
+        if (!/^⚠ ?SHOP-101 .* now Allow: Seed staging with a test order/.test(row) || /May it|needs you/i.test(row)) throw new Error(`the list row does not say what the run asks, once: ${row}`);
         // keyboard: arrows, End, Home on the tablist; 1–7 anywhere on the page
         await js(`document.querySelector('#studio [role=tab][data-tab=overview]').focus()`);
         await key('ArrowRight'); await key('ArrowRight'); const a = await page();
@@ -785,7 +785,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const paused = await js(`JSON.stringify({ group: [...document.querySelectorAll('#studio .s-list .s-group')].map((g) => g.textContent).find((g) => /paused/i.test(g)) ?? null, row: document.querySelector('.s-ticket[data-key="${a}"]')?.innerText.replace(/\\s+/g, ' '), count: /1 paused/.test(document.querySelector('#top #status').textContent) })`);
         log('2 paused ticket:', paused); await shot('2-paused');
         { const pg = await page(); log('4 paused card:', pg.pinKind, '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'paused' || !/Nothing runs on this ticket until you resume/.test(pg.pin) || pg.names.overview !== 'Overview, paused') throw new Error(`a paused ticket's Overview does not say where it is held: ${JSON.stringify(pg)}`); }
-        if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
+        if (!/"group":"PAUSED 1"/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
         await controls(['Resume', 'Stop'], 'on a paused ticket');
         await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [aria-label="Run"]');
         await until(`studio.status.active?.key === '${b}'`);
@@ -822,7 +822,7 @@ module.exports = (win, app, getProduct = () => null) => {
           win.setContentSize(w0, h0); await wait(300);
           await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
           log('4c header fit:', JSON.stringify(fit));
-          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
+          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || /auto-run (on|off)/i.test(f.text) || !/^1 needs you · 1 ready/.test(f.text));
           if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
         // a11y: real Tab presses from the top of the page: every stop is on screen (nothing hidden behind Projects), the
         // header is reached first and left to right, and each stop shows a ring (the search box too)
