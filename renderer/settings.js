@@ -272,13 +272,13 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-rules]'); if (!b) return; const setup = b.dataset.rulesAt === 'setup'; const x = setup ? studio.builder : null; const p = setup ? null : sheetProject(); if (setup ? !x : !p) return;
   const o = setup ? (x.rules ??= {}) : (sheet.rules ??= {}); if (o.busy) return; const act = b.dataset.rules; const S = window.lab.studio; const draw = () => { if (setup) renderStudio(); else renderSheet(); };
-  o.note = null; o.busy = true; draw();
+  o.note = null; o.busy = true; o.trying = act === 'on' && !setup; draw(); // in the setup they are tried when it is saved
   try {
     if (act === 'cancel') o.look = null;
     else if (act === 'look') { const r = await S.rulesLook(setup ? { repo: x.repo } : { pid: p.id }); if (r.ok) o.look = r; else o.note = r.error; }
     else if (setup) { x.perms.rules = act === 'on'; x.permsTouched.rules = x.perms.rules; o.print = x.perms.rules ? o.look?.print : null; o.repo = x.perms.rules ? x.repo : null; o.look = null; o.state = null; }
-    else { const r = await S.savePermission({ pid: p.id, action: 'rules', on: act === 'on', print: o.look?.print ?? null }); if (r.ok) { o.look = null; sheet.projects = (await S.state()).projects ?? []; await loadChecks(); } else { o.note = r.error; if (act === 'on') { const again = await S.rulesLook({ pid: p.id }); o.look = again.ok ? again : null; } } }
-  } finally { o.busy = false; }
+    else { const r = await S.savePermission({ pid: p.id, action: 'rules', on: act === 'on', print: o.look?.print ?? null }); if (r.ok) { o.look = null; sheet.projects = (await S.state()).projects ?? []; await loadChecks(); } else { o.note = r.error; if (act === 'on') { const again = await S.rulesLook({ pid: p.id }); o.look = again.ok ? { ...again, found: r.found ?? [] } : null; } } }
+  } finally { o.busy = false; o.trying = false; }
   draw(); (document.querySelector(act === 'look' ? `[data-rules-row="${b.dataset.rulesAt}"] [data-rules-look] button` : `#rules-${b.dataset.rulesAt}`))?.focus({ preventScroll: true });
   if (!setup && typeof loadStudio === 'function' && act !== 'look' && act !== 'cancel') { await loadStudio(); renderStudio(); }
 });

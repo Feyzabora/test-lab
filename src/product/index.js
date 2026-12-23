@@ -141,7 +141,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // the pin for that click: of what is there now, and only when it is what the person saw
   const pinFor = async (repo, print) => { await pathReady; return PR.approve(repo, { store: checkStore, print }); };
   ipcMain.handle('studio-save-project', safe(async ({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
-    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? await pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error] };
+    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? await pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error], rules: true, found: rules.found ?? [] };
     const r = projects.save(project, { permissions, pin: rules?.pin ?? null });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
@@ -166,7 +166,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-save-permission', safe(async ({ pid, action, on, print = null }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
-    const rules = action === 'rules' && on ? await pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error };
+    const rules = action === 'rules' && on ? await pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error, found: rules.found ?? [] };
     const r = projects.setPermissions(p.id, { [action]: on }, { pin: rules?.pin ?? null });
     if (!r.ok) return r;
     onProjectsChanged(); if (action === 'rules') setImmediate(() => pipeline.tick()); // tickets that waited for this answer

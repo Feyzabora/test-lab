@@ -346,6 +346,7 @@ function builderStep() {
       ${b.practices.moves.never.length ? `<li>Never pick up, comment on or move tickets in ${b.practices.moves.never.map((x) => `<b>${esc(x)}</b>`).join(', ')}${b.practices.moves.skipLabel ? `, or with the label <b>${esc(b.practices.moves.skipLabel)}</b>` : ''}.</li>` : ''}
       <li>Test data: ${esc({ existing: 'use what exists, create and delete nothing', 'create-cleanup': 'create what a test needs and clean it up', 'create-keep': 'create what a test needs and leave it', seed: `seed it with ${b.practices.testData.seed || 'the seed command'}` }[b.practices.testData.mode])}.</li></ul></div>
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
+    ${studio.busy === 'create' && b.permsTouched.rules ? TRYING : ''}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
@@ -576,6 +577,8 @@ async function createProject() {
   practices.preMerge.codeRepos = b.codeReposText.split('\n').map((x) => x.trim()).filter(Boolean);
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
   const r = await S().saveProject({ rulesPrint: b.rules.print ?? null, permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  // the checks were not turned on: the switch is off again, and the person looks at them as they are now, where the switch is
+  if (!r.ok && r.rules) { b.perms.rules = false; b.permsTouched.rules = false; const l = await S().rulesLook({ repo: b.repo }); b.rules = { note: r.problems[0], look: l.ok ? { ...l, found: r.found } : null }; b.step = BUILD_STEPS.findIndex((x) => x === 'practices' || x === 'pick'); studio.busy = null; if (studio.builder !== b) return; renderStudio(); document.querySelector('[data-rules-row="setup"]')?.scrollIntoView({ block: 'center' }); document.querySelector('[data-rules-row="setup"] [data-rules-look] button')?.focus({ preventScroll: true }); return; }
   studio.busy = null;
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;

@@ -6,7 +6,7 @@
 // was approved, in a private folder (check-view.js). When the project's own files differ, the approved copy goes on being
 // used and the person is asked once; the new state counts only after their click.
 'use strict';
-const fs = require('node:fs'); const path = require('node:path'); const vm = require('node:vm'); const crypto = require('node:crypto');
+const fs = require('node:fs'); const fsp = require('node:fs/promises'); const path = require('node:path'); const vm = require('node:vm'); const crypto = require('node:crypto');
 const { spawn } = require('node:child_process'); const { createStore, openView, programsOf, inSystem, SYSTEM } = require('./check-view');
 
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
@@ -242,7 +242,7 @@ function stateOf(repo, pins, store) {
 }
 // The person's click: keeps a copy of what is there now, if it is what they saw, and tries the checks out on a harmless call
 async function approve(repo, { store, print }) {
-  const r = keepState(repo, { store, print: String(print ?? '') }); if (r.error) return r; const more = await seek(repo, r.pin, store); if (more.length) return { error: `The checks also use ${more.slice(0, 5).join(', ')}, which was not among the files you saw. Look at them again.` }; const wrong = await tryOut({ repo, pin: r.pin, store }); return wrong ? { error: `They were not turned on: ${wrong}` } : r;
+  const r = keepState(repo, { store, print: String(print ?? '') }); if (r.error) return r; const more = await seek(repo, r.pin, store); if (more.length) return { found: more, error: `The checks also use ${more.slice(0, 5).join(', ')}${more.length > 5 ? ` and ${more.length - 5} more` : ''}, which ${more.length === 1 ? 'was' : 'were'} not among the files you saw. Look at them again.` }; const wrong = await tryOut({ repo, pin: r.pin, store }); return wrong ? { error: `They were not turned on: ${wrong}` } : r;
 }
 // The checks tried out on calls they are likely to act on, for the files they use: the new ones, which are remembered.
 // Only after the person's click: before it nothing of the project runs. Each check alone, so what it reads is its own
@@ -294,7 +294,7 @@ function verdictOf({ code, out, err, failed, late, used }) {
 // own: the run's folders, which are Test Lab's. onEvent({ what: refused | failed | changed, check, tool, text, agent, stopped })
 function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs = DEADLINE, writeBack = true, onEvent = () => {}, owed: owedAtStart = [], onOwed = () => {}, recheckMs = 3e3 }) {
   const root = realOf(repo) ?? path.resolve(repo); let meta = null; try { meta = JSON.parse(store.get(pin.meta)); } catch { meta = null; } const checks = meta?.checks ?? []; const going = new Map(); let over = false; let told = ''; let looked = 0; let view = null; let opening = null; let swept = 0;
-  const open = () => (opening ??= openView({ store, pin, repo, writeBack }).then((v) => { if (over) { v.close(); throw new Error('the run has ended'); } view = v; return v; }, (err) => { opening = null; throw err; }));
+  const open = () => (opening ??= openView({ store, pin, repo, writeBack, onWrote: (...x) => onWrote(...x) }).then((v) => { if (over) { v.close(); throw new Error('the run has ended'); } view = v; return v; }, (err) => { opening = null; throw err; }));
   const renew = () => { const v = view; view = null; opening = null; v?.close(); };
   const sweep = async () => { const v = view; if (!v || Date.now() - swept < 5e3) return; swept = Date.now(); await v.sweep((g) => going.has(g)).catch(() => {}); };
   const say = (e) => { try { onEvent({ kind: 'check', ...e }); } catch { /* telling is not in the way */ } };
@@ -351,26 +351,54 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
     if (!meta) return []; const end = Date.now() + ms; const all = new Set(); const left = samples.flatMap(([tool, input]) => checks.filter((c) => sees(c.matcher, tool)).map((c) => [tool, input, c])); const one = async () => { for (let next = left.shift(); next; next = left.shift()) { const [tool, input, only] = next; const list = [only]; if (Date.now() > end) continue; const r = await ask(list, (c, v) => JSON.stringify({ session_id: 'try', cwd: v.cwd, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input.file_path ? { ...input, file_path: path.join(v.cwd, input.file_path) } : input, tool_use_id: 'try' })); for (const x of r.res ?? []) for (const f of x.used ?? []) all.add(f); } }; await one(); return [...all];
   }
 
-  // Files a check gave no answer about when they were written: they owe one. Asked again a moment later and at the end of
-  // the run, with the file as it is then; one that passes, or is gone, owes nothing.
-  const WRITES = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']; const nameIn = (at) => (inside(at, root) ? path.relative(root, at) : at); const contentSha = (at) => { try { return sha(fs.readFileSync(at)); } catch { return null; } };
-  const owed = new Map(owedAtStart.map((x) => [x.file, { ...x, checks: [...x.checks] }])); let timer = null; let settling = Promise.resolve();
-  const tellOwed = () => { try { onOwed([...owed.values()].map((x) => ({ file: x.file, checks: [...x.checks], why: x.why }))); } catch { /* telling is not in the way */ } };
+  // Files a check gave no answer about when they were written: they owe one, and with them what was written, wherever it is
+  // now. Asked again a moment later while it is still there as written; the rest at the end of the run: the file, every file
+  // with that content or most of its lines, and, when it is gone or written anew, every file changed since. It owes nothing
+  // once all of these have passed.
+  const WRITES = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']; const nameIn = (at) => (inside(at, root) ? path.relative(root, at) : at); const bodyOf = (at) => { try { return fs.readFileSync(at); } catch { return null; } };
+  const bytesOf = (b) => `${b.length}:${sha(b)}`; const sig1 = (st) => [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':'); const MOST = 200; const TEXT = 1e6;
+  const owed = new Map(owedAtStart.map((x) => [x.file, { ...x, checks: [...x.checks], at: x.at ?? 0, was: [...(x.was ?? [null])] }])); let timer = null; let settling = Promise.resolve();
+  const tellOwed = () => { try { onOwed([...owed.values()].map((x) => ({ file: x.file, checks: [...x.checks], why: x.why, at: x.at, was: [...x.was] }))); } catch { /* telling is not in the way */ } };
   const soon = () => { if (over || timer || !owed.size || recheckMs > 1e8) return; timer = setTimeout(() => { timer = null; settle(false); }, recheckMs); timer.unref?.(); };
-  const owes = (at, names, why) => { const file = nameIn(at); owed.set(file, { file, checks: [...new Set([...(owed.get(file)?.checks ?? []), ...names])], why }); tellOwed(); soon(); };
-  const passed = (at, names) => { const x = owed.get(nameIn(at)); if (!x || !x.checks.some((n) => names.includes(n))) return; x.checks = x.checks.filter((n) => !names.includes(n)); if (!x.checks.length) owed.delete(x.file); tellOwed(); };
-  const seenAs = new Map(); // file -> its content when it was last asked about by itself
+  // what the file holds once this write is done; null: nobody knows
+  const after = (tool, input, at) => { if (tool === 'Write') return typeof input.content === 'string' ? bytesOf(Buffer.from(input.content)) : null; const edits = tool === 'Edit' ? [input] : tool === 'MultiEdit' && Array.isArray(input.edits) ? input.edits : null; if (!edits) return null; let text = bodyOf(at)?.toString('utf8') ?? '';
+    for (const e of edits) { const a = String(e?.old_string ?? ''); const b = String(e?.new_string ?? ''); if (a ? !text.includes(a) : text) return null; text = !a ? b : e.replace_all ? text.split(a).join(b) : text.replace(a, () => b); } return bytesOf(Buffer.from(text)); };
+  const owes = (at, names, why, was) => { const file = nameIn(at); const x = owed.get(file); owed.set(file, { file, checks: [...new Set([...(x?.checks ?? []), ...names])], why, at: Math.min(x?.at ?? Infinity, Date.now() - 1000), was: [...new Set([...(x?.was ?? []), was])].slice(-50) }); tellOwed(); soon(); };
+  const passes = new Set(); const passKey = (name, at, print) => `${name}\n${at}\n${print}`; const seenAs = new Map(); // file -> its content when it was last asked about by itself
+  // what a check wrote in the project (a log, a count) is not the run's; a file of the run that a check wrote to stays the run's
+  const theirs = new Map(); const lastWrote = new Map(); const onWrote = (rel, before, now) => { const since = Math.min(Infinity, ...[...owed.values()].map((x) => x.at)); if (!before || theirs.get(rel) === sig1(before) || before.ctimeMs < since) theirs.set(rel, sig1(now)); lastWrote.set(rel, sig1(now)); };
+  const linesOf = (b) => new Set(b.toString('utf8').split('\n').map((l) => l.trim()).filter((l) => l.length > 3)); const alike = (a, b) => { const x = linesOf(a); const y = linesOf(b); const n = Math.min(x.size, y.size); return n > 0 && [...x].filter((l) => y.has(l)).length >= n / 2; };
+  // every file of the project that is new or changed since then, whatever its folder; a rename and a copy count as changed. plain: a text that is the project's own
+  async function changedSince(since) {
+    const out = []; const walk = async (dir, plainDir) => { let l; try { l = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+      const files = l.filter((e) => e.isFile()); for (let i = 0; i < files.length; i += 64) await Promise.all(files.slice(i, i + 64).map(async (e) => { const at = path.join(dir, e.name); let st; try { st = await fsp.lstat(at); } catch { return; } if (st.ctimeMs < since) return; const rel = path.relative(root, at); out.push({ at, rel, size: st.size, when: st.ctimeMs, plain: plainDir && st.size <= TEXT && !/^\.(env|npmrc)/.test(e.name) && theirs.get(rel) !== sig1(st) }); }));
+      for (const e of l) if (e.isDirectory() && e.name !== '.git') { const d = path.join(dir, e.name); if (!ownReal.some((o) => inside(d, o))) await walk(d, plainDir && (!e.name.startsWith('.') || e.name === '.claude') && !/^(node_modules|test-results|playwright-report)$/.test(e.name)); } };
+    await walk(root, true); return out;
+  }
+  // the files that must pass before x owes nothing: [{ at, rel, body, how }]
+  function mustPass(x, changed) {
+    const at = path.resolve(root, x.file); const b = bodyOf(at); const same = !!b && x.was.length === 1 && x.was[0] === bytesOf(b); const out = b ? [{ at, rel: x.file, body: b, how: '' }] : []; const sizes = new Set(x.was.filter(Boolean).map((w) => Number(w.split(':')[0])));
+    for (const f of changed) { if (f.at === at || f.when < x.at || !(f.plain || sizes.has(f.size))) continue; const body = bodyOf(f.at); if (!body) continue; const copy = sizes.has(body.length) && x.was.includes(bytesOf(body)); if (copy) out.push({ ...f, body, how: 'has what was written there' }); else if (f.plain && !body.subarray(0, 4096).includes(0) && (!same || alike(b, body))) out.push({ ...f, body, how: same ? 'has much of what was written there' : `changed since, and ${x.file} is ${b ? 'no longer as it was written' : 'gone'}` }); }
+    return out;
+  }
   const again = (tool, f, text) => (tool === 'Write' ? { file_path: f, content: text } : tool === 'Edit' ? { file_path: f, old_string: '', new_string: text } : tool === 'MultiEdit' ? { file_path: f, edits: [{ old_string: '', new_string: text }] } : { notebook_path: f, new_source: text });
+  // null: passed; otherwise why not
+  async function askAbout(name, f) {
+    const list = checks.filter((c) => c.name === name && WRITES.some((t) => sees(c.matcher, t))); if (!list.length) return null; const print = bytesOf(f.body);
+    const { deny, res } = await ask(list, (c, v) => { const t = WRITES.find((y) => sees(c.matcher, y)); return JSON.stringify({ session_id: 'again', cwd: v.cwd, hook_event_name: 'PreToolUse', tool_name: t, tool_input: again(t, v.map.to(f.at), f.body.toString('utf8')), tool_use_id: 'again' }); }); if (deny) return deny;
+    const bad = res.find((r) => r.deny || r.failed); if (bad) return bad.deny ? `it refuses the file as it is now: ${bad.deny}` : bad.failed; passes.add(passKey(name, f.at, print));
+    try { const s = sig1(fs.lstatSync(f.at)); if (lastWrote.get(f.rel) === s) theirs.set(f.rel, s); } catch { /* gone */ } return null; // changed by the check itself while it was asked
+  }
   async function settleNow(last) {
-    const end = Date.now() + 120e3;
+    const end = Date.now() + 120e3; const say1 = (x, why) => { if (owed.get(x.file) === x && x.why !== why) { x.why = why; tellOwed(); } };
     for (const x of [...owed.values()]) {
-      if (over || Date.now() > end) return; const at = path.resolve(root, x.file); let b; try { b = fs.readFileSync(at); } catch (e) { if (e.code === 'ENOENT') { owed.delete(x.file); tellOwed(); } continue; }
-      const h = sha(b); if (!last && seenAs.get(x.file) === h) continue; seenAs.set(x.file, h);
-      for (const name of [...x.checks]) {
-        const list = checks.filter((c) => c.name === name && WRITES.some((t) => sees(c.matcher, t))); if (!list.length) { passed(at, [name]); continue; }
-        const { deny, res } = await ask(list, (c, v) => { const t = WRITES.find((y) => sees(c.matcher, y)); return JSON.stringify({ session_id: 'again', cwd: v.cwd, hook_event_name: 'PreToolUse', tool_name: t, tool_input: again(t, v.map.to(at), b.toString('utf8')), tool_use_id: 'again' }); }); if (deny) return;
-        const bad = res.find((r) => r.deny || r.failed); if (!bad) { if (contentSha(at) === h) passed(at, [name]); continue; }
-        const why = bad.deny ? `it refuses the file as it is now: ${bad.deny}` : bad.failed; if (owed.has(x.file) && x.why !== why) { x.why = why; tellOwed(); }
+      if (!last) { const b = bodyOf(path.resolve(root, x.file)); const p = b && bytesOf(b); if (!p || x.was.length !== 1 || x.was[0] !== p || seenAs.get(x.file) === p) continue; seenAs.set(x.file, p); }
+      for (let n = 0, stop = false; !stop && n < 4; n += 1) { // looked at again after asking: what came in between must pass too
+        const names = [...x.checks]; const files = mustPass(x, await changedSince(x.at)); if (over) return; if (owed.get(x.file) !== x) break;
+        const open = files.flatMap((f) => names.filter((c) => !passes.has(passKey(c, f.at, bytesOf(f.body))) && checks.some((k) => k.name === c && WRITES.some((t) => sees(k.matcher, t)))).map((c) => [c, f])); const many = `more than ${MOST} files changed since, more than can be checked here`;
+        if (!open.length) { if (names.length === x.checks.length) { owed.delete(x.file); tellOwed(); } break; }
+        if (open.length > MOST * names.length) { say1(x, many); break; }
+        for (const [c, f] of open) { if (over) return; const late = Date.now() > end; const why = late ? 'not every file changed since could be checked in time' : await askAbout(c, f); if (over) return; if (why) { say1(x, f.how && !late ? `${f.rel} ${f.how}: ${why}` : why); stop = true; break; } }
       }
     }
   }
@@ -396,7 +424,7 @@ function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs =
     const no = list.map((c, i) => [c, res[i]]).filter(([, r]) => r.deny); const broke = list.map((c, i) => [c, res[i]]).filter(([, r]) => r.failed); const stops = !no.length && !mild && broke.some(([c]) => !c.goesOn);
     for (const [c, r] of broke) say({ what: 'failed', check: c.name, tool, text: `${c.file}: ${r.failed}`, agent, stopped: stops && !c.goesOn });
     for (const [c, r] of no) say({ what: 'refused', check: c.name, tool, text: r.deny, agent, stopped: true });
-    if (EDIT.test(tool) && key && !no.length) { const at = path.resolve(cwd, input[key]); const mute = broke.filter(([c]) => !c.goesOn); const names = mute.map(([c]) => c.name); if (names.length) owes(at, names, mute[0][1].failed); if (tool === 'Write') passed(at, list.map((c) => c.name).filter((n) => !names.includes(n))); }
+    if (EDIT.test(tool) && key && !no.length) { const at = path.resolve(cwd, input[key]); const mute = broke.filter(([c]) => !c.goesOn); const names = mute.map(([c]) => c.name); const was = after(tool, input, at); if (tool === 'Write' && was) for (const [i, c] of list.entries()) if (!res[i].failed) passes.add(passKey(c.name, at, was)); if (names.length) owes(at, names, mute[0][1].failed, was); else soon(); }
     if (no.length) return { deny: no.map(([c, r]) => `The project's own check "${c.name}" refused this:\n${r.deny}`).join('\n\n') };
     if (stops) { const [c, r] = broke.find(([x]) => !x.goesOn); return { deny: `The project's own check ${c.file} could not answer (${r.failed}), so this command did not run: without its answer nobody knows whether it may. Files can still be read and written. Do not look for a way around it; if it keeps failing, report what needs a command as blocked, with this reason.` }; }
     return null;
