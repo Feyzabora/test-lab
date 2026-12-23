@@ -130,9 +130,10 @@ const autoBrief = (routine) => `
 
 Auto-run is on, so the owner may be away: ask as little as you can.
 - A choice this brief leaves to you, and that can be undone: take the safest option inside its rules, do not ask, and list it in the verdict file under one more key, "assumptions": a list of sentences, each saying what you chose and why. Test Lab shows them to the owner.
-- A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, orders, sends or changes anything, or of which you are not sure: do not repeat it, ask.
-- Never decide by yourself anything about a live environment, credentials or accounts, orders or payments, posting, git, deleting, the settings of a phone or this computer, or a permission, and never count something that was not tested, or a failed check, as good. Those are the owner's: ask.
-- Before you ask, finish everything the question does not block; then ask once, with all you need to know.${routine ? `\n- ${routineBrief()}` : ''}`;
+- A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, sends or changes anything, or of which you are not sure: do not repeat it, ask; for an order, see the next line.
+- Orders and payments on a test environment: follow the project's own rules on what may be ordered and its order budget, and do not ask what they already allow. Ask only when they do not cover it, when it is over that budget, or for anything live. When an order failed or its result is unclear, look first whether it went through; every order counts towards the budget.
+- Never decide by yourself anything about a live environment, credentials or accounts, posting, git, deleting, the settings of a phone or this computer, or a permission, and never count something that was not tested, or a failed check, as good. Those are the owner's: ask.
+- An open question does not stop the run: note it, go on with every scenario and check it does not block, and ask all open points together, once, at the end.${routine ? `\n- ${routineBrief()}` : ''}`;
 
 const SYSTEM = `You are the coordinator of one QA run inside Test Lab, a desktop QA tool. You verify exactly one ticket, at one stage of the team's workflow, by delegating to the Achilles orchestrator through the delegate_qa tool, and you report through a verdict file. You never post to Jira, GitHub or any other outside service, and you never push. Passwords are in environment variables: use them through the variable, and never print them or write them into a file.
 
