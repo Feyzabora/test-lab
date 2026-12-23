@@ -51,6 +51,7 @@ assert.deepEqual(w({ starts: true, place: 1, on: true }, { wait: { cause: 'devic
 assert.deepEqual(w({ starts: true, place: 1, on: true }, { wait: { cause: 'limit', reason: 'The limit is reached.' } }), ['The limit is reached.', 'It starts by itself when that is over; until then no ticket runs.']);
 assert.deepEqual(w({}, { wait: { cause: 'device', reason: 'The phone is in use.' } }), ['The phone is in use.', 'Auto-run is off, so it waits for you: ▶ starts it.']);
 assert.deepEqual(w({ starts: true, place: 1, asked: true, after: 'SHOP-1' }, { wait: { cause: 'answered', reason: 'Answered. The run continues when it is its turn.', resume: true } }), ['Answered. It continues after SHOP-1.', '']);
+assert.equal(w({ starts: true, place: 1, asked: true, after: 'SHOP-1', asks: true }, { wait: { cause: 'continue', reason: 'It continues when it is its turn.', resume: true } })[0], 'It continues after SHOP-1, which needs your answer.', 'Continue, pressed during another run');
 assert.deepEqual(w({}, { error: 'SHOP-5 is held by QA Loop' }), ['Auto-run is off.', '▶ starts it.'], 'a hold that is over is not the reason');
 assert.equal(askedText('SHOP-1', false), 'Run after SHOP-1');
 console.log('all ticket-list checks passed');

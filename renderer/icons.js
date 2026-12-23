@@ -24,6 +24,18 @@ const icon = (name) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColo
 // attrs: the button's action attributes, already escaped
 const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class="icon-btn ${cls}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${icon(name)}</button>`;
 
+// Two clicks at one place are one wish: when the page changed in between, the second does not press what has just
+// appeared there. The same button may be pressed twice.
+(() => {
+  const what = (e) => { const c = e.target?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]'); return c ? `${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
+  let last = null;
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || !e.detail) return; // the keyboard's, or a script's
+    const at = { x: e.clientX, y: e.clientY, t: e.timeStamp, what: what(e) }; const was = last; last = at;
+    if (!was || !at.what || at.what === was.what || Math.hypot(at.x - was.x, at.y - was.y) > 6 || !(e.detail > 1 || at.t - was.t < 500)) return;
+    last = { ...at, what: was.what }; e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+})();
 // A confirmation over the window: a question, what it does, and the buttons (each with data-dlg). Resolves with the
 // data-dlg of the button pressed, or null on Esc or a click outside.
 function confirmDialog(html, buttons) {
@@ -34,6 +46,7 @@ function confirmDialog(html, buttons) {
     el.innerHTML = `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true">${html}<div class="row">${buttons.map(([v, label, cls = '']) => `<button type="button" class="btn ${cls}" data-dlg="${esc(v)}">${esc(label)}</button>`).join('')}</div></div></div>`;
     el.onclick = (e) => { const b = e.target.closest('[data-dlg]'); if (b) done(b.dataset.dlg); else if (e.target.classList.contains('scrim')) done(null); };
     document.addEventListener('keydown', key, true);
-    el.querySelector('[data-dlg]:last-child')?.focus();
+    // the keyboard starts on the last button, but never on one that ends or throws away something
+    ([...el.querySelectorAll('[data-dlg]')].reverse().find((b) => !b.classList.contains('danger')) ?? el.querySelector('.dialog'))?.focus();
   });
 }

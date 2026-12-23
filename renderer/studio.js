@@ -55,7 +55,7 @@ function newBuilder(from = null) {
 
 async function loadStudio() {
   const r = await S().state();
-  if (!r.ok) { studio.note = r.error; return; }
+  if (!r.ok) { say(r.error ?? ''); return; }
   studio.data = r;
   if (!studio.pid || !r.projects.some((p) => p.id === studio.pid)) studio.pid = r.active;
   if (studio.pid) await loadStatus();
@@ -206,7 +206,7 @@ function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto-run puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto-run ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto-run ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteHere() ? `<div class="g fail s-msg" style="width:auto">${esc(noteHere())}</div>` : ''}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
@@ -753,7 +753,7 @@ function pinHtml(t, active) {
   if (DIDNT.includes(t.state)) {
     // the person's own stop is no failure: grey, said once; red is for a run that ended by itself, with its reason
     const mine = t.state === 'stopped'; const why = t.error && !(mine && /^Stopped by you\b/.test(t.error)) ? t.error : '';
-    return `<section class="pin ${mine ? 'done' : 'rec'}" id="pin" data-pin="recovery" tabindex="-1"><div class="pin-h"><span class="what ${mine ? '' : 'bad'}">${mine ? 'Stopped by you' : "Didn't finish"}</span>${mine ? '' : `<span class="aside">${t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early'}</span>`}</div>${why ? `<div class="${mine ? 'dim' : 'g fail'} s-msg">${esc(why)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
+    return `<section class="pin ${mine ? 'done' : 'rec'}" id="pin" data-pin="recovery" tabindex="-1"><div class="pin-h"><span class="what ${mine ? '' : 'bad'}">${mine ? 'Stopped by you' : "Didn't finish"}</span>${mine ? '' : `<span class="aside">${t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early'}</span>`}</div>${why ? `<div class="${mine ? 'dim' : 'g fail'} s-msg">${esc(why)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span></div>` : t.resumable && studio.status?.active ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${ibtn('play', askedText(studio.status.active.key, true), 'data-s="resume"', 'primary')}</span></div>` : '<div class="faint">It can be started over once the ticket that is running now is done.</div>'}</section>`;
   }
   return '';
 }
@@ -1007,7 +1007,7 @@ function boardHtml() {
     const tip = STATE_TIP[g.states[0]];
     return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span></div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
   }).join('');
-  return `${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
+  return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
     <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)
       : `${list || (studio.q?.trim() ? `<div class="lnote">None of your tickets match "${esc(studio.q.trim())}".</div>` : '<div class="dim" style="padding:12px">Nothing yet.</div>')}${studio.q?.trim() ? (studio.jira == null ? `<button class="hint-row" data-s="ask-jira">↵ Search Jira for "${esc(studio.q.trim())}"</button>` : jiraBlock('From Jira', studio.jira)) : ''}`}</div><div class="s-pane">${studio.view === 'loop' ? loopPageHtml() : ticketPane()}</div></div>`;
 }
@@ -1065,7 +1065,6 @@ document.addEventListener('input', (e) => {
   if (e.target?.matches?.('#studio [data-draft]') && ticket()?.draft) studio.commentEdits[editKey(ticket())] = e.target.value;
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
   if (di != null && e.target.closest('#studio')) { const t = ticket(); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = bugKey(t, x); studio.defectEdits[k] = { ...(studio.defectEdits[k] ?? { summary: x.summary, body: x.body }), [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
-  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
   const path = e.target.dataset?.b;
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
 });
@@ -1114,7 +1113,14 @@ async function refreshFound() {
   for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
   renderStudio();
 }
-async function act(name, fn) { studio.busy = name; studio.note = null; renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) studio.note = r.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return r; }
+// What did not work. About a ticket (key): said on that ticket's page only, with its key; else wherever the person is.
+const say = (text, key = null, here = false) => { studio.note = !key || text.startsWith(key) ? text : `${key}: ${text}`; studio.noteFor = here ? null : key; }; // here: pressed for a ticket whose page is not open
+const noteHere = () => (studio.note && (!studio.noteFor || (studio.view === 'tickets' && studio.noteFor === studio.sel)) ? studio.note : null);
+// another ticket is opened: what was said here has been read; what belongs to another ticket waits for it
+const readNote = () => { if (!studio.noteFor || studio.noteFor === studio.sel) studio.note = null; };
+// the person is typing: the keyboard stays where it is
+const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]');
+async function act(name, fn, key = null) { const here = key !== studio.sel; studio.busy = name; say('', null); renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) say(r.error ?? 'That did not work.', key, here); await loadStatus(); renderStudio(); return r; }
 
 document.addEventListener('click', async (e) => {
   const link = e.target.closest('#studio .jira[data-href]');
@@ -1158,7 +1164,7 @@ document.addEventListener('click', async (e) => {
   // another ticket was chosen in the same instant and is not drawn yet: this button is still the last one's, and does nothing
   if (t && studio.drawn !== t.key && btn.closest('#s-panel, [data-runrow]')) return;
   if (a === 'next-draft') return openTicketCard(btn.dataset.key);
-  if (a === 'select') { studio.next = null; studio.view = 'tickets'; if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
+  if (a === 'select') { studio.next = null; readNote(); studio.view = 'tickets'; if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; await loadStatus(); return renderStudio(); }
   if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
   if (a === 'ask-jira') return findTickets(studio.q);
   if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
@@ -1167,12 +1173,12 @@ document.addEventListener('click', async (e) => {
   // Test this, and ▶ on a ticket that waits or was never run: it is tested now, or as soon as the run in progress ends
   // (the pipeline keeps that promise, auto-run on or off). Its page opens and says which, or what stops it.
   if (a === 'test-this' || a === 'run-key' || (a === 'run' && t)) {
-    const key = a === 'run' ? t.key : btn.dataset.key; const r = await act(a, () => S().ask(pid, key)); if (!r?.ok) return;
+    const key = a === 'run' ? t.key : btn.dataset.key; const r = await act(a, () => S().ask(pid, key), key); if (!r?.ok) return;
     if (studio.sel !== key) { studio.det = null; studio.sel = key; } Object.assign(studio, { view: 'tickets', pane: 'overview', eventsRun: undefined }); if (a === 'run-key') studio.filter = null;
     return refreshFound();
   }
-  if (a === 'dequeue') { const r = await act('dequeue', () => S().dequeue(pid, btn.dataset.key ?? studio.sel)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
-  if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key ?? studio.sel)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
+  if (a === 'dequeue') { const r = await act('dequeue', () => S().dequeue(pid, btn.dataset.key ?? studio.sel), btn.dataset.key ?? studio.sel); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
+  if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key ?? studio.sel), btn.dataset.key ?? studio.sel); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
@@ -1186,14 +1192,14 @@ document.addEventListener('click', async (e) => {
   if (a === 'start-over') {
     const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3><div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'primary']]);
     if (yes !== 'over') return;
-    const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
+    const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
   }
-  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key)); }
+  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key), t.key); }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;
     const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3><div>The run ends where it is and nothing is posted. Its session is kept: ▶ can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : t.state === 'paused' ? 'Keep it paused' : 'Keep it'], ['stop', 'Stop the run', 'danger']]);
     if (yes !== 'stop') return;
-    return act('stop', () => S().stop(pid, t.key));
+    return act('stop', () => S().stop(pid, t.key), t.key);
   }
   // run again: the same scenarios on the latest build; a draft that waits is discarded only after a yes
   if (a === 'again') {
@@ -1201,13 +1207,13 @@ document.addEventListener('click', async (e) => {
       const yes = await confirmDialog(`<h3>Run ${esc(t.key)} again?</h3><div>The draft waiting now is discarded: the comment${t.draft.defects?.length ? `, ${t.draft.defects.length} bug${t.draft.defects.length === 1 ? '' : 's'}` : ''}${t.draft.attachments?.length ? `, ${t.draft.attachments.length} attachment${t.draft.attachments.length === 1 ? '' : 's'}` : ''}, with your edits.</div>`, [['keep', 'Keep the draft'], ['again', 'Discard and run again', 'danger']]);
       if (yes !== 'again') return;
     }
-    const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { again: true }); });
+    const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { again: true }); }, t.key);
     if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
-  if (a === 'pause') return act('pause', () => S().pause(pid));
-  if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
-  if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }));
+  if (a === 'pause') return act('pause', () => S().pause(pid), t.key);
+  if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key), t.key); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
+  if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }), t.key);
   if (a === 'choose' || a === 'answer-text') {
     const req = openAsks(t, studio.status.active).find((x) => x.id === btn.dataset.id); if (!req) return;
     const qi = Number(btn.dataset.q); const q = req.questions[qi]; const picks = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}) };
@@ -1222,7 +1228,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'answer-text' && !full[q.question]) return;
     if (a === 'answer-text' && !q.multi) picks[q.question] = full[q.question];
     if (Object.keys(full).length < req.questions.length) return renderStudio();
-    const r = await act('answer', () => S().answer(pid, req.id, full));
+    const r = await act('answer', () => S().answer(pid, req.id, full), t.key);
     if (!r || r.ok !== false) { delete studio.picks[req.id]; for (const k of Object.keys(studio.drafts)) if (k.startsWith(`${req.id}:`)) delete studio.drafts[k]; }
     return r;
   }
@@ -1235,7 +1241,7 @@ document.addEventListener('click', async (e) => {
     const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
     return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
   }
-  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)));
+  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)), t.key);
   // the one post: the owner's edits go in first (each re-fingerprints the draft), then a confirm lists every write
   // of exactly that draft; only "post" there sends it
   if (a === 'approve') {
@@ -1250,29 +1256,29 @@ document.addEventListener('click', async (e) => {
     // the question is about the ticket whose button was pressed, by its key; one that is no longer open is not asked about
     await loadStatus(); const t2 = studio.pid === pid ? studio.status?.tickets.find((x) => x.key === t.key) : null; renderStudio();
     if (!bad && (studio.pid !== pid || studio.sel !== t.key)) return;
-    if (bad) { studio.note = bad.error ?? 'That did not work.'; return renderStudio(); }
-    if (!t2?.draft || t2.draft.sha !== fp) { studio.note = 'The draft changed. Read it again, then post.'; return renderStudio(); }
+    if (bad) { say(bad.error ?? 'That did not work.', t.key); return renderStudio(); }
+    if (!t2?.draft || t2.draft.sha !== fp) { say('The draft changed. Read it again, then post.', t.key); return renderStudio(); }
     const yes = await confirmDialog(confirmPostHtml(t2, t2.draft), [['back', 'Back'], ['post', postLabel(t2.draft), 'primary']]);
     if (yes !== 'post') return;
-    const r = await act('approve', () => S().approve(pid, t.key, fp));
+    const r = await act('approve', () => S().approve(pid, t.key, fp), t.key);
     if (!r?.ok || (r.writes ?? []).some((w) => !w.ok) || studio.sel !== t.key || ticket()?.state !== 'posted') return r;
-    studio.next = t.key; renderStudio(); ($('#studio [data-s=next-draft]') ?? $('#studio #pin'))?.focus({ preventScroll: true }); $('#studio .s-pane')?.scrollTo({ top: 0 }); return r;
+    studio.next = t.key; renderStudio(); if (!typing()) ($('#studio [data-s=next-draft]') ?? $('#studio #pin'))?.focus({ preventScroll: true }); $('#studio .s-pane')?.scrollTo({ top: 0 }); return r;
   }
-  if (a === 'reject') { const r = await act('reject', () => S().reject(pid, t.key)); if (r?.ok) forgetEdits(t); return r; }
+  if (a === 'reject') { const r = await act('reject', () => S().reject(pid, t.key), t.key); if (r?.ok) forgetEdits(t); return r; }
   // the pencil: the text to type in, or as Jira will show it
   if (a === 'edit-text') {
     const x = btn.dataset.what === 'bug' ? t.draft.defects[Number(btn.dataset.i)] : null; const k = x ? bugKey(t, x) : editKey(t); if (studio.editing[k]) delete studio.editing[k]; else studio.editing[k] = true;
     renderStudio(); if (studio.editing[k]) { const box = $(x ? `#studio [data-defect-summary="${btn.dataset.i}"]` : '#studio [data-draft]'); box?.focus({ preventScroll: true }); if (!x) box?.setSelectionRange(0, 0); } return;
   }
   // a bug left out keeps the owner's words, for when it is put back
-  if (a === 'drop-defect') { const i = Number(btn.dataset.i); return act('drop', async () => { const r = await saveBug(t, i, t.draft.defects[i]); return r && !r.ok ? r : S().dropDefect(pid, t.key, i); }); }
-  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
+  if (a === 'drop-defect') { const i = Number(btn.dataset.i); return act('drop', async () => { const r = await saveBug(t, i, t.draft.defects[i]); return r && !r.ok ? r : S().dropDefect(pid, t.key, i); }, t.key); }
+  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)), t.key);
   if (a === 'all-files') { studio.allFiles = !studio.allFiles; return renderStudio(); }
-  if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
+  if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)), t.key);
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'attach-file') {
     const i = (t.draft?.attachments ?? []).findIndex((x) => x.path === btn.dataset.path);
-    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, i) : S().attachFile(pid, t.key, btn.dataset.path)));
+    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, i) : S().attachFile(pid, t.key, btn.dataset.path)), t.key);
   }
 });
 

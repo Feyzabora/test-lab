@@ -51,7 +51,7 @@
     const q = t.turn ?? {}; const w = t.wait; const starts = t.turn ? q.starts : !!q.on; const after = q.after ?? null;
     const runs = w?.resume ? 'continues' : 'starts'; const front = after ? `after ${after}${q.asks ? ', which needs your answer' : ''}` : '';
     if (q.held) return { reason: dot(q.held), then: starts ? `It ${w?.resume ? 'continues' : 'starts by itself'} when that is over.` : `When that is over, ▶ ${runs} it.`, go: null };
-    if (w && !(['answered', 'closed'].includes(w.cause) && starts)) {
+    if (w && !(['answered', 'closed', 'continue'].includes(w.cause) && starts)) {
       return { reason: w.reason ?? '', go: null, then: starts ? `It ${w.resume ? 'continues where it stopped' : 'starts by itself'} when that is over${w.cause === 'limit' ? '; until then no ticket runs' : '; other tickets go on'}.` : `Auto-run is off, so it waits for you: ▶ ${runs} it.` };
     }
     const said = w?.cause === 'answered' ? 'Answered. It continues' : w ? 'It continues' : 'Starts';

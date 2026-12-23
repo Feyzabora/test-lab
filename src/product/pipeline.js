@@ -23,6 +23,8 @@ const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.s
 const VERDICTS = ['pass', 'fail', 'blocked'];
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 // Test Lab has this ticket: also one whose run was cut off and continues by itself, or that the person asked to be tested
+// why a run that will go on in its own session was away; kept while it waits for something else too
+const AWAY = ['answered', 'closed', 'continue'];
 const inHandOf = (t) => IN_HAND.includes(t?.state) || (t?.state === 'queued' && !!(t.wait?.resume || t.asked));
 // Auto-run keeps going. tick: how often the queue is looked at; beat: a held phone's
 // heartbeat; park: how long a question may keep the next ticket waiting; backoff: the wait before each further try of a
@@ -289,9 +291,9 @@ function verdictChanges(a, b, hide = (x) => x) {
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {}, timing = {} }) {
+function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, online = async () => true, onTaken = () => {}, onRelease = () => {}, onAutoRun = () => {}, timing = {} }) {
   const T = { ...TIMING, ...timing }; let closed = false;
-  // devices: { dir(): the coordination folder with the phones' leases, adb(): the phones adb sees }. onRelease(e): a ticket
+  // devices: { dir(): the coordination folder with the phones' leases, adb(): the phones adb sees }. onTaken(): a ticket is in hand now that was not. onRelease(e): a ticket
   // or a phone was let go; onAutoRun(): a switch changed.
   const released = (e) => { try { onRelease({ at: now(), ...e }); } catch { /* news for the coordinator, never in the way */ } };
   const places = createPlaces({ root: devices?.places ?? null, adb: devices?.adbBin });
@@ -338,6 +340,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const update = (pid, fn) => {
     const st = load(pid);
     const had = Object.values(st.tickets).filter(inHandOf).map((t) => t.key); fn(st); save(pid, st);
+    if (Object.values(st.tickets).some((t) => inHandOf(t) && !had.includes(t.key))) { try { onTaken(); } catch { /* for the coordinator, never in the way */ } } // told at once: it must not take the ticket meanwhile
     for (const key of had) if (!inHandOf(st.tickets[key])) { const t = st.tickets[key]; released({ type: 'ticket-released', key, project: projects.get(pid)?.name ?? null, reason: RELEASED[t?.state] ?? t?.state ?? 'gone' }); }
     return st;
   };
@@ -686,6 +689,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const unanswered = (p) => (p?.requests?.length ? `\n\nYou were waiting for the owner. What you asked, and what came of it:\n${p.requests.map((q) => (q.kind === 'permission' ? `- You asked to use ${q.tool}: ${q.text}\n  ${q.answer ? (q.answer.allow ? 'The owner allowed it; ask once more before you do it' : 'The owner said no; do not do it') : NOT_ANSWERED}` : q.questions.map((x) => `- You asked: ${x.question}\n  ${q.answer?.[x.question] ? `The owner answered: ${q.answer[x.question]}` : NOT_ANSWERED}`).join('\n'))).join('\n')}` : '');
   const cutText = (key, w) => ((w.from ?? w.cause) === 'answered'
     ? `You were waiting for the QA owner while verifying ${key}, ${w.restarted ? 'and Test Lab was restarted meanwhile' : 'and Test Lab went on with other tickets meanwhile'}. Here is the answer:\n${w.said.join('\n')}\n\nDo not ask again what was answered.`
+    : (w.from ?? w.cause) === 'continue' ? `Your run on ${key} ended before its verdict, and the QA owner has now asked for it to continue.`
     : (w.from ?? w.cause) === 'closed' ? `Test Lab was closed while you were verifying ${key}, so this conversation stopped part-way.` : `Test Lab stopped you while you were verifying ${key}, for this reason: ${w.reason} That is over now.`);
   // A routine question gets the default it marks, when the person allowed that; the answer is kept on the ticket.
   function answerRoutine(pid, slot, ev, log) {
@@ -1106,7 +1110,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (why.cause === 'held') { noteHeld(pid, key, why.reason); return; }
     const t = load(pid).tickets[key]; if (t?.state !== 'queued') return; const w = t.wait;
     if (!why.keep && (w?.cause !== why.cause || w.udid !== why.udid || w.reason !== why.reason || t.error !== why.reason)) {
-      const same = w?.cause === why.cause && w.udid === why.udid; const back = w?.cause === 'answered' || w?.cause === 'closed' ? { said: w.said, grants: w.grants, from: w.from ?? w.cause } : { said: w?.said, grants: w?.grants, from: w?.from };
+      const same = w?.cause === why.cause && w.udid === why.udid; const back = AWAY.includes(w?.cause) ? { said: w.said, grants: w.grants, from: w.from ?? w.cause } : { said: w?.said, grants: w?.grants, from: w?.from };
       update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'queued') { x.error = why.reason; x.wait = { ...JSON.parse(JSON.stringify(back)), cause: why.cause, ...(why.udid ? { udid: why.udid } : {}), reason: why.reason, resume: !!w?.resume, tries: w?.tries ?? 0, looks: w?.looks ?? 0, spent: w?.spent ?? 0, told: same ? !!w.told : false, since: same ? w.since : now(), ...(w?.nextAt ? { nextAt: w.nextAt } : {}) }; } });
     }
     if (why.cause !== 'limit') tellWait(pid, key); // told once for all of them when it was reached
@@ -1151,7 +1155,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (r.ok || closed || load(pid).tickets[next]?.state !== 'queued' || live.has(pid)) return r;
     if (r.wait) { noteWait(pid, next, r.wait); return r; } if (r.held) return r;
     // it could not start (Jira out of reach, for one): later, and later each time; the other tickets have their turn
-    const net = NET.test(r.error ?? ''); update(pid, (x) => { const t = x.tickets[next]; const w = t.wait; const looks = (w?.looks ?? 0) + 1; const cause = net ? 'network' : 'start'; t.error = r.error; t.wait = { ...(w ?? {}), ...(w && ['answered', 'closed'].includes(w.cause) ? { from: w.cause } : {}), cause, reason: r.error, resume: !!w?.resume, tries: w?.tries ?? 0, looks, since: w?.cause === cause ? w.since : now(), nextAt: new Date(Date.now() + T.backoff[Math.min(looks, T.backoff.length) - 1]).toISOString() }; delete t.wait.udid; });
+    const net = NET.test(r.error ?? ''); update(pid, (x) => { const t = x.tickets[next]; const w = t.wait; const looks = (w?.looks ?? 0) + 1; const cause = net ? 'network' : 'start'; t.error = r.error; t.wait = { ...(w ?? {}), ...(w && AWAY.includes(w.cause) ? { from: w.cause } : {}), cause, reason: r.error, resume: !!w?.resume, tries: w?.tries ?? 0, looks, since: w?.cause === cause ? w.since : now(), nextAt: new Date(Date.now() + T.backoff[Math.min(looks, T.backoff.length) - 1]).toISOString() }; delete t.wait.udid; });
     tellWait(pid, next); return r;
   }
   // "Test this": the ticket is tested now, or, while another run is in progress, as soon as that one ends or is set aside,
@@ -1172,6 +1176,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (r?.ok) return r;
     if (other && other !== key) return { ok: true, after: other };
     return t?.state === 'queued' ? { ok: true, waits: holder(key) ?? t.wait?.reason ?? r?.error } : { ok: other === key || t?.state === 'awaiting-approval', ...(r?.error ? { error: r.error } : {}) };
+  }
+  // Continue, on a run that did not finish: now, or, while another run is in progress, when its turn comes, as "Test this" does
+  async function goOn(pid, key) {
+    const busy = live.get(pid)?.key ?? starting.get(pid); const x = load(pid).tickets[key];
+    if (busy && busy !== key && x?.state === 'queued' && x.asked && x.wait?.resume) return { ok: true, after: busy };
+    if (!busy || busy === key || !DIDNT_STATES.includes(x?.state) || !x.runs?.some((y) => y.sessionId)) return run(pid, key, { resume: true });
+    update(pid, (st) => { const t = st.tickets[key]; Object.assign(t, { state: 'queued', queuedAt: now(), manual: true, error: null, asked: true, askedAt: now(), wait: { cause: 'continue', reason: 'It continues when it is its turn.', resume: true, since: now() } }); });
+    return startAsked(pid, key);
   }
   async function putInQueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; delete t.wait; ok = true; } }); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; }
   function tick() {
@@ -1319,7 +1331,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     },
     // the person's approval; it takes its turn with what is being filed on its own for the same ticket
     post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
-    resume: (pid, key) => run(pid, key, { resume: true }),
+    resume: goOn,
     // a message from the owner for a finished run: the run's own session continues with it and ends with a new draft
     followUp: (pid, key, note) => { const body = String(note ?? '').trim(); if (!body) return Promise.resolve({ ok: false, error: 'The message is empty' }); return run(pid, key, { resume: true, note: body }); },
     // masks the project's secrets in text Test Lab passes on (the ticket assistant's context)

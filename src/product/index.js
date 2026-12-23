@@ -30,7 +30,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onAutoRun = () => {} }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, devices = null, online = async () => true, onRelease = () => {}, onTaken = () => {}, onAutoRun = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -60,7 +60,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, online, onTaken, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');

@@ -6,7 +6,7 @@
 // the Projects runs never work the same ticket.
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
-const { rules: phoneRules } = require('./coordination-files');
+const { rules: phoneRules } = require('./coordination-files'); const { inHandOf } = require('./product/pipeline');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -156,10 +156,10 @@ const askWatcher = (on) => (on
 // Start, pressed for a stopped session that was started outside Test Lab: its own conversation goes on, without Test Lab's prompt.
 const continueOwnArgs = (stopped) => ['--bg', '--resume', stopped.sessionId, 'The owner continued this session from Test Lab. Your task, instructions and rules are unchanged: carry on where you stopped.'];
 
-// Tickets Test Lab's project runs hold right now, for the coordinator to leave alone.
-const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
+// Tickets Test Lab's project runs hold right now, for the coordinator to leave alone: by the pipeline's own rule, so what
+// the person asked for ("Test this") counts too. One of those the coordinator has at this moment is not named to it.
 function projectHolds(projects) { // [{ name, status: pipeline.status(pid) }]
-  return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state) || (t.state === 'queued' && t.wait?.resume)).map((t) => ({ key: t.key, project: p.name, state: t.state })));
+  return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => inHandOf(t) && !(t.asked && !t.wait?.resume && t.turn?.held)).map((t) => ({ key: t.key, project: p.name, state: t.state })));
 }
 let lastHeld = null;
 function writeHolds(file, holds) {

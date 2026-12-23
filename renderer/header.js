@@ -104,9 +104,9 @@ async function openTicketCard(key) {
   if (typeof sheet !== 'undefined' && sheet.mode) closeSheet();
   if (leaveViewer()) showViewer();
   if (!studio.open) await openStudio();
-  if (studio.sel !== key) studio.det = null;
-  Object.assign(studio, { sel: key, view: 'tickets', pane: 'overview', foreign: null, note: null, next: null, eventsRun: undefined }); await loadStatus(); renderStudio();
-  document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); document.querySelector('#studio #pin')?.focus({ preventScroll: true });
+  readNote(); if (studio.sel !== key) studio.det = null;
+  Object.assign(studio, { sel: key, view: 'tickets', pane: 'overview', foreign: null, next: null, eventsRun: undefined }); await loadStatus(); renderStudio();
+  document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); if (!typing()) document.querySelector('#studio #pin')?.focus({ preventScroll: true });
   document.querySelector('#studio .s-ticket.on')?.scrollIntoView({ block: 'nearest' });
 }
 // a file open in the viewer is closed first
