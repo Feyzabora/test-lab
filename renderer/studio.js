@@ -1051,6 +1051,7 @@ function renderStudio() {
   if (finding) restoreCaret($('#studio #s-find'), finding);
   if (again && document.activeElement === document.body) $(`#studio ${again}`)?.focus({ preventScroll: true });
   if (pinned) $('#studio #pin')?.focus({ preventScroll: true });
+  studio.drawn = studio.sel; // the ticket the page on screen is about
   renderStatus();
   placePreview();
 }
@@ -1154,6 +1155,8 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const pid = studio.pid; const t = ticket();
+  // another ticket was chosen in the same instant and is not drawn yet: this button is still the last one's, and does nothing
+  if (t && studio.drawn !== t.key && btn.closest('#s-panel, [data-runrow]')) return;
   if (a === 'next-draft') return openTicketCard(btn.dataset.key);
   if (a === 'select') { studio.next = null; studio.view = 'tickets'; if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
   if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
@@ -1244,7 +1247,9 @@ document.addEventListener('click', async (e) => {
     if (!bad) { delete studio.commentEdits[editKey(t)]; delete studio.editing[editKey(t)]; }
     for (const [i, x] of (bad ? [] : (t.draft.defects ?? []).entries())) { const r = await saveBug(t, i, x); if (r && !r.ok) { bad = r; break; } if (r) fp = r.sha; }
     studio.busy = null;
-    await loadStatus(); const t2 = ticket(); renderStudio();
+    // the question is about the ticket whose button was pressed, by its key; one that is no longer open is not asked about
+    await loadStatus(); const t2 = studio.pid === pid ? studio.status?.tickets.find((x) => x.key === t.key) : null; renderStudio();
+    if (!bad && (studio.pid !== pid || studio.sel !== t.key)) return;
     if (bad) { studio.note = bad.error ?? 'That did not work.'; return renderStudio(); }
     if (!t2?.draft || t2.draft.sha !== fp) { studio.note = 'The draft changed. Read it again, then post.'; return renderStudio(); }
     const yes = await confirmDialog(confirmPostHtml(t2, t2.draft), [['back', 'Back'], ['post', postLabel(t2.draft), 'primary']]);
