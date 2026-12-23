@@ -192,7 +192,7 @@ async function watchHealth() {
   if (tellNeed && !h.product) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The QA loop is waiting for you', body: h.questions?.[0]?.question ?? h.reason ?? '' });
   let co = null; try { co = coordination(model).coordinator; } catch { /* no model yet */ }
   const up = !!co && !!running?.has(co.job);
-  if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The QA coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; the console says how it goes.' : 'Keep running is off: start it from the console.' });
+  if (coordWasUp && !up && !ensuring && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The QA coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; the console says how it goes.' : 'Keep running is off: start it from the console.' });
   coordWasUp = up;
   if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The QA coordinator needs your OK' : 'The QA coordinator could not start', body: startProblem.why });
 }
@@ -278,11 +278,9 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
-  const plan = coordinatorPlan();
-  const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
-  const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
-  const ws = resumeIt ? c.cwd : plan.cwd;
-  if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
+  const ws = resumeIt ? c.cwd : coordinatorPlan().cwd; const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), ws);
+  const doubt = check ? doubtOf(need, ws) : null;
+  if (doubt) { startProblem = doubt.problem; return doubt.refused; }
   ensuring = true; const proof = c?.owned === false ? null : proofsOf().next();
   try {
     migrateCoordDir(); ensureCoordDir(); writeHolds();
@@ -301,6 +299,31 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     }
     return r;
   } finally { ensuring = false; }
+}
+// a folder a start needs that Claude Code's record does not trust: what to say, or null
+function doubtOf(need, ws) {
+  const f = need.find((x) => !coord.trusted(claudeConfig(), x)); if (!f) return null;
+  const problem = { ...coord.explainStart({ folder: f, workspace: ws }), allow: true, recordAt: coord.trustRecord(f) };
+  return { problem, refused: { ok: false, trust: f, error: `${problem.why} ${problem.next}` } };
+}
+// Stop a session of Test Lab's own and wait until Claude Code no longer lists it: continuing one it still lists would
+// start a copy of it. gone: false when it was stopped and is still listed. The caller holds "ensuring".
+async function stopAndWait(c) {
+  closeConsole();
+  const stop = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job });
+  if (!stop.ok) return stop;
+  let gone = false;
+  for (let i = 0; i < 40 && !gone; i += 1) { const l = await loop.listSessions(claudeBin()); gone = !!l && !l.some((x) => x.id === c.job); if (!gone) await new Promise((r) => setTimeout(r, 500)); }
+  return { ok: true, gone };
+}
+// Restart Test Lab's own session: stopped and continued, because Claude Code's own restart (respawn) takes no prompt, and
+// the prompt is where the session gets its proof for Jira requests. Checked first: what would refuse the start stops nothing.
+async function restartOwn(c) {
+  if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
+  const doubt = c.sessionId ? doubtOf(coord.foldersOf(argsFor(c), c.cwd), c.cwd) : null; if (doubt) return doubt.refused;
+  ensuring = true;
+  try { const s = await stopAndWait(c); if (!s.ok) return s; if (!s.gone) return { ok: false, error: 'The coordinator was stopped but Claude Code still lists it. Start it again in a moment.' }; } finally { ensuring = false; }
+  return startCoordinator(c);
 }
 async function ensureCoordinator(list, force = false, check = true) {
   if (!AUTO_ALLOWED() || !prefs || ensuring) return;
@@ -420,14 +443,9 @@ async function switchWatcher(on) {
   if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
   ensuring = true;
   try {
-    closeConsole();
-    const stop = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job });
-    if (!stop.ok) return stop;
-    // continuing a session Claude Code still lists would start a copy of it: wait until it is gone
-    let gone = false;
-    for (let i = 0; i < 40 && !gone; i += 1) { const l = await loop.listSessions(claudeBin()); gone = !!l && !l.some((x) => x.id === c.job); if (!gone) await new Promise((r) => setTimeout(r, 500)); }
+    const s = await stopAndWait(c); if (!s.ok) return s;
     prefs.set({ watcher: want, stoppedByUser: false });
-    if (!gone) return { ok: false, error: 'The coordinator was stopped but Claude Code still lists it; Test Lab continues it with the new mode once it is gone.' };
+    if (!s.gone) return { ok: false, error: 'The coordinator was stopped but Claude Code still lists it; Test Lab continues it with the new mode once it is gone.' };
   } finally { ensuring = false; }
   const r = await startCoordinator(c);
   setTimeout(() => { refresh(true); watchHealth(); }, 1500);
@@ -799,7 +817,7 @@ app.whenReady().then(() => {
       r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
     } else {
-      r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
+      r = action === 'restart' && co?.owned && co.sessionId ? await restartOwn(co) : await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
       closeConsole();
