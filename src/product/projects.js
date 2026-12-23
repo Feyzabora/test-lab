@@ -30,17 +30,23 @@ const ACTIONS = ['defects', 'comment', 'move', 'pr'];
 // routine: answer a run's routine question with the default it marks, while auto-run is on (src/product/routine.js). A
 // switch like the others, kept and sealed the same way, but nothing it covers leaves the computer: it is not an action,
 // automatic posting never turned it on, and it is only there while it is on.
-const SWITCHES = [...ACTIONS, 'routine'];
+// rules: this project's own rules and safety checks in a run (project-rules.js). Kept and sealed like the others, with the
+// pin of the files the person saw when turning it on; without a pin it is never on, and it too is only there while it is on.
+const SWITCHES = [...ACTIONS, 'routine', 'rules'];
+const cleanPin = (x) => { const files = x?.files && typeof x.files === 'object' && !Array.isArray(x.files) ? Object.entries(x.files) : null; return typeof x?.root === 'string' && x.root && files && files.length <= 1000 && files.every(([k, v]) => k.length <= 1000 && /^[0-9a-f]{64}$/.test(v)) ? { root: x.root, files: Object.fromEntries(files) } : null; };
 function cleanPermissions(x) {
   const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
   for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
   if (x?.routine === true && typeof x.since?.routine === 'string' && !Number.isNaN(Date.parse(x.since.routine))) { out.routine = true; out.since.routine = x.since.routine; }
+  if (x?.rules === true && typeof x.since?.rules === 'string' && !Number.isNaN(Date.parse(x.since.rules))) { const pin = cleanPin(x.pin); if (pin) { out.rules = true; out.pin = pin; out.since.rules = x.since.rules; } }
   return out;
 }
 // A change the person made: only the named switches move; one that was already on keeps its date.
-function changePermissions(was, change, at = new Date().toISOString()) {
+// pin: the project's checks as the person saw them; it comes from Test Lab beside the change, never in it.
+function changePermissions(was, change, { pin = null, at = new Date().toISOString() } = {}) {
   const next = cleanPermissions(was);
-  for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
+  if (typeof change?.rules === 'boolean') { delete next.rules; delete next.pin; delete next.since.rules; const p = change.rules ? cleanPin(pin) : null; if (p) { next.rules = true; next.pin = p; next.since.rules = at; } }
+  for (const a of SWITCHES) if (a !== 'rules' && typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
   return next;
 }
 // Whether Test Lab may do this now, on its own, with something made at madeAt.
@@ -205,10 +211,10 @@ function createProjects({ file, seal = null }) {
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
     // permissions: the switches the person changed with this save ({ defects: true }); anything the project itself says
     // about permissions is ignored, so no other save can give one
-    save(input, { permissions = null } = {}) {
+    save(input, { permissions = null, pin = null } = {}) {
       const all = read();
       const old = input.id ? all.projects.find((p) => p.id === input.id) : null;
-      const perms = changePermissions(old?.workflow.permissions, permissions);
+      const perms = changePermissions(old?.workflow.permissions, permissions, { pin });
       const p = clean(input, old ?? {}, perms);
       const bad = problems(p);
       if (bad.length) return { ok: false, problems: bad };
@@ -219,9 +225,9 @@ function createProjects({ file, seal = null }) {
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
     // even when the seal cannot be written (the file alone holds it off).
-    setPermissions(id, change) {
+    setPermissions(id, change, { pin = null } = {}) {
       const all = read(); const p = all.projects.find((x) => x.id === id); if (!p) return { ok: false, error: 'No such project' };
-      const was = p.workflow.permissions; const perms = changePermissions(was, change);
+      const was = p.workflow.permissions; const perms = changePermissions(was, change, { pin });
       try { setSeal(id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a] && !was[a])) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${err.message}` }; }
       p.workflow.permissions = perms; write(all);
       return { ok: true, project: p };

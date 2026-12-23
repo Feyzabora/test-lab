@@ -14,6 +14,7 @@ const { routineAnswer, routineBrief, keptSubject, gapsOf } = require('./routine'
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
+const PR = require('./project-rules');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -554,9 +555,19 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     starting.set(pid, key);
     try { await ready; if (closed) return { ok: false, error: 'Test Lab is closing' }; return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
+  // The project's own rules and checks, where the person turned them on: null, or { on, changed, problems }. Changed since
+  // then, or no longer readable: they are off until the person looks, and no run starts without what the person wanted.
+  function checksState(project) { const x = project?.workflow.permissions; return x?.rules === true ? { on: true, ...PR.stateOf(project.repo, x.pin) } : null; }
+  const checksOff = (s) => (s?.changed.length ? `This project's own safety checks are off: ${PR.changedText(s.changed)} since you turned them on. Look at them in Settings → Permissions; its runs wait until then.` : s?.problems.length ? `This project's own safety checks are off: ${s.problems[0]} See Settings → Permissions; its runs wait until then.` : null);
+  function askChecks(pid, project, why) {
+    const id = `checks:${sha(why)}`; if (load(pid).told[id]) return;
+    update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; st.told[id] = now(); });
+    notify({ kind: 'needs-you', id: `${pid}:${id}:${Date.now()}`, target: { screen: 'settings', pid }, title: `${project.name}: the project's safety checks changed`, body: why });
+  }
   async function startRun(pid, key, { resume = false, note = null, again = false, auto = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
+    const checks = checksState(project); const off = checksOff(checks); if (off) { noteHeld(pid, key, off); askChecks(pid, project, off); return { ok: false, held: true, error: off }; }
     const jira = jiraFor(project);
     let issue;
     try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
@@ -624,6 +635,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!slot.nudged) { slot.nudged = true; return { say: `Write the verdict file now at ${outFile}, then end with the VERDICT line. If you cannot reach a verdict, write "blocked" and say why in the comment.` }; }
       return { finish: true };
     };
+    // the project's rules for this run, read once: every expert gets the text the coordinator got
+    let guard = null; const theirs = checks ? PR.readRules(project.repo) : null;
+    if (checks) {
+      guard = PR.createChecks({ repo: project.repo, pin: project.workflow.permissions.pin, own: [outDir], onEvent: (e) => { const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
+      const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused() }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
+    }
     const pm = project.practices.preMerge;
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
     try {
@@ -636,10 +653,11 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
       const prompt = `${main}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
-    } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
+      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}), ...(guard ? { projectRules: { text: PR.rulesText(theirs), parts: PR.expertParts(theirs), judge: guard.judge } } : {}) });
+    } catch (err) { guard?.stop(); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
+    slot.guard = guard;
     slot.handle.done.then(async (r) => {
-      log.end(); if (closed) return;
+      guard?.stop(); log.end(); if (closed) return;
       if (r?.ok === false && !slot.stopped && !slot.wait && NET.test(r.error ?? '') && autoOn(pid)) slot.wait = { cause: 'network', reason: `The run lost its connection (${clip(r.error, 160)}).` };
       await desk.letGo(slot.parked ? 'the run waits for your answer' : slot.wait ? slot.wait.reason : slot.stopped === 'pause' ? 'the run was paused' : slot.stopped ? 'the run was stopped' : 'the run ended');
       if (!closed && live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot);
@@ -647,6 +665,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return { ok: true, runId };
   }
 
+  // What a check did in a run, on the ticket: each thing it said once, with who asked and how often
+  function noteCheck(pid, key, runId, e, project) {
+    update(pid, (st) => {
+      const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const l = (r.refusals ??= []); const who = e.agent ?? 'coordinator';
+      const was = l.find((x) => x.what === e.what && x.check === e.check && x.text === e.text && x.stopped === e.stopped); if (was) { was.n += 1; if (!was.who.includes(who)) was.who.push(who); was.last = e.at; } else if (l.length < 100) l.push({ what: e.what, check: e.check ?? null, tool: e.tool ?? null, text: e.text, stopped: !!e.stopped, who: [who], n: 1, at: e.at });
+    });
+    if (e.what === 'changed') askChecks(pid, project, checksOff(checksState(projects.get(pid))) ?? `This project's own safety checks changed while a run used them: ${e.text}.`);
+  }
   // the folders of the runs this one continues: what they recorded before they stopped is this run's evidence too
   function earlierDirs(pid, t, run) { const out = []; for (let r = run; r?.resumedFrom && out.length < 50;) { const id = r.resumedFrom; out.push(path.join(dir, pid, 'out', id)); r = t.runs.find((x) => x.id === id); } return out; }
   function envOf(project) {
@@ -1242,7 +1268,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project);
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
+      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, checks: checksState(project), active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
@@ -1297,7 +1323,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
     dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; delete t.wait; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.wait; t.tried = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { closed = true; clearInterval(timer); for (const x of aside) x.endNow(); phones.closeNow(); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    close() { closed = true; clearInterval(timer); for (const x of aside) x.endNow(); phones.closeNow(); for (const slot of live.values()) { slot.guard?.stop(); slot.handle?.stop().catch(() => {}); } },
   };
 }
 
