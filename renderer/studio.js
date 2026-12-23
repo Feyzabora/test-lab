@@ -733,6 +733,8 @@ function waitingHtml(t) {
   return `<section class="pin q" id="pin" data-pin="waiting" tabindex="-1"><div class="pin-h"><span class="what warn">Waiting</span><span class="aside">${since && shortAge(since) !== 'now' ? `for ${esc(shortAge(since))}` : ''}${w?.tries > 1 ? ` · tried ${w.tries} times` : ''}</span></div><div>${first ? go(reason) : reason}</div>${x.then ? `<div class="faint">${first ? esc(x.then) : go(esc(x.then))}</div>` : ''}</section>`;
 }
 // What the last run decided itself instead of asking, while auto-run was on: it wrote these down with its verdict
+// What it leaves to the person: listed with its verdict instead of asked
+function decisionsHtml(t) { const l = (t.runs ?? []).at(-1)?.decisions ?? []; return l.length ? `<section class="s-answers" data-decisions aria-label="For you to decide"><h3>For you to decide · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 function assumedHtml(t) { const l = (t.runs ?? []).at(-1)?.assumptions ?? []; return l.length ? `<section class="s-answers" data-assumed aria-label="Decided by the run"><h3>Decided by the run · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; }
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
@@ -800,7 +802,7 @@ function overviewHtml(t, active, canRun) {
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-next" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
   return `${line}${runRowHtml(t, active, canRun)}${pin}${extra}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${answersHtml(t)}${assumedHtml(t)}
+    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
