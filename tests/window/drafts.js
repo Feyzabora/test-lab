@@ -2,14 +2,13 @@
 // (tests/window/inbox-fixture.js): the comment as Jira gets it, the owner's edits, three drafts in a row, and the card of
 // a run the person stopped. Real mouse and key input; every click is counted.
 const fs = require('node:fs'); const path = require('node:path');
-const { capture } = require('./capture.js');
 module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
   const check = (ok, what) => { if (!ok) throw new Error(typeof what === 'string' ? what : JSON.stringify(what)); };
   const until = async (fn, why, ms = 15_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await (typeof fn === 'string' ? js(fn) : fn()); if (v) return v; await wait(60); } throw new Error(`timed out: ${why ?? fn}`); };
-  const shot = async (name) => { await capture(win); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `drafts-${name}.png`), (await capture(win)).toPNG()); };
+  const shot = async (name) => { await require('./capture')(win); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `drafts-${name}.png`), (await require('./capture')(win)).toPNG()); };
   let clicks = 0; let keys = 0;
   // a real click in the middle of what is seen of the element; it has to be in view and on top
   const click = async (sel) => {
