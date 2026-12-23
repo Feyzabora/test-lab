@@ -1330,7 +1330,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
 
   return {
-    poll, run, ask, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote, requestUnread: requests.unread, leftovers: () => ready, isOn: (pid) => autoOn(pid),
+    poll, run, ask, tick, propose, request: requests.ask, decideRequest: requests.decide, requestRefused: requests.refusedNote, requestUnread: requests.unread, leftovers: () => ready, busy: (pid) => live.get(pid)?.key ?? starting.get(pid) ?? null, isOn: (pid) => autoOn(pid),
     // The ticket assistant's place at the phones, for as long as one answer takes: the same lease, the same rules.
     desk(pid, key) {
       const project = projects.get(pid); if (!project) return { gate: null, env: {}, letGo: async () => {}, close: async () => {} }; let desk = null;

@@ -1,0 +1,16 @@
+// This computer stays awake while Test Lab has work, and only then (src/keep-awake.js). Run: npm test
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const { createKeepAwake, workNow } = require('../src/keep-awake.js'); const L = require('../src/device-leases.js'); const T = require('./temp.js').own('awake');
+(async () => {
+  const held = new Set(); let n = 0; let fails = false; const blocker = { start: (what) => { if (fails) throw new Error('no'); assert.equal(what, 'prevent-app-suspension'); held.add(++n); return n; }, stop: (id) => held.delete(id), isStarted: (id) => held.has(id) };
+  let why = null; const k = createKeepAwake({ blocker, work: () => { if (why === 'throws') throw new Error('unreadable'); return why; } });
+  k.update(); assert.equal(held.size, 0, 'no work: nothing held'); why = 'auto-run is on'; k.update(); k.update(); assert.equal(held.size, 1, 'one hold, however often it is asked'); assert.equal(k.why(), 'auto-run is on'); why = 'a run'; k.update(); assert.equal(n, 1, 'another reason keeps the same hold');
+  why = 'throws'; k.update(); assert.equal(held.size, 1, 'work that cannot be read now changes nothing'); why = null; k.update(); assert.equal(held.size, 0); assert.equal(k.why(), null);
+  why = 'x'; k.update(); held.clear(); k.update(); assert.equal(held.size, 1, 'a hold the system dropped is taken again'); k.close(); assert.equal(held.size, 0); k.update(); assert.equal(held.size, 0, 'nothing after closing'); fails = true; createKeepAwake({ blocker, work: () => 'x' }).update(); // never throws into the app
+  console.log('K1 held once while there is work, let go when it ends and at the end of the app');
+  const st = { on: {}, auto: {}, busy: {} }; const pipeline = { isOn: (p) => !!st.on[p], auto: (p) => st.auto[p] ?? null, busy: (p) => st.busy[p] ?? null }; const dir = path.join(T, 'co'); fs.mkdirSync(dir); const now = () => workNow({ projects: [{ id: 'a' }, { id: 'b' }], pipeline, leaseDir: dir });
+  assert.equal(now(), null); st.on.b = true; assert.match(now(), /auto-run/); st.on.b = false; st.auto.a = { on: true }; assert.match(now(), /auto-run/, 'auto-run by the coordinator counts'); st.auto.a = { on: false }; st.on.a = true; assert.equal(now(), null, "where the coordinator does it, its switch counts"); st.auto = {}; st.on = {};
+  st.busy.a = 'SHOP-1'; assert.match(now(), /SHOP-1/); st.busy = {}; assert.equal(now(), null); const who = { holder: 'coordinator', ticket: 'SHOP-9' }; assert((await L.take(dir, 'FAKE0PIXEL01', who)).ok); assert.match(now(), /phone/); await L.release(dir, 'FAKE0PIXEL01', who); assert.equal(now(), null);
+  fs.writeFileSync(path.join(dir, L.FILE), JSON.stringify({ X: { holder: 'coordinator', ticket: 'SHOP-9', since: '2026-01-01T00:00:00Z', heartbeat: '2026-01-01T00:00:00Z' } })); assert.equal(now(), null, 'a lease that has run out'); fs.writeFileSync(path.join(dir, L.FILE), 'broken'); assert.equal(now(), null, 'a file nobody can read keeps no computer awake for ever'); assert.equal(workNow({ projects: [], pipeline, leaseDir: null }), null);
+  console.log('K2 work: auto-run on (also idle), a run, a phone in use'); console.log('all keep-awake checks passed');
+})().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

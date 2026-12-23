@@ -1,7 +1,7 @@
 // Test Lab: a desktop window onto the QA loop's files.
 // It never writes under .achilles/. It writes only what the Settings screen saves (the workflow's
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, powerSaveBlocker, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
 const shared = require('./coordination-files');
 const { findAdb } = require('./product/device');
@@ -22,6 +22,7 @@ const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assista
 const { ticketContext } = require('./product/ticket');
 const os = require('node:os');
 const loop = require('./loop');
+const { createKeepAwake, workNow } = require('./keep-awake');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -111,6 +112,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
 let lastHealth = null;
 let needSince = 0; let needTold = false; // a wait is announced once it has lasted a minute
+let awake = null; // src/keep-awake.js
 let notifier = null; // src/notify.js: one notification per event, per-kind switches in Settings
 let coordWasUp = null; // the coordinator was running at the last check (to tell when it stops)
 // In window checks notifications are recorded, never shown: a stand-in that says "shown" (or "failed" when
@@ -671,7 +673,10 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onTaken: () => writeHolds(), onRelease, onAutoRun: () => writeAutoRun(), relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, devices: { dir: leaseDir, adbBin: () => findAdb(app.isPackaged ? { ...process.env, TEST_LAB_ADB: '', TEST_LAB_HARNESS: '' } : process.env) }, online, onTaken: () => { writeHolds(); awake?.update(); }, onRelease, onAutoRun: () => { writeAutoRun(); awake?.update(); }, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onRequest: requestDecided, coordPrivate, onProjectsChanged: () => { writePermissions(); refresh(true); } });
+  // awake while there is work; asked again every few seconds, so whatever ended is noticed
+  awake = createKeepAwake({ blocker: powerSaveBlocker, work: () => workNow({ projects: product.projects.all().projects ?? [], pipeline: product.pipeline, leaseDir: leaseDir() }) });
+  awake.update(); setInterval(() => awake.update(), 5000);
   teller = shared.createTeller({ file: path.join(app.getPath('userData'), 'coordinator-told.json'), send: (sessionId, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId, text }) });
   protocol.handle('lab', handle);
   jira = createJira({
@@ -894,5 +899,5 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
+app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); awake?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
