@@ -770,3 +770,4 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .prules { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0 6px; max-width: 860px; } .prules > .toggle { flex: none; width: 74px; } .prules > div { min-width: 0; }
 .prules-look { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; } .prules-look ul { margin: 0; padding-left: 18px; } .prules-look code { overflow-wrap: anywhere; }
 [data-checks] .pw { overflow-wrap: anywhere; white-space: pre-wrap; }
+.prules-file { margin-top: 6px; } .prules-file pre { margin: 4px 0 0; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 6px; max-height: 260px; overflow: auto; font-size: 11px; line-height: 1.5; } .prules-file .added { color: var(--green); } .prules-file .removed { color: var(--red); }

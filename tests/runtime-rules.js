@@ -41,10 +41,10 @@ server.listen(0, '127.0.0.1', async () => {
     const engine = createEngine({ pluginPath: path.join(__dirname, '..', 'node_modules', '@civitas-cerebrum', 'achilles') }); const key = { ANTHROPIC_API_KEY: 'stand-in' };
     const env = { HOME: path.join(T, 'home'), CLAUDE_CONFIG_DIR: path.join(T, 'home', '.claude'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ...key };
     const rules = R.readRules(repo); const run = async (prompt, on, resume = null) => {
-      const events = []; const said = []; const asks = []; const checks = on ? R.createChecks({ repo, pin: R.look(repo).pin, onEvent: (e) => said.push(e) }) : null; let session = null;
+      const events = []; const said = []; const asks = []; const checks = on ? R.createChecks({ repo, pin: R.keepState(repo, { store: R.createStore(path.join(T, 'store')) }).pin, store: R.createStore(path.join(T, 'store')), onEvent: (e) => said.push(e) }) : null; let session = null;
       const s = engine.start({ cwd: repo, prompt, resume, autonomy: 'guarded', claudePath, env, projectRules: on ? { text: R.rulesText(rules), parts: R.expertParts(rules), judge: checks.judge } : null,
         onEvent: (e) => { events.push(e); if (e.sessionId) session = e.sessionId; if (/COORD-GO-3/.test(prompt) && e.kind === 'task' && e.state === 'completed' && e.agent === 'orchestrator') setImmediate(() => s.stop()); /* the scripted expert has no verdict to hand back */ if (e.kind === 'permission') { asks.push(e.text); setImmediate(() => s.answer(e.id, { allow: false })); } }, onTurnEnd: (x) => (x.background ? null : { finish: true }) });
-      const r = await s.done; checks?.stop(); return { r, events, said, asks, session };
+      const r = await s.done; await checks?.stop(); return { r, events, said, asks, session };
     };
     const one = await run('COORD-GO', true); const refused = one.said.filter((e) => e.what === 'refused'); const dump = () => JSON.stringify({ said: one.said, asks: one.asks, events: one.events.filter((e) => e.kind !== 'you') }, null, 1).slice(0, 6000);
     assert(one.r.ok, dump()); assert.equal(refused.length, 2, dump()); assert(!refused[0].agent || refused[0].agent === 'coordinator', dump()); assert(/author/.test(refused[1].agent), dump());

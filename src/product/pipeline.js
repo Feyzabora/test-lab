@@ -290,7 +290,7 @@ function verdictChanges(a, b, hide = (x) => x) {
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, before = Promise.resolve(), online = async () => true, onRelease = () => {}, onAutoRun = () => {}, timing = {} }) {
+function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, checkStore = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], devices = null, before = Promise.resolve(), online = async () => true, onRelease = () => {}, onAutoRun = () => {}, timing = {} }) {
   const T = { ...TIMING, ...timing }; let closed = false;
   // devices: { dir(): the coordination folder with the phones' leases, adb(): the phones adb sees }. onRelease(e): a ticket
   // or a phone was let go; onAutoRun(): a switch changed.
@@ -573,18 +573,22 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
   // The project's own rules and checks, where the person turned them on: null, or { on, changed, problems }. Changed since
   // then, or no longer readable: they are off until the person looks, and no run starts without what the person wanted.
-  function checksState(project) { const x = project?.workflow.permissions; return x?.rules === true ? { on: true, ...PR.stateOf(project.repo, x.pin) } : null; }
-  const checksOff = (s) => (s?.changed.length ? `This project's own safety checks are off: ${PR.changedText(s.changed)} since you turned them on. Look at them in Settings → Permissions; its runs wait until then.` : s?.problems.length ? `This project's own safety checks are off: ${s.problems[0]} See Settings → Permissions; its runs wait until then.` : null);
-  function askChecks(pid, project, why) {
-    const id = `checks:${sha(why)}`; if (load(pid).told[id]) return;
+  // changed: the project's files are not as approved; its runs go on with the approved copy. held: no approved copy can be used
+  function checksState(project) { const x = project?.workflow.permissions; return x?.rules === true ? { on: true, ...PR.stateOf(project.repo, x.pins ?? [x.pin], checkStore) } : null; }
+  const heldText = (why) => `This project's own safety checks cannot be used: ${why}. Look at them in Settings → Permissions; its runs wait until then.`;
+  const checksOff = (s) => (s?.held ? heldText(s.held) : null);
+  function askChecks(pid, project, s, off = checksOff(s)) {
+    const id = `checks:${sha(off ?? s.live)}`; if (load(pid).told[id]) return;
     update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; st.told[id] = now(); });
-    notify({ kind: 'needs-you', id: `${pid}:${id}:${Date.now()}`, target: { screen: 'settings', pid }, title: `${project.name}: the project's safety checks changed`, body: why });
+    notify({ kind: 'needs-you', id: `${pid}:${id}:${Date.now()}`, target: { screen: 'settings', pid }, title: off ? `${project.name}: the project's safety checks cannot be used` : `${project.name}: the project's safety checks changed`, body: off ?? `${PR.changedText(s.changed)}. Runs go on with the checks as you approved them. Look at what changed in Settings → Permissions: the new ones count only after you say so.` });
   }
+  const tried = new Map(); // what a harmless call to the checks said, per approved copy and state of the project
+  async function tryChecks(project, s) { const k = `${s.use.meta}:${s.live}`; const was = tried.get(project.id); if (was?.k === k && Date.now() - was.at < 600e3) return null; const why = await PR.tryOut({ repo: project.repo, pin: s.use, store: checkStore }).catch((err) => err?.message ?? String(err)); if (why) return heldText(why.replace(/\.$/, '')); tried.set(project.id, { k, at: Date.now() }); return null; }
   async function startRun(pid, key, { resume = false, note = null, again = false, auto = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
-    const checks = checksState(project); const off = checksOff(checks); if (off) { noteHeld(pid, key, off); askChecks(pid, project, off); return { ok: false, held: true, error: off }; }
-    if (Object.keys(load(pid).told).some((k) => k.startsWith('checks:'))) update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; }); // as they were, or looked at: a next change is told again
+    const checks = checksState(project); const off = checksOff(checks) ?? (checks ? await tryChecks(project, checks) : null); if (off) { noteHeld(pid, key, off); askChecks(pid, project, checks, off); return { ok: false, held: true, error: off }; } if (checks?.changed.length) askChecks(pid, project, checks); if (closed) return { ok: false, error: 'Test Lab is closing' };
+    if (!checks?.changed.length && Object.keys(load(pid).told).some((k) => k.startsWith('checks:'))) update(pid, (st) => { for (const k of Object.keys(st.told)) if (k.startsWith('checks:')) delete st.told[k]; }); // as they were, or looked at: a next change is told again
     const jira = jiraFor(project);
     let issue;
     try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
@@ -658,8 +662,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // the project's rules for this run, read once: every expert gets the text the coordinator got
     let guard = null; const theirs = checks ? PR.readRules(project.repo) : null;
     if (checks) {
-      guard = PR.createChecks({ repo: project.repo, pin: project.workflow.permissions.pin, own: [outDir], onEvent: (e) => { const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
-      const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused() }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
+      guard = PR.createChecks({ repo: project.repo, pin: checks.use, store: checkStore, own: [outDir], onEvent: (e) => { const ev = { at: now(), ...e }; onEvent(ev); noteCheck(pid, key, runId, maskDeep(mask, ev), project); } });
+      const had = { file: theirs?.text ? theirs.file : null, chars: theirs?.text ? theirs.chars : 0, cut: !!theirs?.cut, sha: theirs?.sha ?? null, ...(theirs?.problem ? { problem: theirs.problem } : {}), checks: guard.names(), unused: guard.unused(), ...(checks.changed.length ? { changed: checks.changed.slice(0, 20).map((x) => PR.changedText([x])), approvedAt: project.workflow.permissions.since.rules } : {}) }; update(pid, (st) => { const r = st.tickets[key].runs.find((x) => x.id === runId); if (r) r.rules = had; });
     }
     const pm = project.practices.preMerge;
     const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
@@ -691,7 +695,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const l = (r.refusals ??= []); const who = e.agent ?? 'coordinator';
       const was = l.find((x) => x.what === e.what && x.check === e.check && x.text === e.text && x.stopped === e.stopped); if (was) { was.n += 1; if (!was.who.includes(who)) was.who.push(who); was.last = e.at; } else if (l.length < 100) l.push({ what: e.what, check: e.check ?? null, tool: e.tool ?? null, text: e.text, stopped: !!e.stopped, who: [who], n: 1, at: e.at });
     });
-    if (e.what === 'changed') askChecks(pid, project, checksOff(checksState(projects.get(pid))) ?? `This project's own safety checks changed while a run used them: ${e.text}.`);
+    if (e.what === 'changed') { const s = checksState(projects.get(pid)); if (s?.held || s?.changed.length) askChecks(pid, project, s); }
   }
   // the folders of the runs this one continues: what they recorded before they stopped is this run's evidence too
   function earlierDirs(pid, t, run) { const out = []; for (let r = run; r?.resumedFrom && out.length < 50;) { const id = r.resumedFrom; out.push(path.join(dir, pid, 'out', id)); r = t.runs.find((x) => x.id === id); } return out; }
@@ -1147,10 +1151,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pumping.has(pid) || closed) return; pumping.add(pid);
     try {
       await ready; const project = projects.get(pid); const st = load(pid); const co = autoOf(project); if (!project || !autoOn(pid) || closed) return;
-      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil(), checks: (() => { let v; return () => (v ??= { off: checksOff(checksState(project)) }).off; })() }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
+      const once = (fn) => { let v; return () => (v ??= Promise.resolve().then(fn)); }; const see = { online: once(() => online(project).catch(() => false)), adb: once(() => phones.adb()), limit: limitedUntil(), checks: (() => { let v; return () => (v ??= { off: checksOff(checksState(project)) }).off; })(), state: () => checksState(project) }; // one answer for all of them: a reset halfway must not let a new ticket pass the run that was cut off
       const first = (t) => (t.wait?.cause === 'answered' || t.wait?.from === 'answered' ? 0 : 1); let next = null;
       for (const t of Object.values(st.tickets).filter((x) => x.state === 'queued' && (!co || x.wait?.resume)).sort((a, b) => first(a) - first(b) || String(a.queuedAt).localeCompare(String(b.queuedAt)))) {
-        const why = await stands(project, st, t, see); if (closed) return; if (why?.cause === 'checks') askChecks(pid, project, why.reason); if (why) noteWait(pid, t.key, why); else next ??= t.key;
+        const why = await stands(project, st, t, see); if (closed) return; if (why?.cause === 'checks') askChecks(pid, project, see.state()); if (why) noteWait(pid, t.key, why); else next ??= t.key;
       }
       const slot = live.get(pid);
       if (slot) { if ((next || slot.desk.holds().length) && slot.requests.size && Date.now() - slot.askedAt >= T.park && load(pid).tickets[slot.key]?.runs?.at(-1)?.sessionId) parkRun(slot); return; }

@@ -31,21 +31,22 @@ const ACTIONS = ['defects', 'comment', 'move', 'pr'];
 // switch like the others, kept and sealed the same way, but nothing it covers leaves the computer: it is not an action,
 // automatic posting never turned it on, and it is only there while it is on.
 // rules: this project's own rules and safety checks in a run (project-rules.js). Kept and sealed like the others, with the
-// pin of the files the person saw when turning it on; without a pin it is never on, and it too is only there while it is on.
+// pin of the files the person saw when turning it on (pins: every state they approved, the latest first); without a pin it is never on, and it too is only there while it is on.
 const SWITCHES = [...ACTIONS, 'routine', 'rules'];
-const cleanPin = (x) => { const files = x?.files && typeof x.files === 'object' && !Array.isArray(x.files) ? Object.entries(x.files) : null; return typeof x?.root === 'string' && x.root && files && files.length <= 1000 && files.every(([k, v]) => k.length <= 1000 && /^[0-9a-f]{64}$/.test(v)) ? { root: x.root, files: Object.fromEntries(files) } : null; };
+const cleanPin = (x) => { const files = x?.files && typeof x.files === 'object' && !Array.isArray(x.files) ? Object.entries(x.files) : null; return typeof x?.root === 'string' && x.root && files && files.length <= 1000 && files.every(([k, v]) => k.length <= 1000 && /^[0-9a-f]{64}$/.test(v)) && /^[0-9a-f]{64}$/.test(x.meta) ? { root: x.root, files: Object.fromEntries(files), meta: x.meta } : null; };
+const cleanPins = (first, l) => { const out = [first]; for (const x of Array.isArray(l) ? l : []) { const p = cleanPin(x); if (p && !out.some((y) => y.meta === p.meta || JSON.stringify([y.root, y.files]) === JSON.stringify([p.root, p.files]))) out.push(p); } return out.slice(0, 20); };
 function cleanPermissions(x) {
   const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
   for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
   if (x?.routine === true && typeof x.since?.routine === 'string' && !Number.isNaN(Date.parse(x.since.routine))) { out.routine = true; out.since.routine = x.since.routine; }
-  if (x?.rules === true && typeof x.since?.rules === 'string' && !Number.isNaN(Date.parse(x.since.rules))) { const pin = cleanPin(x.pin); if (pin) { out.rules = true; out.pin = pin; out.since.rules = x.since.rules; } }
+  if (x?.rules === true && typeof x.since?.rules === 'string' && !Number.isNaN(Date.parse(x.since.rules))) { const pin = cleanPin(x.pin); if (pin) { out.rules = true; out.pin = pin; out.pins = cleanPins(pin, x.pins); out.since.rules = x.since.rules; } }
   return out;
 }
 // A change the person made: only the named switches move; one that was already on keeps its date.
 // pin: the project's checks as the person saw them; it comes from Test Lab beside the change, never in it.
 function changePermissions(was, change, { pin = null, at = new Date().toISOString() } = {}) {
   const next = cleanPermissions(was);
-  if (typeof change?.rules === 'boolean') { delete next.rules; delete next.pin; delete next.since.rules; const p = change.rules ? cleanPin(pin) : null; if (p) { next.rules = true; next.pin = p; next.since.rules = at; } }
+  if (typeof change?.rules === 'boolean') { const had = next.pins; delete next.rules; delete next.pin; delete next.pins; delete next.since.rules; const p = change.rules ? cleanPin(pin) : null; if (p) { next.rules = true; next.pin = p; next.pins = cleanPins(p, had); next.since.rules = at; } }
   for (const a of SWITCHES) if (a !== 'rules' && typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
   return next;
 }

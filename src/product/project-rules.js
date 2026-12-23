@@ -2,12 +2,12 @@
 // Claude Code load the project's settings: those could start programs and approve commands. It reads two things itself:
 //   CLAUDE.md    given to the run and its experts as text, below Test Lab's own rules. It is never code and approves nothing.
 //   the checks   the PreToolUse commands of .claude/settings(.local).json. Test Lab runs them and takes one answer: "no".
-// The checks are the project's code, so they run only as the person saw them when they turned this on: the files are
-// pinned by content, looked at before and after every use, and a difference means they do not count until the person
-// has looked again.
+// The checks are the project's code, so they run only as the person saw them when they turned this on: from a copy of what
+// was approved, in a private folder (check-view.js). When the project's own files differ, the approved copy goes on being
+// used and the person is asked once; the new state counts only after their click.
 'use strict';
 const fs = require('node:fs'); const path = require('node:path'); const vm = require('node:vm'); const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn } = require('node:child_process'); const { createStore, openView, programsOf, inSystem, SYSTEM } = require('./check-view');
 
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -17,7 +17,7 @@ const plain = (s, n) => clip(String(s ?? '').replace(/\r\n?/g, '\n').replace(INV
 
 const MAX_RULES = 32_000; // characters of CLAUDE.md a run is given
 const PART = 8_500; // the runtime keeps at most 10,000 characters of one text given to an expert and cuts the rest away
-const MAX_CHECKS = 40; const MAX_FILES = 400; const MAX_FILE = 20e6; const MAX_ALL = 60e6; const MAX_SETTINGS = 1e6; const MAX_SCAN = 1e6;
+const MAX_PACK = 6000; const MAX_CHECKS = 40; const MAX_FILES = 400; const MAX_FILE = 20e6; const MAX_ALL = 60e6; const MAX_SETTINGS = 1e6; const MAX_SCAN = 1e6;
 const MAX_OUT = 256 * 1024; // what a check may print
 const AT_ONCE = 6; const TRIES = 2; const AGAIN = 10e3;
 const LIMIT = { floor: 30e3, most: 60e3 }; // a check's own time limit counts between these: on a busy computer a short one would refuse for nothing
@@ -78,18 +78,18 @@ const WORK = (rel) => /\.(mdx?|log)$/i.test(rel) || rel.split('/').slice(0, -1).
 const wordsOf = (command) => (command.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&()<>"'\\])+/g) ?? []).map((w) => w.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g, (_, a, b, c) => a ?? b ?? c));
 const ROOTVAR = /^\$(\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR(?![A-Za-z0-9_]))\/?/;
 const uncomment = (name, text) => (/\.(js|cjs|mjs|ts|cts|mts|php)$/i.test(name) ? text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1') : DATA.test(name) ? text : text.replace(/(^|\s)#[^\n]*/g, '$1'));
-const literals = (text) => [...new Set((text.match(/(?:[\w@+.~-]+\/)*[\w@+-][\w@+.-]*/g) ?? []).filter((x) => x.length < 300 && (x.includes('/') || /\.[A-Za-z0-9]{1,6}$/.test(x))))].slice(0, 5000);
+const literals = (text) => [...new Set((text.replace(/\$(\w+|\{\w+[^}\n]*\})\//g, ' ').match(/(?:[\w@+.~-]+\/)*[\w@+-][\w@+.-]*/g) ?? []).filter((x) => x.length < 300 && (x.includes('/') || /\.[A-Za-z0-9]{1,6}$/.test(x))))].slice(0, 5000);
 // what is loaded as code: import, require, source
 function loads(name, text) {
   const out = []; for (const m of text.matchAll(/\b(?:from|import|require|import\s*\()\s*\(?\s*["'`]([^"'`\n]{1,300})["'`]/g)) if (/^\.{0,2}\//.test(m[1])) out.push(m[1]);
-  if (!/\.(js|cjs|mjs|ts|cts|mts)$/i.test(name)) for (const m of text.matchAll(/^\s*(?:source|\.)\s+(\S+)/gm)) out.push(m[1].replace(/["']/g, '').replace(/^\$\{?\w+\}?\//, ''));
+  if (!/\.(js|cjs|mjs|ts|cts|mts)$/i.test(name)) for (const m of text.matchAll(/(?:^|[;&|({]|\b(?:then|do|else))\s*(?:source|\.)\s+([^\s;&|)]+)/gm)) out.push(m[1].replace(/["']/g, '').replace(/^\$(\w+|\{\w+[^}]*\})\//, ''));
   return out;
 }
 
 // Everything the switch rests on, as it is now. pin: what is kept when the person turns it on ({ root, files: { name: sha } }).
 function look(repo) {
-  const root = realOf(repo); const files = new Map(); const sigs = []; const problems = []; const loose = new Set(); const checks = []; const unused = []; let bytes = 0;
-  const out = () => ({ root, checks, unused, problems: [...new Set(problems)], loose: [...loose].sort(), files: [...files.keys()].sort(), sig: sigs.join('\n'), pin: { root, files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))) } });
+  const root = realOf(repo); const files = new Map(); const items = new Map(); const packages = new Map(); const words = new Set(); const absent = new Set(); const walked = []; const uses = new Set(); const bare = new Set(); const sigs = []; const problems = []; const loose = new Set(); const checks = []; const unused = []; let bytes = 0;
+  const out = () => ({ root, checks, unused, items, packages, words, uses, bare: [...bare], absent: [...absent].filter((x) => !files.has(x)).sort(), folders: walked.sort(), problems: [...new Set(problems)], loose: [...loose].sort(), files: [...files.keys()].sort(), sig: sigs.join('\n'), pin: { root, files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))) } });
   if (!root) { problems.push('The project folder is not there.'); return out(); }
   const nameOf = (p) => (inside(p, root) ? path.relative(root, p).split(path.sep).join('/') : p);
   // -> what was read, when the file is one of the checks' files from now on
@@ -98,8 +98,21 @@ function look(repo) {
     if (files.size >= MAX_FILES) { problems.push(`There are too many files (over ${MAX_FILES}) in the checks' folders for Test Lab to watch.`); return null; }
     const r = readFile(at, { root: mustBeIn ? root : null }); if (r.problem) { problems.push(`${name} ${r.problem}.`); return null; }
     bytes += r.size; if (bytes > MAX_ALL) { problems.push(`The checks' files are too large together (over ${MAX_ALL / 1e6} MB).`); return null; }
-    files.set(name, r.real === at ? r.sha : sha(`${nameOf(r.real)}\n${r.sha}`)); sigs.push(`${name}|${r.sig}`); return r;
+    files.set(name, r.real === at ? r.sha : sha(`${nameOf(r.real)}\n${r.sha}`)); sigs.push(`${name}|${r.sig}`);
+    const item = { name, sha: r.sha, exec: r.exec, at: r.real }; items.set(name, item); if (r.real !== at && inside(at, root) && inside(r.real, root)) { item.link = path.relative(path.dirname(at), r.real); add(r.real); } // a link inside the project stays one
+    return r;
   };
+  // an installed package the checks load, with what it needs in turn: one line for the person, every file for the copy
+  let many = 0; const packs = [];
+  const pack = (at) => { // at: its folder as it was found, perhaps a link
+    const real = realOf(at); if (!real || !inside(real, root)) { problems.push(`${nameOf(at)} leads outside the project.`); return; } const list = packages.get(nameOf(real))?.files ?? null; const link = real === at ? null : { name: nameOf(at), link: path.relative(path.dirname(at), real) };
+    if (list) { if (link && !list.some((x) => x.name === link.name)) { list.push(link); } return; } const mine = link ? [link] : []; packages.set(nameOf(real), { name: nameOf(real), files: mine }); const got = treeOf(real, (n) => { many += n; return many <= MAX_PACK; }); if (!got) { problems.push(`The checks load ${nameOf(at)}, which is too large for Test Lab to keep a copy of.`); return; }
+    for (const x of got) mine.push({ ...x, name: `${nameOf(real)}/${x.name}` }); files.set(nameOf(real), sha(JSON.stringify(got.map((x) => [x.name, x.sha ?? x.link, !!x.exec])))); sigs.push(`${nameOf(real)}|${files.get(nameOf(real))}`); packs.push(real);
+    let j = null; try { j = JSON.parse(fs.readFileSync(path.join(real, 'package.json'), 'utf8')); } catch { j = null; } for (const d of Object.keys({ ...j?.dependencies, ...j?.optionalDependencies, ...j?.peerDependencies })) { const x = findPack(real, d); if (x) pack(x); }
+  };
+  const findPack = (from, name) => { for (let d = from; inside(d, root); d = path.dirname(d)) { const x = path.join(d, 'node_modules', name); if (path.basename(d) !== 'node_modules' && fs.existsSync(x)) return x; } return null; };
+  // a file in node_modules: a program someone built is taken alone, a script with its package
+  const inPack = (at) => { const m = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\/.+$/.exec(at); const link = realOf(at); if (/\/node_modules\/\.bin\/[^/]+$/.test(at)) { const t = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\/.+$/.exec(link ?? ''); if (!t || !inside(link, root)) { add(at); return; } pack(t[1]); packages.get(nameOf(t[1]))?.files.push({ name: nameOf(at), link: path.relative(path.dirname(at), link) }); return; } const r = readFile(at, { root }); if (!m || r.text == null) add(at); else pack(m[1]); };
   // the settings: only their hooks count, so a change to anything else in them asks nothing
   let off = false; const raw = [];
   for (const file of SETTINGS) {
@@ -107,7 +120,7 @@ function look(repo) {
     if (r.problem) { problems.push(`${file} ${r.problem}.`); continue; }
     let j; try { j = JSON.parse(r.text); } catch { j = null; } if (!j || typeof j !== 'object' || Array.isArray(j)) { problems.push(`${file} is not a settings file Test Lab can read.`); continue; }
     const part = j.hooks !== undefined || j.disableAllHooks === true ? { hooks: j.hooks ?? null, off: j.disableAllHooks === true } : null; if (!part) continue; // its place, size and date say nothing: it is read again each time
-    const h = sha(JSON.stringify(canon(part))); files.set(file, h); sigs.push(`${file}|${h}`); off ||= part.off; raw.push([file, part.hooks]);
+    const h = sha(JSON.stringify(canon(part))); files.set(file, h); items.set(file, { name: file, shown: true, body: `${JSON.stringify(part.off ? { disableAllHooks: true, hooks: canon(part.hooks) } : { hooks: canon(part.hooks) }, null, 2)}\n` }); sigs.push(`${file}|${h}`); off ||= part.off; raw.push([file, part.hooks]);
   }
   for (const [file, hooks] of raw) for (const g of Array.isArray(hooks?.PreToolUse) ? hooks.PreToolUse : hooks?.PreToolUse == null ? [] : [null]) {
     if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) { unused.push({ file, why: 'not written as a check' }); continue; }
@@ -115,7 +128,7 @@ function look(repo) {
       const why = !h || typeof h !== 'object' ? 'not written as a check' : h.type !== 'command' ? `of the kind "${plain(h.type, 20)}", not a command` : typeof h.command !== 'string' || !h.command.trim() ? 'without a command' : off ? 'the project has its hooks switched off' : h.async || h.asyncRewake ? 'runs beside the call, so it cannot refuse' : h.if !== undefined ? 'has a condition Test Lab does not read' : h.args !== undefined || (h.shell !== undefined && h.shell !== 'bash') ? 'started in a way Test Lab does not support' : g.matcher != null && typeof g.matcher !== 'string' ? 'not written as a check' : null;
       if (why) { unused.push({ file, why, command: typeof h?.command === 'string' ? plain(h.command, 300) : '' }); continue; }
       const words = wordsOf(h.command); const script = words.map((w) => w.replace(ROOTVAR, '')).find((w) => CODE.test(w));
-      checks.push({ matcher: g.matcher ?? '', command: h.command, name: plain(path.basename(script ?? words[0] ?? 'check'), 80), limitMs: Number(h.timeout) > 0 ? Number(h.timeout) * 1000 : null, goesOn: h.onFailure === 'continue' });
+      checks.push({ matcher: g.matcher ?? '', command: h.command, name: plain(path.basename(script ?? words[0] ?? 'check'), 80), file: plain(script ?? words[0] ?? 'check', 200), limitMs: Number(h.timeout) > 0 ? Number(h.timeout) * 1000 : null, goesOn: h.onFailure === 'continue' });
     }
   }
   if (process.platform === 'win32' && checks.length) problems.push('Test Lab cannot run a project\'s checks on Windows yet.');
@@ -127,12 +140,14 @@ function look(repo) {
     const named = w.replace(ROOTVAR, ''); const home = /^(~|\$HOME|\$\{HOME\})\//.exec(named); const rel = home ? path.join(process.env.HOME ?? '', named.slice(home[0].length)) : named; const at = path.resolve(root, rel);
     if (!named || named.length > 500 || /[\n\0]/.test(named)) continue;
     if (!inside(at, root)) { if (CODE.test(at) || home) { if (isFile(at)) { const r = add(at, { mustBeIn: false }); if (r) first.push([at, r]); } else if (CODE.test(at)) problems.push(`"${plain(c.command, 120)}" names ${plain(at, 200)}, which is not there.`); } continue; }
+    if (/(^|\/)node_modules\//.test(nameOf(at))) { if (isFile(at)) inPack(at); else problems.push(`"${plain(c.command, 120)}" names ${plain(named, 200)}, which is not there in the project folder.`); continue; }
     let st = null; try { st = fs.lstatSync(at); } catch { st = null; }
     if (!st) { if (CODE.test(named) && !/[*?$`{]/.test(named)) problems.push(`"${plain(c.command, 120)}" names ${plain(named, 200)}, which is not there in the project folder.`); else for (const l of literals(w)) { const p = path.resolve(root, l); if (l !== named && inside(p, root) && isFile(p)) { const r = add(p); if (r) first.push([p, r]); folders.add(path.dirname(p)); } } continue; }
     if (at === root || (st.isDirectory() && !st.isSymbolicLink())) { if (at !== root) folders.add(at); continue; }
     const r = add(at); if (r) first.push([at, r]); folders.add(path.dirname(at));
   }
-  if (checks.some((c) => /\b(npm|pnpm|yarn|bun)\b/.test(c.command)) && isFile(path.join(root, 'package.json'))) add(path.join(root, 'package.json')); // its scripts
+  if (checks.some((c) => /\b(npm|pnpm|yarn|bun)\b/.test(c.command)) && isFile(path.join(root, 'package.json'))) { add(path.join(root, 'package.json')); if (isFile(path.join(root, '.npmrc'))) add(path.join(root, '.npmrc')); else absent.add('.npmrc'); } // its scripts and options
+  for (const c of checks) { const w = wordsOf(c.command); w.forEach((x, i) => { if (/^(npx|pnpx|bunx)$/.test(x) || (x === 'exec' && /^(npm|pnpm|yarn)$/.test(w[i - 1] ?? ''))) { const y = w.slice(i + 1).find((z) => !z.startsWith('-')); const at = path.join(root, 'node_modules', '.bin', y ?? ''); if (y && isFile(at)) inPack(at); } }); }
   // the folder of a check, with what is under it: helpers are often found by their folder, not by name
   const walk = (dir, depth = 0) => {
     let list; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { problems.push(`${nameOf(dir)} cannot be read.`); return; }
@@ -144,7 +159,7 @@ function look(repo) {
       const r = add(at); if (r) first.push([at, r]);
     }
   };
-  for (const d of folders) if (d !== root && !WORKDIR(nameOf(d)) && inside(realish(d), root)) walk(d);
+  for (const d of folders) if (d !== root && !WORKDIR(nameOf(d)) && inside(realish(d), root)) { walked.push(nameOf(d)); walk(d); }
   // what those files load, and the lists they name; then what the lists name. Not further: a list is not code
   const done = new Set(); const code = [...first]; const lists = [];
   const near = (from, l) => { const at = [path.resolve(path.dirname(from), l), path.resolve(root, l), path.resolve(root, l.replace(/^(\.\.\/)+/, ''))].find((p) => inside(p, root) && isFile(p)); return at ?? null; };
@@ -152,10 +167,13 @@ function look(repo) {
   const bySide = (at) => /(^|\/)(tests?|__tests__|fixtures?)\//i.test(nameOf(at)); // a check's own tests name everything they try
   for (let i = 0; i < code.length && i < MAX_FILES; i += 1) {
     const [from, r] = code[i]; if (done.has(from) || r.text == null) continue; done.add(from); const text = uncomment(from, r.text); const direct = i < first.length;
-    for (const l of loads(from, text)) { const at = nearCode(from, l); if (at) { const x = add(at, { mustBeIn: false }); if (x) code.push([at, x]); } }
+    for (const w of programWords(text)) words.add(w); const bang = /^#!\s*(\/\S+)(?:\s+(?:-S\s+)?(\S+))?/.exec(r.text); if (bang) words.add(path.basename(bang[1]) === 'env' ? bang[2] ?? 'env' : path.basename(bang[1]));
+    for (const l of loads(from, text)) { const at = nearCode(from, l); if (at && /(^|\/)node_modules\//.test(nameOf(at))) inPack(at); else if (at) { const x = add(at, { mustBeIn: false }); if (x) code.push([at, x]); } else for (const d of [path.dirname(from), root]) { const y = path.resolve(d, l); if (inside(y, root)) for (const e of ['', '.js', '.cjs', '.mjs', '.ts', '.json']) absent.add(nameOf(y + e)); } }
+    if (/\.(js|cjs|mjs|ts|cts|mts)$/i.test(from)) for (const m of text.matchAll(/(?:\bfrom|\bimport|\brequire(?:\.resolve)?|\bimport\s*\()\s*\(?\s*["'`]((?:@[\w.-]+\/)?[\w][\w.-]*)(?:\/[^"'`\n]*)?["'`]/g)) { if (isBuiltin(m[1])) continue; const x = findPack(path.dirname(from), m[1]); if (x) pack(x); else bare.add(m[1]); }
     if (!direct || bySide(from)) continue;
     for (const l of literals(text)) {
-      const at = near(from, l); if (!at || files.has(nameOf(at))) continue; const rel = nameOf(at);
+      const at = near(from, l); if (!at) { for (const y of [path.resolve(path.dirname(from), l), path.resolve(root, l)]) if (inside(y, root) && !WORK(nameOf(y)) && !fs.existsSync(y)) absent.add(nameOf(y)); continue; }
+      if (files.has(nameOf(at))) continue; const rel = nameOf(at); if (/(^|\/)node_modules\//.test(rel)) { inPack(at); continue; }
       if (WORK(rel)) { if (!/\.mdx?$/i.test(rel) && DATA.test(rel)) loose.add(rel); continue; }
       const x = add(at, { mustBeIn: false }); if (x) (DATA.test(at) ? lists : code).push([at, x]);
     }
@@ -163,16 +181,42 @@ function look(repo) {
   for (const [from, r] of [...lists, ...first.filter(([p]) => DATA.test(p) && !bySide(p))]) if (r.text != null) for (const l of literals(r.text)) {
     const at = near(from, l); if (!at || !DATA.test(at) || files.has(nameOf(at))) continue; const rel = nameOf(at); if (WORK(rel)) loose.add(rel); else add(at, { mustBeIn: false });
   }
-  // a gate that misses a program often lets everything through, with a word on its error output: such a check is no check
-  const has = (prog) => hookEnv(root).PATH.split(path.delimiter).some((d) => isFile(path.join(d, prog))) || [...files.keys()].some((f) => path.basename(f) === prog);
-  for (const prog of ['node', 'jq', 'python3']) if ((checks.some((c) => wordsOf(c.command).includes(prog)) || first.some(([p, r]) => r.text != null && !DATA.test(p) && !/\.(js|cjs|mjs|ts|cts|mts)$/i.test(p) && new RegExp(`(^|[\\s"'($|;&])${prog}(?=[\\s"')|;&]|$)`, 'm').test(uncomment(p, r.text)))) && !has(prog)) problems.push(`The checks use ${prog}, which is not found on this computer.`);
+  for (const c of checks) for (const w of wordsOf(c.command)) if (/^[\w@.+-]+$/.test(w)) words.add(w);
+  for (const prog of ['node', 'jq', 'python3']) if ((checks.some((c) => wordsOf(c.command).includes(prog)) || first.some(([p, r]) => r.text != null && !DATA.test(p) && !/\.(js|cjs|mjs|ts|cts|mts)$/i.test(p) && new RegExp(`(^|[\\s"'($|;&])${prog}(?=[\\s"')|;&]|$)`, 'm').test(uncomment(p, r.text)))) && ![...files.keys()].some((f) => path.basename(f) === prog)) uses.add(prog);
+  for (const [at, r] of [...code]) if (r.text != null) for (const m of uncomment(at, r.text).matchAll(/(?:^|[\s"'`=(])((?:\/[\w.+@-]+){2,})(?=$|[\s"'`);|&])/gm)) { // a program by its whole path cannot be replaced by a copy, unless its folder is one the PATH has
+    const x = m[1]; if (inside(x, root) || inside(x, process.env.HOME || '/nohome') || SYSTEM.includes(path.dirname(x)) || binFolders().includes(path.dirname(x)) || !isFile(x)) { if (binFolders().includes(path.dirname(x))) words.add(path.basename(x)); continue; }
+    try { fs.accessSync(x, fs.constants.X_OK); } catch { continue; } let own = true; try { fs.accessSync(realOf(x), fs.constants.W_OK); } catch { own = fs.statSync(x).uid !== 0; } if (own) problems.push(`${nameOf(at)} starts ${x} by its whole path; Test Lab cannot keep a copy in its place.`);
+  }
   return out();
 }
 const WORKDIR = (rel) => /^(tests?|e2e|specs?|docs?)$/i.test(rel); // a check kept right in tests/: the folder is the suite itself
 
+// ---- the programs they use, and the copy ----
+const binFolders = () => [...new Set([...String(process.env.PATH ?? '').split(path.delimiter).filter((d) => path.isAbsolute(d) && !SYSTEM.includes(d)), '/opt/homebrew/bin', '/usr/local/bin'])];
+const programWords = (text) => new Set([...text.matchAll(/(?:^|[\s"'`$(|;&=])([A-Za-z_][\w.+-]{0,60})(?=$|[\s"'`)|;&])/gm)].map((m) => m[1]));
+const isBuiltin = (n) => require('node:module').isBuiltin(n);
+const bigs = new Map(); // a program's content, read again only when it was touched
+const bigSha = (at) => { const st = fs.statSync(at, { bigint: true }); const g = sigOf(st); if (bigs.get(at)?.g !== g) bigs.set(at, { g, h: sha(fs.readFileSync(at)) }); return bigs.get(at).h; };
+// Every file under a folder: [{ name, sha, exec, at } | { name, link }]; null when there are too many
+function treeOf(dir, may = (n) => n <= MAX_PACK) {
+  const list = []; let ok = true; const go = (d, rel) => { let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of l.sort((a, b) => (a.name < b.name ? -1 : 1))) { if (!ok) return; const at = path.join(d, e.name); const name = rel ? `${rel}/${e.name}` : e.name; if (e.name === '.DS_Store' || e.name === '.cache') continue;
+    if (e.isDirectory()) go(at, name); else if (e.isSymbolicLink()) { const t = realOf(at); if (t && inside(t, dir)) list.push({ name, link: path.relative(path.dirname(at), t) }); } else if (e.isFile()) { if (!may(1)) { ok = false; return; } const r = readFile(at, { max: 80e6 }); if (!r.problem) list.push({ name, sha: r.sha, exec: r.exec, at }); } } }; go(dir, ''); return ok ? list : null;
+}
+// -> { tools: [{ name, at, sha } | { name, at, start, files }], problems }. A gate that misses a program often lets everything
+// through with a word on its error output: such a check is no check, so a missing one is a problem
+function toolsOf(now) {
+  const words = new Set(now.words); const tools = []; const problems = []; const got = new Set();
+  for (let more = [...words]; more.length;) { const next = []; for (const { name, at } of programsOf(new Set(more), now.root)) { if (got.has(name)) continue; got.add(name); let head = ''; try { const fd = fs.openSync(at, 'r'); const b = Buffer.alloc(200); fs.readSync(fd, b, 0, 200, 0); fs.closeSync(fd); head = b.toString('latin1'); if (fs.statSync(at).size > 600e6) throw new Error('large'); } catch { problems.push(`The program ${name} (${at}) cannot be copied.`); continue; }
+    const m = /^#!\s*(\/\S+)(?:[ \t]+(?:-S[ \t]+)?(\S+))?/.exec(head); if (m) next.push(path.basename(m[1]) === 'env' ? m[2] ?? 'env' : path.basename(m[1])); const p = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(at);
+    if (p) { const files = treeOf(p[1]); if (!files) problems.push(`The program ${name} (${at}) is too large to copy.`); else tools.push({ name, at, start: p[2], files }); } else tools.push({ name, at, sha: bigSha(at) }); } more = next.filter((x) => !words.has(x)); for (const x of more) words.add(x); }
+  for (const prog of ['node', 'jq', 'python3']) if (now.uses.has(prog) && !inSystem(prog) && !got.has(prog)) problems.push(`The checks use ${prog}, which is not found on this computer.`);
+  return { tools, problems };
+}
+const printTools = (l) => l.map((t) => [t.name, t.at, t.sha ?? sha(JSON.stringify(t.files.map((x) => [x.name, x.sha ?? x.link])))]);
+
 const HOW = { changed: 'changed', added: 'new', gone: 'removed' };
 // what the person saw, in one line: the click that turns this on names it, and it must still be so
-const printOf = (pin) => sha(JSON.stringify(canon(pin)));
+const printOf = (pin, tools = []) => sha(JSON.stringify([canon({ root: pin.root, files: pin.files }), printTools(tools)]));
 // What is different from what the person saw: [{ file, how }]
 function changes(pin, now) {
   if (!pin || pin.root !== now.root) return [{ file: 'the project folder', how: 'changed' }]; const out = [];
@@ -185,17 +229,35 @@ function changes(pin, now) {
   return out.sort((a, b) => (a.file < b.file ? -1 : 1));
 }
 const changedText = (list) => { const l = list.slice(0, 5).map((x) => `${x.file} (${HOW[x.how]})`); return `${l.join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`; };
-// Whether the checks count now: { changed, problems }, both empty when they do
-function stateOf(repo, pin) { const now = look(repo); const changed = changes(pin, now); return { changed, problems: changed.length ? [] : now.problems }; }
+// The project's checks now against every state the person approved (the latest first): use is the approved one to run on;
+// changed says how the project differs when it is in none of them; held says why none can be used.
+function stateOf(repo, pins, store) {
+  const now = look(repo); const live = sha(JSON.stringify(canon(now.pin))); const l = (pins ?? []).filter((p) => p?.meta); const list = l.map((p) => ({ p, d: changes(p, now) })); const same = list.find((x) => !x.d.length && store.has(x.p.meta)); const use = same ?? list.find((x) => x.p.root === now.root && store.has(x.p.meta));
+  const held = use ? null : !now.root ? 'the project folder is not there' : !list.some((x) => x.p.root === now.root) ? 'the project folder is another one than when you turned them on' : 'Test Lab\'s copy of what you approved is gone';
+  return { use: use?.p ?? null, changed: use?.d ?? [], held, live };
+}
+// The person's click: keeps a copy of what is there now, if it is what they saw, and tries the checks out on a harmless call
+async function approve(repo, { store, print }) {
+  const r = keepState(repo, { store, print: String(print ?? '') }); if (r.error) return r; const wrong = await tryOut({ repo, pin: r.pin, store }); return wrong ? { error: `They were not turned on: ${wrong}` } : r;
+}
+// the copy of what is there now: { pin } or { error }. print: what the person saw, when it must be that
+function keepState(repo, { store, print = null }) {
+  const now = look(repo); const t = now.problems.length ? { tools: [], problems: [] } : toolsOf(now); const bad = [...now.problems, ...t.problems]; if (bad.length) return { error: bad[0] };
+  if (print !== null && printOf(now.pin, t.tools) !== print) return { error: 'The project\'s checks changed while you were looking. Look at them again.' };
+  let pin; try {
+    const binDirs = binFolders(); const keep = (x) => (x.link != null ? { name: x.name, link: x.link } : { name: x.name, sha: store.copy(x.at, x.sha), exec: !!x.exec });
+    const meta = { v: 1, root: now.root, checks: now.checks, unused: now.unused.length, files: [...now.items.values()].map((x) => (x.shown ? { name: x.name, shown: true, sha: store.put(x.body) } : keep(x))), packages: [...now.packages.values()].map((x) => ({ name: x.name, files: x.files.map(keep) })), programs: t.tools.map((x) => (x.files ? { name: x.name, at: x.at, start: x.start, files: x.files.map(keep) } : { name: x.name, at: x.at, sha: store.copy(x.at, x.sha) })), folders: now.folders, absent: now.absent, loose: now.loose, bare: now.bare, binDirs, python: now.words.has('python3') || now.words.has('python') };
+    pin = { ...now.pin, meta: store.put(JSON.stringify(meta)) };
+  } catch (err) { return { error: `The checks could not be copied (${plain(err?.message, 200)}). Look at them again.` }; }
+  return { pin };
+}
+// One harmless call to every check, in the private folder and with nothing kept: null, or what does not work. A check that
+// is only slow now is not wrong.
+async function tryOut({ repo, pin, store }) {
+  const c = createChecks({ repo, pin, store, writeBack: false }); try { return await c.probe(); } finally { await c.stop(); }
+}
 
 // ---- running them ----
-// A list of plain variables and nothing else: no key, token, password, option or address of Test Lab, the run or the project
-function hookEnv(root, from = process.env) {
-  const env = {}; for (const k of ['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TZ']) if (from[k]) env[k] = from[k];
-  const dirs = String(from.PATH ?? '').split(path.delimiter).filter((d) => path.isAbsolute(d) && !inside(path.resolve(d), root) && !inside(realish(d), root));
-  for (const d of ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) if (!dirs.includes(d)) dirs.push(d);
-  return { ...env, PATH: dirs.join(path.delimiter), TERM: 'dumb', CLAUDE_PROJECT_DIR: root };
-}
 // Does the check see this tool? Names as Claude Code reads them; a pattern that is broken or never ends sees everything.
 function sees(matcher, tool) {
   if (!matcher || matcher === '*') return true; if (/^[\w|, -]+$/.test(matcher)) return matcher.split(/[|,]/).map((x) => x.trim()).includes(tool);
@@ -212,25 +274,29 @@ function verdictOf({ code, out, err, failed }) {
   const t = out.trim(); let j = null; if (t.startsWith('{')) { try { j = JSON.parse(t); } catch { return { failed: 'its answer could not be read' }; } }
   const h = j?.hookSpecificOutput; if (h?.permissionDecision === 'deny') return { deny: plain(h.permissionDecisionReason, 2000) || 'It gave no reason.' };
   if (j?.decision === 'block' || j?.decision === 'deny') return { deny: plain(j.reason, 2000) || 'It gave no reason.' };
-  return err.trim() ? { note: plain(err, 300) } : {}; // anything else it says is not used
+  // it let the call through and complained: a gate that skips itself (a program or a list it misses) says it like this
+  const said = h || j?.decision ? '' : err.split('\n').filter((l) => !/^\(node:\d+\)|^\(Use `node/.test(l)).join('\n').trim(); return said ? { failed: `it let this through without checking it: ${plain(said, 300)}` } : {}; // anything else it says is not used
 }
 
 // judge(h): asked before every tool call of the coordinator and of its experts; null, or { deny: why }.
-// own: the run's folders, which are Test Lab's. onEvent({ what: refused | failed | changed | note, check, tool, text, agent, stopped })
-function createChecks({ repo, pin, own = [], env = null, limitMs = null, deadlineMs = DEADLINE, onEvent = () => {} }) {
-  const root = realOf(repo) ?? path.resolve(repo); const start = look(repo); const checks = start.checks; const going = new Set(); let over = false; let told = ''; let last = { changed: changes(pin, start), problems: start.problems };
+// own: the run's folders, which are Test Lab's. onEvent({ what: refused | failed | changed, check, tool, text, agent, stopped })
+function createChecks({ repo, pin, store, own = [], limitMs = null, deadlineMs = DEADLINE, writeBack = true, onEvent = () => {} }) {
+  const root = realOf(repo) ?? path.resolve(repo); let meta = null; try { meta = JSON.parse(store.get(pin.meta)); } catch { meta = null; } const checks = meta?.checks ?? []; const going = new Map(); let over = false; let told = ''; let looked = 0; let view = null; let opening = null; let swept = 0;
+  const open = () => (opening ??= openView({ store, pin, repo, writeBack }).then((v) => { if (over) { v.close(); throw new Error('the run has ended'); } view = v; return v; }, (err) => { opening = null; throw err; }));
+  const renew = () => { const v = view; view = null; opening = null; v?.close(); };
+  const sweep = async () => { const v = view; if (!v || Date.now() - swept < 5e3) return; swept = Date.now(); await v.sweep((g) => going.has(g)).catch(() => {}); };
   const say = (e) => { try { onEvent({ kind: 'check', ...e }); } catch { /* telling is not in the way */ } };
   const kill = (p) => { try { process.kill(-p.pid, 'SIGKILL'); } catch { try { p.kill('SIGKILL'); } catch { /* gone */ } } };
   const ownReal = own.map((d) => realish(d)); const lower = process.platform === 'darwin' || process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
-  const watched = new Set([...Object.keys(pin?.files ?? {}), ...SETTINGS].map((f) => lower(realish(path.resolve(root, f))))); const watchedDirs = [...new Set(checks.flatMap((c) => wordsOf(c.command).map((w) => path.resolve(root, w.replace(ROOTVAR, ''))).filter((p) => inside(p, root) && p !== root && fs.existsSync(p)).map((p) => (fs.statSync(p).isDirectory() ? p : path.dirname(p)))))].filter((d) => d !== root && !WORKDIR(path.relative(root, d))).map((d) => lower(realish(d)));
+  const watched = new Set([...Object.keys(pin?.files ?? {}), ...SETTINGS].map((f) => lower(realish(path.resolve(root, f))))); const watchedDirs = (meta?.folders ?? []).map((d) => lower(realish(path.join(root, d))));
   const isWatched = (f) => { const x = lower(f); return watched.has(x) || watchedDirs.some((d) => inside(x, d)); };
 
   function runOne(c, input) {
     return new Promise((resolve) => {
-      let p; let out = ''; let err = ''; let size = 0; let settled = false; let late = null; let timer = null; const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(late); going.delete(entry); if (p) { kill(p); p.stdout?.destroy(); p.stderr?.destroy(); p.stdin?.destroy(); } resolve(r); }; const entry = { end };
+      let p; let out = ''; let err = ''; let size = 0; let settled = false; let late = null; let timer = null; const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(late); going.delete(group); if (p) { kill(p); p.stdout?.destroy(); p.stderr?.destroy(); p.stdin?.destroy(); } resolve(r); }; const entry = { end }; let group = 0;
       const ms = limitMs ?? Math.min(LIMIT.most, Math.max(LIMIT.floor, c.limitMs ?? LIMIT.most));
-      try { p = spawn('/bin/sh', ['-c', c.command], { cwd: root, env: env ?? hookEnv(root), detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { resolve({ failed: `it could not be started (${e.code ?? 'error'})` }); return; }
-      going.add(entry); timer = setTimeout(() => end({ failed: `it did not answer within ${Math.round(ms / 1000)} seconds` }), ms);
+      try { p = spawn('/bin/sh', ['-c', view.map.to(c.command)], { cwd: view.cwd, env: view.env(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { resolve({ failed: `it could not be started (${e.code ?? 'error'})` }); return; }
+      group = p.pid ?? -going.size - 1; going.set(group, entry); timer = setTimeout(() => end({ failed: `it did not answer within ${Math.round(ms / 100) / 10} seconds` }), ms);
       const take = (which) => (d) => { size += d.length; if (size > MAX_OUT) { end({ failed: 'it printed far more than an answer' }); return; } if (which) err += d; else out += d; };
       p.stdout.setEncoding('utf8').on('data', take(0)); p.stderr.setEncoding('utf8').on('data', take(1)); p.stdin.on('error', () => {}); p.on('error', (e) => end({ failed: `it could not be started (${e.code ?? 'error'})` }));
       // its answer is complete when it has ended and its output with it; what it left running holds nothing up
@@ -241,6 +307,28 @@ function createChecks({ repo, pin, own = [], env = null, limitMs = null, deadlin
   async function runAll(list, input) {
     const res = new Array(list.length); let next = 0; const worker = async () => { while (next < list.length) { const i = next; next += 1; res[i] = over ? { failed: 'the run has ended' } : verdictOf(await runOne(list[i], input(list[i]))); } };
     await Promise.all(Array.from({ length: Math.min(AT_ONCE, list.length) }, worker)); return res;
+  }
+
+  // Every one of these checks once, on the project as it is now: { res } or { deny }. An answer counts only when the copy
+  // it ran from is still the approved one; a quick failure is tried once more.
+  async function ask(list, input) {
+    const began = Date.now(); let timer; const late = new Promise((r) => { timer = setTimeout(() => r('late'), deadlineMs); }); const all = (failed) => list.map(() => ({ failed }));
+    try {
+      for (let n = 1; ; n += 1) {
+        let res; const again = n < TRIES && Date.now() - began < AGAIN; const got = await Promise.race([(async () => { try { let v = await open(); await v.sync(); if (v.touched()) { if (view === v) renew(); v = await open(); await v.sync(); } const r = await runAll(list, (c) => input(c, v)); await v.keep(); return { v, r }; } catch (err) { return { r: all(`Test Lab could not set it up: ${plain(err?.message, 200)}`) }; } })(), late]);
+        if (over) return { deny: 'The run has ended.' };
+        if (got === 'late') { for (const g of [...going.values()]) g.end({ failed: 'it took too long' }); res = all(`the checks did not answer within ${Math.round(deadlineMs / 1000)} seconds together`); }
+        else { res = got.r.map((x) => Object.fromEntries(Object.entries(x).map(([k, t]) => [k, got.v ? got.v.map.from(t) : t]))); const t = got.v?.touched(); if (t) { if (view === got.v) renew(); res = all(`${t.startsWith(root + path.sep) ? path.relative(root, t) : 'its private copy'} was written while it ran, and that is one of the files you approved`); } }
+        const failed = res.some((x) => x.failed); if (failed) { swept = 0; await sweep(); } else sweep(); if (!failed || got === 'late' || res.some((x) => x.deny) || !again) return { res };
+      }
+    } finally { clearTimeout(timer); }
+  }
+  // each check with a call it would see, that does nothing: what is wrong with it, or null
+  async function probe() {
+    if (!meta) return 'the copy of the checks is not as you approved it, or is gone.'; const list = checks.map((c) => [c, ['Bash', 'Write', 'Read'].find((t) => sees(c.matcher, t))]).filter(([, t]) => t); let v; try { v = await open(); } catch (err) { return `${plain(err?.message, 300)}.`; }
+    for (const x of meta.programs) if (!x.files) { const bad = await new Promise((resolve) => { const p = spawn(path.join(v.base, 'bin', x.name), ['--version'], { cwd: v.base, env: v.env(), stdio: 'ignore', timeout: 20e3 }); p.on('error', () => resolve(true)); p.on('exit', (_, sig) => resolve(!!sig && sig !== 'SIGTERM')); }); if (bad) return `the program ${x.name} (${x.at}) does not work from a private copy.`; }
+    const { deny, res } = await ask(list.map(([c]) => c), (c, w) => { const t = list.find(([x]) => x === c)[1]; return JSON.stringify({ session_id: 'try', cwd: w.cwd, hook_event_name: 'PreToolUse', tool_name: t, tool_input: t === 'Bash' ? { command: 'true' } : { file_path: path.join(w.cwd, 'test-lab-tries-this.txt'), ...(t === 'Write' ? { content: 'x' } : {}) }, tool_use_id: 'try' }); }); if (deny) return deny;
+    const i = res.findIndex((x, k) => x.failed && !list[k][0].goesOn && !/did not answer within|took too long/.test(x.failed)); return i < 0 ? null : `${list[i][0].file} does not work with a harmless call: ${res[i].failed}.`;
   }
 
   async function judge(h) {
@@ -255,38 +343,40 @@ function createChecks({ repo, pin, own = [], env = null, limitMs = null, deadlin
     // a command is a command by whatever tool: a check for Bash sees Monitor too
     const as = COMMAND.test(tool) && tool !== 'Bash' ? [tool, 'Bash'] : [tool]; const list = checks.filter((c) => as.some((t) => sees(c.matcher, t))); if (!list.length) return null;
     const mild = MILD.test(tool) || (COMMAND.test(tool) && LOOKING.test(String(input.command ?? '')));
-    const because = () => (last.changed.length ? changedText(last.changed) : last.problems[0]);
-    const changedNow = () => {
-      const why = because(); if (told !== why) { told = why; say({ what: 'changed', check: null, tool, text: why, agent, stopped: !mild }); }
-      return mild ? null : { deny: `The project's own safety checks changed since the owner approved them: ${why}. Until they are as they were, or the owner has looked at them, no command runs. If this run changed them, put them back; otherwise do what needs no command and report the rest as blocked, with this reason.` };
-    };
-    const payload = (name) => JSON.stringify({ session_id: h?.session_id ?? '', cwd, permission_mode: h?.permission_mode, hook_event_name: 'PreToolUse', tool_name: name, tool_input: input, tool_use_id: h?.tool_use_id, ...(h?.agent_id ? { agent_id: h.agent_id } : {}), ...(h?.agent_type ? { agent_type: h.agent_type } : {}) });
-    let res = []; const began = Date.now(); let timer; const late = new Promise((r) => { timer = setTimeout(() => r('late'), deadlineMs); });
-    try {
-      for (let n = 1; ; n += 1) {
-        const before = look(repo); last = { changed: changes(pin, before), problems: before.problems }; if (last.changed.length || last.problems.length) return changedNow(); told = '';
-        const r = await Promise.race([runAll(list, (c) => payload(!COMMAND.test(tool) || sees(c.matcher, 'Bash') ? as.at(-1) : tool)), late]); if (r === 'late') { for (const g of [...going]) g.end({ failed: 'it took too long' }); res = list.map(() => ({ failed: 'the checks took too long together' })); } else res = r;
-        if (over) return { deny: 'The run has ended.' };
-        // the files must be the ones it started with, untouched: an answer given while they changed is none
-        const after = look(repo); last = { changed: changes(pin, after), problems: after.problems }; if (last.changed.length || last.problems.length) return changedNow();
-        if (after.sig === before.sig) { if (n >= TRIES || r === 'late' || res.some((x) => x.deny) || !res.some((x) => x.failed) || Date.now() - began > AGAIN) break; /* a quick failure is tried once more */ } else if (n >= TRIES) { res = list.map(() => ({ failed: 'its files changed while it ran' })); break; }
-      }
-    } finally { clearTimeout(timer); }
-    list.forEach((c, i) => { if (res[i].note) say({ what: 'note', check: c.name, tool, text: res[i].note, agent, stopped: false }); });
+    // the project's own files moved on: said once, and the approved copy goes on answering
+    if (Date.now() - looked > 5e3) { looked = Date.now(); const d = changes(pin, look(repo)); const text = d.length ? changedText(d) : ''; if (text && text !== told) say({ what: 'changed', check: null, tool, text, agent, stopped: false }); told = text; }
+    const { deny, res } = await ask(list, (c, v) => { const name = !COMMAND.test(tool) || sees(c.matcher, 'Bash') ? as.at(-1) : tool; const x = { ...input }; for (const k of ['file_path', 'notebook_path', 'path', 'command']) if (typeof x[k] === 'string') x[k] = v.map.to(x[k]);
+      return JSON.stringify({ session_id: h?.session_id ?? '', cwd: v.map.to(cwd), permission_mode: h?.permission_mode, hook_event_name: 'PreToolUse', tool_name: name, tool_input: x, tool_use_id: h?.tool_use_id, ...(h?.agent_id ? { agent_id: h.agent_id } : {}), ...(h?.agent_type ? { agent_type: h.agent_type } : {}) }); }); if (deny) return { deny };
     const no = list.map((c, i) => [c, res[i]]).filter(([, r]) => r.deny); const broke = list.map((c, i) => [c, res[i]]).filter(([, r]) => r.failed); const stops = !no.length && !mild && broke.some(([c]) => !c.goesOn);
-    for (const [c, r] of broke) say({ what: 'failed', check: c.name, tool, text: r.failed, agent, stopped: stops && !c.goesOn });
+    for (const [c, r] of broke) say({ what: 'failed', check: c.name, tool, text: `${c.file}: ${r.failed}`, agent, stopped: stops && !c.goesOn });
     for (const [c, r] of no) say({ what: 'refused', check: c.name, tool, text: r.deny, agent, stopped: true });
     if (no.length) return { deny: no.map(([c, r]) => `The project's own check "${c.name}" refused this:\n${r.deny}`).join('\n\n') };
-    if (stops) { const [c, r] = broke.find(([x]) => !x.goesOn); return { deny: `The project's own check "${c.name}" could not answer (${r.failed}), so this command did not run: without its answer nobody knows whether it may. Files can still be read and written. Do not look for a way around it; if it keeps failing, report what needs a command as blocked, with this reason.` }; }
+    if (stops) { const [c, r] = broke.find(([x]) => !x.goesOn); return { deny: `The project's own check ${c.file} could not answer (${r.failed}), so this command did not run: without its answer nobody knows whether it may. Files can still be read and written. Do not look for a way around it; if it keeps failing, report what needs a command as blocked, with this reason.` }; }
     return null;
   }
-  return { judge: async (h) => { try { return await judge(h); } catch (err) { say({ what: 'failed', check: null, tool: h?.tool_name, text: 'Test Lab could not run the checks', agent: null, stopped: true }); return { deny: `The project's own checks could not be run (${plain(err?.message, 200)}), so this did not run.` }; } }, names: () => checks.map((c) => c.name), unused: () => start.unused.length, changed: () => last.changed, state: () => last, stop() { over = true; for (const g of [...going]) g.end({ failed: 'the run has ended' }); } };
+  return { judge: async (h) => { try { return await judge(h); } catch (err) { say({ what: 'failed', check: null, tool: h?.tool_name, text: 'Test Lab could not run the checks', agent: null, stopped: true }); return { deny: `The project's own checks could not be run (${plain(err?.message, 200)}), so this did not run.` }; } }, probe, names: () => checks.map((c) => c.name), unused: () => meta?.unused ?? 0, async stop() { if (over) return; over = true; for (const g of [...going.values()]) g.end({ failed: 'the run has ended' }); const v = view; if (v) { await v.sweep().catch(() => {}); v.close(); } } };
+}
+
+// A readable difference of two texts: the lines that changed with a little around them
+function diffOf(a, b) {
+  const x = a.split('\n'); const y = b.split('\n'); let s = 0; while (s < x.length && s < y.length && x[s] === y[s]) s += 1; let e = 0; while (e < x.length - s && e < y.length - s && x[x.length - 1 - e] === y[y.length - 1 - e]) e += 1; const p = x.slice(s, x.length - e); const q = y.slice(s, y.length - e); const row = (t, text) => ({ t, text: plain(text.replace(/\t/g, '  ').replace(/\s+$/, '').replace(/^ +/, (z) => '\u00a0'.repeat(z.length)), 400) }); const mid = [];
+  if (p.length * q.length > 4e6) { mid.push(...p.slice(0, 100).map((l) => row('-', l)), ...q.slice(0, 100).map((l) => row('+', l))); } else {
+    const w = q.length + 1; const n = new Uint32Array((p.length + 1) * w); for (let i = p.length - 1; i >= 0; i -= 1) for (let j = q.length - 1; j >= 0; j -= 1) n[i * w + j] = p[i] === q[j] ? n[(i + 1) * w + j + 1] + 1 : Math.max(n[(i + 1) * w + j], n[i * w + j + 1]);
+    let i = 0; let j = 0; while (i < p.length || j < q.length) { if (i < p.length && j < q.length && p[i] === q[j]) { mid.push(row(' ', p[i])); i += 1; j += 1; } else if (j >= q.length || (i < p.length && n[(i + 1) * w + j] >= n[i * w + j + 1])) { mid.push(row('-', p[i])); i += 1; } else { mid.push(row('+', q[j])); j += 1; } } }
+  const all = [...x.slice(Math.max(0, s - 2), s).map((l) => row(' ', l)), ...mid, ...x.slice(x.length - e, x.length - e + 2).map((l) => row(' ', l))]; const near = all.map((l, i) => l.t !== ' ' || all.slice(Math.max(0, i - 2), i + 3).some((z) => z.t !== ' ')); const out = []; all.forEach((l, i) => { if (near[i]) out.push(l); else if (out.at(-1)?.t !== '…') out.push({ t: '…', text: '' }); });
+  return { lines: out.slice(0, 200), more: Math.max(0, out.length - 200) };
+}
+function differences(now, pin, store, list) {
+  let meta; try { meta = JSON.parse(store.get(pin.meta)); } catch { return []; } const text = (b) => (b == null ? '' : b.subarray(0, 4096).includes(0) || b.length > MAX_SCAN ? null : b.toString('utf8'));
+  return list.slice(0, 30).map(({ file, how }) => { if (/(^|\/)\.env[^/]*$/.test(file)) return { file, how, note: 'Its content is not shown here.', lines: [] }; const w = meta.files.find((x) => x.name === file); const i = now.items.get(file); const at = path.resolve(now.root ?? '/', file); let b = null; try { b = i?.shown ? Buffer.from(i.body) : fs.statSync(at).isFile() ? fs.readFileSync(at) : null; } catch { b = null; }
+    if (now.packages.has(file) || meta.packages.some((x) => x.name === file)) { const was = new Map((meta.packages.find((x) => x.name === file)?.files ?? []).map((x) => [x.name, x.sha])); const is = new Map((now.packages.get(file)?.files ?? []).map((x) => [x.name, x.sha])); const d = [...new Set([...was.keys(), ...is.keys()])].filter((x) => was.get(x) !== is.get(x)); return { file, how, note: `An installed package: ${d.length} file${d.length === 1 ? '' : 's'} differ.`, lines: d.slice(0, 20).map((x) => ({ t: !was.has(x) ? '+' : !is.has(x) ? '-' : ' ', text: x })) }; }
+    const p = text(w?.sha ? store.get(w.sha) : null); const q = text(b); if (p == null || q == null) return { file, how, note: 'Not a text, or too long to show.', lines: [] }; return { file, how, ...diffOf(p, q) }; });
 }
 
 // What the window shows before the click: no file's content, only what would run and on what it rests
-function preview(repo) {
-  const now = look(repo); const r = readRules(repo);
-  return { rules: r ? { file: r.file, chars: r.chars ?? 0, cut: !!r.cut, problem: r.problem ?? null } : null, checks: now.checks.map((c) => ({ name: c.name, on: c.matcher && c.matcher !== '*' ? plain(c.matcher, 120) : 'every action', command: plain(c.command, 400) })), unused: now.unused.map((u) => ({ why: u.why, command: u.command ?? '' })), files: now.files, loose: now.loose, problems: now.problems, print: printOf(now.pin) };
+function preview(repo, { store = null, pins = [] } = {}) {
+  const now = look(repo); const r = readRules(repo); const t = now.problems.length ? { tools: [], problems: [] } : toolsOf(now); const s = store && pins.length ? stateOf(repo, pins, store) : null; const last = s?.changed.length ? s.use : null;
+  return { diff: last ? differences(now, last, store, s.changed) : [], tools: t.tools.map((x) => ({ name: x.name, at: x.at })), rules: r ? { file: r.file, chars: r.chars ?? 0, cut: !!r.cut, problem: r.problem ?? null } : null, checks: now.checks.map((c) => ({ name: c.name, on: c.matcher && c.matcher !== '*' ? plain(c.matcher, 120) : 'every action', command: plain(c.command, 400) })), unused: now.unused.map((u) => ({ why: u.why, command: u.command ?? '' })), files: now.files, loose: now.loose, problems: [...now.problems, ...t.problems], print: printOf(now.pin, t.tools) };
 }
 
-module.exports = { preview, readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, createChecks, hookEnv, MAX_RULES };
+module.exports = { preview, readRules, rulesText, expertParts, look, changes, changedText, stateOf, printOf, approve, keepState, tryOut, createStore, createChecks, MAX_RULES };

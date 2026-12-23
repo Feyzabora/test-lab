@@ -88,7 +88,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
     const roots = readRoots?.map((d) => real(d)) ?? null;
     // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records). No session
     // edits them; the permissions are sealed in the vault as well, for a write that goes another way.
-    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return protect.some((x) => (typeof x === 'string' ? same(real(x), f) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
+    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return protect.some((x) => (typeof x === 'string' ? same(real(x), f) : x.all ? same(f.slice(0, real(x.all).length + 1), real(x.all) + path.sep) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
     const outside = (p) => { const f = real(p); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
     // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
     // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.

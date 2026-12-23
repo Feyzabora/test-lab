@@ -37,7 +37,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }];
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), { under: path.join(data, 'projects'), name: 'state.json' }, { all: path.join(data, 'checks') }];
+  // the copies of the projects' own checks, as approved; what no project needs any more goes at the start
+  const checkStore = PR.createStore(path.join(data, 'checks'));
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -61,7 +63,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   // not in the data folder: its path has a space ("Application Support"), and a run's $(which adb) would break on it
   const placesRoot = (d) => path.join(require('node:os').tmpdir(), `testlab-${process.getuid?.() ?? ''}-${require('node:crypto').createHash('sha256').update(d).digest('hex').slice(0, 12)}`);
   const pathReady = widenPath().catch(() => {});
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, before: pathReady, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  { const used = projects.all().projects.flatMap((p) => (p.workflow.permissions.pins ?? []).map((x) => x.meta)); if (used.length) checkStore.sweep(used); } // none at all may also mean the keychain cannot be read now
+  const pipeline = createPipeline({ checkStore, dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, devices: devices && { dir: devices.dir, adb: createAdb(devices.adbBin), adbBin: devices.adbBin, places: placesRoot(data) }, before: pathReady, online, onRelease, onAutoRun, timing: dev && process.env.TEST_LAB_AUTORUN_TIMING ? JSON.parse(process.env.TEST_LAB_AUTORUN_TIMING) : {}, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -134,11 +137,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
   // The project's own rules and checks: what they are now, for the person to look at before the click (Settings, the setup)
-  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; return { ok: true, ...PR.preview(at) }; }));
+  ipcMain.handle('studio-rules-look', safe(async ({ pid = null, repo = null } = {}) => { await pathReady; const at = pid ? projects.get(String(pid))?.repo : String(repo ?? ''); if (!at) return { ok: false, error: 'Choose the project folder first.' }; const pins = pid ? projects.get(String(pid))?.workflow.permissions.pins ?? [] : []; return { ok: true, ...PR.preview(at, { store: checkStore, pins }) }; }));
   // the pin for that click: of what is there now, and only when it is what the person saw
-  const pinFor = (repo, print) => { const now = PR.look(repo); if (now.problems.length) return { error: now.problems[0] }; if (!print || PR.printOf(now.pin) !== print) return { error: 'The project\'s checks changed while you were looking. Look at them again.' }; return { pin: now.pin }; };
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
-    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error] };
+  const pinFor = async (repo, print) => { await pathReady; return PR.approve(repo, { store: checkStore, print }); };
+  ipcMain.handle('studio-save-project', safe(async ({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, rulesPrint = null }) => {
+    const before = project.id ? projects.get(String(project.id)) : null; const rules = permissions?.rules === true ? await pinFor(String(project.repo ?? ''), rulesPrint) : null; if (rules?.error) return { ok: false, problems: [rules.error] };
     const r = projects.save(project, { permissions, pin: rules?.pin ?? null });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
@@ -160,10 +163,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, project: pub(r.project) };
   }));
   // Settings → Permissions: one switch at a time, { pid, action: 'defects' | 'comment' | 'move' | 'pr' | 'routine' | 'rules', on }; 'rules' also names what the person saw. Nothing that waits is sent by it.
-  ipcMain.handle('studio-save-permission', safe(({ pid, action, on, print = null }) => {
+  ipcMain.handle('studio-save-permission', safe(async ({ pid, action, on, print = null }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     if (!SWITCHES.includes(action) || typeof on !== 'boolean') return { ok: false, error: 'No such permission' };
-    const rules = action === 'rules' && on ? pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error };
+    const rules = action === 'rules' && on ? await pinFor(p.repo, print) : null; if (rules?.error) return { ok: false, error: rules.error };
     const r = projects.setPermissions(p.id, { [action]: on }, { pin: rules?.pin ?? null });
     if (!r.ok) return r;
     onProjectsChanged(); if (action === 'rules') setImmediate(() => pipeline.tick()); // tickets that waited for this answer
