@@ -322,8 +322,9 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     await check('10c a record of another ticket', oneWaits((_, r) => r('D2', (j) => { j.ticket = 'SHOP-777'; }), /No independent confirmation/));
     await check('10d a record without a date', oneWaits((_, r) => r('D2', (j) => { j.recordedAt = 'soon'; }), /earlier run/));
     // 11 a pass, or a blocked run, that lists bugs
+    const seen = () => { fs.writeFileSync(`${T}/repo/seen.png`, 'x'); return [{ id: 'AC1', kind: 'criterion', what: 'The order is confirmed', tested: true, result: 'pass', evidence: ['seen.png'] }]; };
     for (const verdict of ['pass', 'blocked']) {
-      const as = (v) => { v.verdict = verdict; v.comment = `${verdict === 'pass' ? '✓ Passed with notes' : '⊘ Blocked'}: one thing next to it.\n\nChecked the cart.`; };
+      const as = (v) => { v.verdict = verdict; v.checked = seen(); v.comment = `${verdict === 'pass' ? '✓ Passed with notes' : '⊘ Blocked'}: one thing next to it.\n\nChecked the cart.`; };
       await check(`11a ${verdict} with confirmed bugs`, async () => { const L = lab9(as); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(kinds(since(n)), verdict === 'pass' ? ['issue', 'issue', 'comment', 'attachment', 'move', 'pr-comment'] : ['issue', 'issue', 'comment', 'attachment', 'pr-comment']); assert.equal(t.state, 'posted'); assert(since(n).filter((w) => w.kind === 'issue').every((w) => commentText(since(n)).includes(w.key))); L.pipe.close(); });
       await check(`11b ${verdict} with one nobody confirmed`, async () => { const L = lab9((v) => { as(v); fs.rmSync(rec('D2')); }); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(since(n).map((w) => w.summary ?? w.kind), [D1]); assert(t.hold.some((h) => h.includes(D2)) && L.notes.some((x) => x.kind === 'approval' && x.body.includes(D2))); assert((await L.pipe.post(L.pid, KEY, t.draft.sha)).ok); L.pipe.close(); });
     }
@@ -352,7 +353,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       const a = await turns(v(null), v('D2')); assert.equal(a.said.length, 1); assert(/Total not rounded/.test(a.said[0]) && /leave the id out/.test(a.said[0]) && /never make one up/i.test(a.said[0]), a.said[0]); assert.equal(a.t.draft.defects[0].defect, 'D2');
       const b = await turns(v(null), null); assert.equal(b.said.length, 1, 'once'); assert.match(b.t.draft.defects[0].hold, /No independent confirmation/);
       const c = await turns(v(null), '{ broken'); assert.equal(c.t.state, 'awaiting-approval', 'the first verdict still counts'); assert.equal(c.t.draft.defects.length, 1);
-      assert.equal((await turns(v('D2'), null)).said.length, 0); assert.equal((await turns(JSON.stringify({ verdict: 'pass', summary: 'S.', comment: '✓ Passed: all.', bugs: [] }), null)).said.length, 0);
+      assert.equal((await turns(v('D2'), null)).said.length, 0); assert.equal((await turns(JSON.stringify({ verdict: 'pass', summary: 'S.', comment: '✓ Passed: all.', bugs: [], checked: seen() }), null)).said.length, 0);
       assert(/every bug needs its "id"/i.test(a.prompt) && /never make one up/i.test(a.prompt), 'the brief demands it');
     });
     // 15 the answer to that question may only add ids: anything else in it changes nothing, and the draft waits

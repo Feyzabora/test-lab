@@ -11,8 +11,7 @@ const { tokenName, allStages, stageJql, mayAlone, permissionText, routineOn, ACT
 const { needOf } = require('./device');
 const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place');
 const { routineAnswer, routineBrief, keptSubject, gapsOf, saysGaps } = require('./routine');
-const { saysUntested } = require('./untested');
-const { adfText, markdownToAdf } = require('./jira');
+const { criteriaOf, recordsOf, saysChecked, coverageOf, givenText, CHECKED } = require('./coverage'); const { specScenarios } = require('../indexer'); const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { createRequests } = require('./requests');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
@@ -89,7 +88,7 @@ function practicesBrief(project, auto = false) {
   return out.map((l) => `- ${l}`).join('\n');
 }
 
-function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], auto = false }) { // auto: auto-run is on, and what would be asked is listed with the verdict (autoBrief)
+function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], auto = false, given = criteriaOf(issue.description), scenarios = [] }) { // auto: auto-run is on, and what would be asked is listed with the verdict (autoBrief)
   const pr = project.practices; const ask = (what, listed) => (auto ? listed : what);
   const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
   const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || ask('- none given: ask which environment to use', '- none given: use the one the repository or the ticket names for tests, never a live one; when there is none, that is an open point for the owner');
@@ -123,7 +122,9 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. ${ask('Otherwise ask the person with AskUserQuestion.', 'Otherwise go on with everything it does not block, and list it in the verdict file as an open point for the owner ("ownerDecisions", below).')}
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in .achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in .achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}, and ${CHECKED}
+   What was asked for, by id:
+${givenText(given, scenarios)}
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. Only Test Lab posts, from the verdict file. As the person had it set when this run started: ${permissionText(project)}`;
@@ -136,7 +137,7 @@ Auto-run is on, so the owner may be away: do not wait for them. This goes before
 - A choice this brief leaves to you, and that can be undone: take the safest option inside its rules, and list it in the verdict file under one more key, "assumptions": a list of sentences, each saying what you chose and why. Test Lab shows them to the owner.
 - What is truly the owner's: do not put it as a question, because an open question hides your verdict. List it in the verdict file under "ownerDecisions": a list of sentences, each with what has to be decided, the options and the one you advise. Theirs is anything about a live environment, credentials or accounts, posting, git, deleting, the settings of a phone or this computer, or a permission. Never decide such a thing by yourself, and never count something that was not tested, or a failed check, as good.
 - An open point does not stop the run: add it to "ownerDecisions" and go on with every scenario and check it does not block. When nothing else can go on, hand back "blocked", with in the comment what was tested, what was decided and what it waits for.
-- Always name what you did not test, in the verdict file under "notTested": a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, empty when nothing was left out. Test Lab puts it in the comment. A pass that leaves out something the ticket asks for is not a clean pass, and waits for the owner.
+- Always name what else you did not test, in the verdict file under "notTested" (what "checked" already has as not tested need not be here again, unless it goes with a question's id): a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, empty when nothing was left out. Test Lab puts it in the comment. A pass that leaves out something the ticket asks for is not a clean pass, and waits for the owner.
 - A step that only reads or looks and did not work: run it again yourself, a few times at most, within your budget. A step that writes, sends or changes anything, or of which you are not sure: do not repeat it, list it; for an order, see the next line.
 - Orders and payments on a test environment: follow the project's own rules on what may be ordered and its order budget; what they already allow needs no answer. An order is for the owner only when they do not cover it, when it is over that budget, or for anything live. When an order failed or its result is unclear, look first whether it went through; every order counts towards the budget.${routine ? `\n- ${routineBrief()}` : ''}`;
 
@@ -278,7 +279,7 @@ function holdOf(project, t) {
 }
 // What a run's second verdict says otherwise than its first, in words; [] when it only adds ids to bugs that had none.
 // Spacing, the order of the keys, and nothing written as "" or [] are no difference.
-const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', ownerDecisions: 'what it leaves to you', notTested: 'what was not tested', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
+const FIELD_WORDS = { comment: 'the comment', summary: 'the summary', build: 'the build', prComment: 'the pull-request comment', attachments: 'the evidence', assumptions: 'the assumptions', ownerDecisions: 'what it leaves to you', notTested: 'what was not tested', checked: 'the list of what was checked', title: 'title', severity: 'severity', body: 'text', steps: 'text', id: 'id' };
 function verdictChanges(a, b, hide = (x) => x) {
   const flat = (x) => { const y = typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, flat(x[k])]).filter(([, v]) => v !== undefined)) : x; return y === null || y === '' || (Array.isArray(y) && !y.length) ? undefined : y; };
   const same = (x, y) => JSON.stringify(flat(x)) === JSON.stringify(flat(y)); const keys = (x, y) => [...new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])];
@@ -287,7 +288,7 @@ function verdictChanges(a, b, hide = (x) => x) {
   const A = Array.isArray(a.bugs) ? a.bugs : []; const B = Array.isArray(b.bugs) ? b.bugs : [];
   if (A.length !== B.length) out.push(`${plural(A.length, 'bug')}, then ${B.length}`);
   else A.forEach((x, i) => { for (const k of keys(x, B[i])) if (!same(x?.[k], B[i]?.[k]) && !(k === 'id' && !defectNo(x?.id))) out.push(`${FIELD_WORDS[k] ?? k} of bug ${i + 1} is now "${short(B[i]?.[k])}"`); });
-  for (const k of keys(a, b)) if (!['verdict', 'bugs'].includes(k) && !same(a[k], b[k]) && !(k === 'notTested' && !saysGaps(a))) out.push(`${FIELD_WORDS[k] ?? k} is now "${short(b[k])}"`);
+  for (const k of keys(a, b)) if (!['verdict', 'bugs'].includes(k) && !same(a[k], b[k]) && !(k === 'notTested' && !saysGaps(a)) && !(k === 'checked' && !saysChecked(a))) out.push(`${FIELD_WORDS[k] ?? k} is now "${short(b[k])}"`);
   return out;
 }
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -476,6 +477,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // continued after a restart, this one stands
   const firstFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.first.json`);
   const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
+  // the acceptance criteria a run was given, with the ids of its brief, kept beside it: a continued run, and the question
+  // for a missing list, use the same ids even when the ticket changed meanwhile
+  const givenFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.given.json`);
+  const readGiven = (pid, runId) => { try { const g = JSON.parse(fs.readFileSync(givenFile(pid, runId), 'utf8')); return Array.isArray(g?.list) ? g : null; } catch { return null; } };
+  const scenariosOf = (project, key) => [...specScenarios([project.repo], [key]).keys()];
+  // why a file is no evidence of a run that began at `since`, or null. A long video is not attached, but it is evidence.
+  const badEvidence = (project, outDir, dirs, since) => (p) => {
+    const f = path.isAbsolute(p) ? p : path.join(project.repo, p); const why = vetAttachments([f], project, outDir, dirs).refused[0]?.why; if (why && !why.startsWith('too large')) return why;
+    try { const st = fs.statSync(f); return !st.size ? 'empty' : st.mtimeMs < since ? 'from before this run' : null; } catch { return 'not found'; }
+  };
   // when a run's work began: a resumed one continues the runs before it
   const beganAt = (t, run) => { let first = run; while (first?.resumedFrom) { const b = t.runs.find((r) => r.id === first.resumedFrom); if (!b) break; first = b; } return first?.startedAt ?? null; };
   // a run and those it continues, by id
@@ -506,6 +517,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         else v = { ...first, bugs: (Array.isArray(first.bugs) ? first.bugs : []).map((b, i) => (b && !defectNo(b.id) && defectNo(last.bugs[i]?.id) ? { ...b, id: last.bugs[i].id } : b)) };
         if (!saysGaps(first) && saysGaps(last)) v = { ...v, notTested: last.notTested }; // more that is open never makes a verdict better than it was
       }
+      if (first && last && !saysChecked(first) && saysChecked(last)) v = { ...v, checked: last.checked };
       if ((slot.auto || autoOn(pid)) && !saysGaps(v)) changed.push('The verdict does not say what was not tested, not even that it was nothing.');
       v = maskDeep(mask, v);
       const assumed = (Array.isArray(v.assumptions) ? v.assumptions : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(x.trim(), 400)); if (assumed.length && run) run.assumptions = assumed;
@@ -516,8 +528,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what Test Lab answered by itself with "leave it open": in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, slot.issueText ?? '', (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
-      // the list says nothing was left out, its own words say something was: the person looks
-      if (v.verdict === 'pass' && Array.isArray(v.notTested) && !gaps.lines.length) { const s = [v.comment, v.summary, v.prComment].map(saysUntested).find(Boolean); if (s) changed.push(`The run's own text says something was not tested ("${clip(hideSecrets(s, known), 200)}"), but its list of what was not tested is empty.`); }
+      // whether it covers what it was given (coverage.js), whoever let it go out by itself
+      const since = Date.parse(beganAt(t, run) ?? '') || 0; const covered = coverageOf({ v, given: slot.given ?? readGiven(pid, runId) ?? criteriaOf(''), records: recordsOf({ repo: project.repo, key, since }), badFile: badEvidence(project, path.dirname(outFile), earlierDirs(pid, t, run), since) });
+      changed.push(...covered.holds.map((x) => hideSecrets(x, known))); const same = (a, b) => a.toLowerCase().includes(b.toLowerCase()) || b.toLowerCase().includes(a.toLowerCase()); gaps.lines.push(...covered.lines.map((x) => hideSecrets(x, known)).filter((x) => !gaps.lines.some((y) => same(x, y))));
       const open_ = gaps.lines.length ? `\n\n**Not tested**\n\n${gaps.lines.map((x) => `- ${x}`).join('\n')}` : '';
       const said = stage.posts.comment ? leadWithVerdict(v.comment.trim(), v.verdict, v.summary) : null; const text = stage.posts.comment ? clip(`${clip(said, 30000 - open_.length - (pr.comments.disclose?.length ?? 0) - 10)}${open_}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && pr.defects.issueType
@@ -607,6 +620,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
     // person's own new question, and gets a verdict of its own.
     if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? (before.open ? null : readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json'))); slot.askedIds = false; if (slot.first) keepFirst(pid, runId, slot.first); }
+    // a follow-up is a new question about the ticket as it is now; a run that only continues keeps the list it began with
+    const kept = before && !note ? readGiven(pid, before.id) : null; slot.given = kept ?? criteriaOf(issue.description); try { fs.writeFileSync(givenFile(pid, runId), JSON.stringify(slot.given)); } catch { /* it is in memory */ }
     live.set(pid, slot);
     update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; delete t.wait; delete t.asked; delete t.askedAt; delete t.parked; if (!auto) t.tried = null; if (phone) { delete st.told[`device:${phone.udid}`]; delete st.told[`adb:${phone.udid}`]; } t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
@@ -640,11 +655,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         // the answer (finishRun)
         const v = readVerdict(outFile); const bare = (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
         const gaps = !!v && (slot.auto || autoOn(pid)) && !saysGaps(v); // with auto-run on, what was not tested is part of every verdict
-        if (!bare.length && !gaps) return { finish: true };
+        const list = v?.verdict === 'pass' && !saysChecked(v); // what a pass covers is part of it, with auto-run or without
+        if (!bare.length && !gaps && !list) return { finish: true };
         slot.askedIds = true; if (!slot.first) { slot.first = v; keepFirst(pid, runId, v); }
         const ids = bare.length ? `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself.` : null;
         const open = gaps ? 'The verdict file does not say what was not tested. Add the key "notTested": a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, or an empty list when nothing was left out. Say what is true: a gap you name is no fault.' : null;
-        return { say: `${[ids, open].filter(Boolean).join('\n\n')}\n\nWrite the verdict file at ${outFile} again with ${[ids ? 'those ids' : null, open ? 'that key' : null].filter(Boolean).join(' and ')} added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. Then end with the VERDICT line.` };
+        const what = list ? `The verdict file does not list what was checked. Add the key ${CHECKED}\n   What was asked for, by id:\n${givenText(slot.given, scenariosOf(project, key))}` : null;
+        return { say: `${[ids, open, what].filter(Boolean).join('\n\n')}\n\nWrite the verdict file at ${outFile} again with ${[ids ? 'those ids' : null, open && what ? 'those keys' : open || what ? 'that key' : null].filter(Boolean).join(' and ')} added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. Then end with the VERDICT line.` };
       }
       if (!turn.ok) return { finish: true };
       if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
@@ -661,8 +678,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         ? `${cutText(key, w)} Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
         : before
         ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
-        : `${runPrompt({ project, issue, outFile, stage, history, prs, auto: autoOn(pid) })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
-      const prompt = `${main}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
+        : `${runPrompt({ project, issue, outFile, stage, history, prs, auto: autoOn(pid), given: slot.given, scenarios: scenariosOf(project, key) })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
+      const prompt = `${main}${before && !kept ? `\n\nThe verdict file also needs ${CHECKED}\n   What was asked for, by id:\n${givenText(slot.given, scenariosOf(project, key))}` : ''}${before ? masker(secretsOf(project))(unanswered(known?.parked)) : ''}${autoOn(pid) ? autoBrief(routineOn(project, now())) : ''}${phone ? phoneText(phone) : ''}`;
       slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: budget > 0 ? Math.max(0.01, budget - spent) : budget, ...authFor(), env: { ...env, ...place.env }, autonomy: project.agent.autonomy, extraDirs: [outDir, ...earlierDirs(pid, load(pid).tickets[key], load(pid).tickets[key].runs.at(-1))], readDirs, protect, onEvent, onTurnEnd, grants: w?.grants ?? [], ...(phones.on() ? { onCommand: desk.gate } : {}) });
     } catch (err) { log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return giveUp(err.message); }
     slot.handle.done.then(async (r) => {
