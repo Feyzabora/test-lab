@@ -97,12 +97,15 @@ async function openOldest(state) {
   if (typeof studio === 'undefined' || !studio.status || studio.builder) return;
   const list = groupsOf(studio.status.tickets.filter((t) => t.state === state), studio.status.active)[0]?.tickets ?? [];
   const here = studio.open && studio.view === 'tickets' && !studio.foreign && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode);
-  const t = nextOf(list, here ? studio.sel : null); if (!t) return;
+  const t = nextOf(list, here ? studio.sel : null); if (t) return openTicketCard(t.key);
+}
+// a ticket's page on its state card, with the keyboard on the card
+async function openTicketCard(key) {
   if (typeof sheet !== 'undefined' && sheet.mode) closeSheet();
   if (leaveViewer()) showViewer();
   if (!studio.open) await openStudio();
-  if (studio.sel !== t.key) studio.det = null;
-  Object.assign(studio, { sel: t.key, view: 'tickets', pane: 'overview', foreign: null, note: null, eventsRun: undefined }); await loadStatus(); renderStudio();
+  if (studio.sel !== key) studio.det = null;
+  Object.assign(studio, { sel: key, view: 'tickets', pane: 'overview', foreign: null, note: null, next: null, eventsRun: undefined }); await loadStatus(); renderStudio();
   document.querySelector('#studio .s-pane')?.scrollTo({ top: 0 }); document.querySelector('#studio #pin')?.focus({ preventScroll: true });
   document.querySelector('#studio .s-ticket.on')?.scrollIntoView({ block: 'nearest' });
 }

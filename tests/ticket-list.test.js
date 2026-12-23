@@ -32,7 +32,7 @@ assert.equal(reasonOf({ state: 'awaiting-approval', draft: { warnings: ['The com
 assert.equal(reasonOf({ state: 'awaiting-approval', draft: { warnings: [] }, hold: ['"Badge" waits for you: no confirmation.'] }), '"Badge" waits for you: no confirmation.'); assert.equal(reasonOf({ state: 'awaiting-approval', draft: {}, error: 'Test Lab was closed while it was posting.' }), 'Test Lab was closed while it was posting.'); assert.equal(reasonOf({ state: 'awaiting-approval', draft: {} }), '', 'a draft that only waits for its approval says nothing more'); assert.equal(reasonOf({ state: 'posted' }), '');
 
 // 4 the dot of a posted ticket is its verdict's
-assert.deepEqual(['pass', 'fail', 'blocked', undefined].map((v) => dotOf({ state: 'posted', draft: { verdict: v } })), ['pass', 'fail', 'warn', 'idle']); assert.equal(dotOf({ state: 'running' }), 'run'); assert.equal(dotOf({ state: 'failed' }), 'fail');
+assert.deepEqual(['pass', 'fail', 'blocked', undefined].map((v) => dotOf({ state: 'posted', draft: { verdict: v } })), ['pass', 'fail', 'warn', 'idle']); assert.equal(dotOf({ state: 'running' }), 'run'); assert.equal(dotOf({ state: 'failed' }), 'fail'); assert.equal(dotOf({ state: 'stopped' }), 'idle', 'the person stopped it: no failure');
 
 // 5 the header's links: the oldest first, then the next, round again; from anywhere else the oldest
 const list = g[0].tickets; assert.equal(nextOf(list, null).key, 'SHOP-2'); assert.equal(nextOf(list, 'SHOP-2').key, 'SHOP-1'); assert.equal(nextOf(list, 'SHOP-1').key, 'SHOP-2'); assert.equal(nextOf([], 'SHOP-1'), null);

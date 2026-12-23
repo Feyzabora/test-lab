@@ -40,7 +40,7 @@
     const w = t.draft?.warnings ?? []; const l = [...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))];
     return l.length ? more(l[0], l.length) : t.error ?? '';
   }
-  const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail', stopped: 'fail' };
+  const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
   // a posted ticket's dot is its verdict's: red for a fail, never green because it was posted
   const dotOf = (t) => (t.state === 'posted' ? { pass: 'pass', fail: 'fail', blocked: 'warn' }[t.draft?.verdict] ?? 'idle' : DOT[t.state] ?? 'idle');
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;

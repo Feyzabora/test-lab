@@ -1,7 +1,7 @@
 // A project's state as a busy day leaves it, for the inbox checks: questions, drafts, a queue, runs that did not finish
 // and posted tickets of different ages. Everything is invented. seed(userdata): writes it over the project of the studio
 // step's data; issues(jira): the tickets the stand-in Jira has to know.
-const fs = require('node:fs'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path'); const { draftSha } = require('../../src/product/pipeline.js');
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const NAMES = {
@@ -30,7 +30,7 @@ function seed(userdata, repo) {
     const out = path.join(dir, 'out', `SHOP-${n}-seed${n}`); fs.mkdirSync(out, { recursive: true });
     const attachments = (o.files ?? []).map((name) => { const f = path.join(out, name); fs.writeFileSync(f, PNG); return { path: f, name, size: PNG.length }; });
     const bugs = (o.bugs ?? []).map((title, i) => ({ title, severity: i ? 'low' : 'medium', id: `D${i + 1}`, body: `Steps:\n\n1. Add an item.\n2. Remove the voucher.\n\nExpected: the total is **42.00**.\nActual: it is 37.00.` }));
-    return add(n, 'awaiting-approval', { runs: [run(n, min, { verdict })], draft: { text: o.text ?? `✓ Passed: works as described (SHOP-${n}).`, defects: bugs.map((b) => ({ type: 'Bug', summary: b.title, body: `${b.body}\n\nSeverity: ${b.severity}\n\nFound while testing SHOP-${n}.`, parent: null, labels: [], link: 'Relates', severity: b.severity, defect: b.id })), attachments, move: null, pr: null, warnings: o.warnings ?? [], notes: [], doubts: { comment: [], pr: [] }, verdict, summary: 'Seeded.', bugs, at: ago(min), runId: `SHOP-${n}-seed${n}`, stage: 'main', stageName: 'Test', sha: `seed${n}`.padEnd(16, '0') } });
+    const t = add(n, 'awaiting-approval', { runs: [run(n, min, { verdict })], draft: { text: o.text ?? `✓ Passed: works as described (SHOP-${n}).`, defects: bugs.map((b) => ({ type: 'Bug', summary: b.title, body: `${b.body}\n\nSeverity: ${b.severity}\n\nFound while testing SHOP-${n}.`, parent: null, labels: [], link: 'Relates', severity: b.severity, defect: b.id })), attachments, move: null, pr: null, warnings: o.warnings ?? [], notes: [], doubts: { comment: [], pr: [] }, verdict, summary: 'Seeded.', bugs, at: ago(min), runId: `SHOP-${n}-seed${n}`, stage: 'main', stageName: 'Test', } }); t.draft.sha = draftSha(t.draft); return t;
   };
   draft(613, 65, 'pass'); draft(611, 50 * 60, 'fail', { text: COMMENT, bugs: ['The total keeps the voucher after it is removed', 'The voucher field keeps the old code'], files: ['basket-before.png', 'basket-after.png', 'reload.png'] }); draft(612, 5 * 60, 'pass', { warnings: ['The comment names a person: Tess.'] });
   add(621, 'queued', { queuedAt: ago(30) }); add(622, 'queued', { queuedAt: ago(20) });

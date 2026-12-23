@@ -512,13 +512,19 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-act { display: flex; flex-direction: column; gap: 6px; }
 .t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
 .t-act .filters { margin-bottom: 0; }
-.s-defect .s-dsum { width: 100%; font-weight: 600; margin: 0 0 2px; } .s-defect details textarea { margin: 4px 0; }
+.s-defect .s-dsum { flex: 1; min-width: 0; font-weight: 600; } .s-bughead { display: flex; gap: 8px; align-items: center; } .s-bughead .s-btitle { flex: 1; min-width: 0; } .s-defect > .grow { min-width: 0; flex: 1; }
+.s-parth { display: flex; align-items: center; gap: 8px; } .s-parth .icon-btn { margin-left: auto; }
+/* a text as Jira shows it; a line of it is a paragraph there, so the lines stand close */
+.s-shown { max-width: none; margin: 2px 0 6px; } .s-shown p { margin: 3px 0; } .s-shown h1, .s-shown h2, .s-shown h3 { margin: .9em 0 .3em; } .s-shown ul { margin: 4px 0; padding-left: 22px; } .s-shown td p, .s-shown th p { margin: 0; }
+/* the post buttons stay in view at the end of the pane while the draft is read */
+.s-post { position: sticky; bottom: -12px; z-index: 2; margin: 12px -14px -14px; padding: 10px 14px 12px; background: var(--panel); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+.s-next { display: block; width: 100%; text-align: left; padding: 8px 14px; border: 1px solid var(--green); border-radius: 8px; background: color-mix(in srgb, var(--green) 7%, var(--panel)); cursor: pointer; } .s-next b { color: var(--accent); }
+.etile { position: relative; } .etile > .icon-btn { position: absolute; top: 4px; right: 4px; background: var(--panel); }
 .s-defect .s-devi { border-bottom: 0; padding: 2px 0 2px 12px; }
 
 .t-card { margin-top: 8px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .t-card-row { padding: 3px 0; overflow-wrap: anywhere; }
 
-.s-dacts { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
 .s-filed, .s-dropped { opacity: .9; }
 
 /* icon-only controls (one icon set, renderer/icons.js): a 30px hit target, the name in aria-label and the tooltip,
@@ -572,7 +578,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .tabs [role=tab].on { color: var(--text); border-bottom-color: var(--accent); }
 .tabs [role=tab]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tabs .n { color: var(--faint); margin-left: 5px; }
-.tabs .mk { margin-left: 5px; } .tabs .mk.needs, .tabs .mk.paused { color: var(--yellow); } .tabs .mk.ready { color: var(--accent); } .tabs .mk.didnt { color: var(--red); }
+.tabs .mk { margin-left: 5px; } .tabs .mk.needs, .tabs .mk.paused { color: var(--yellow); } .tabs .mk.ready { color: var(--accent); } .tabs .mk.didnt { color: var(--red); } .tabs .mk.stopped { color: var(--faint); }
 .s-panel { display: flex; flex-direction: column; gap: 10px; outline: none; }
 .s-panel > * { flex-shrink: 0; } .s-panel > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .pin { border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 4%, var(--panel)); padding: 12px 14px 14px; }
