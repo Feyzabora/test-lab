@@ -177,11 +177,12 @@ function electronBin() {
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
-    // it quit with a run's question open: that data, as it is, for the restart step; the steps after it start with that ticket closed
+    // it quit with a run's question open: that data, as it is, for the restart step
     if (step === 'studio' && fs.existsSync(path.join(T, 'userdata', 'projects'))) {
       const to = path.join(T, 'userdata-restart'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (x) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(x)) || x === path.join(T, 'userdata') }); extra.restart = { TEST_LAB_USERDATA: to };
-      for (const pid of fs.readdirSync(path.join(T, 'userdata', 'projects'))) { const f = path.join(T, 'userdata', 'projects', pid, 'state.json'); if (!fs.existsSync(f)) continue; const st = JSON.parse(fs.readFileSync(f, 'utf8')); for (const t of Object.values(st.tickets ?? {})) if (['running', 'needs-you'].includes(t.state)) { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } fs.writeFileSync(f, JSON.stringify(st)); }
     }
+    // the steps share the first one's data: none starts with a question another left open
+    if (fs.existsSync(path.join(T, 'userdata', 'projects'))) for (const pid of fs.readdirSync(path.join(T, 'userdata', 'projects'))) { const f = path.join(T, 'userdata', 'projects', pid, 'state.json'); if (!fs.existsSync(f)) continue; const st = JSON.parse(fs.readFileSync(f, 'utf8')); for (const t of Object.values(st.tickets ?? {})) if (['running', 'needs-you'].includes(t.state)) { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; } fs.writeFileSync(f, JSON.stringify(st)); }
     if (step === 'auto-run') for (const [k, v] of Object.entries(asWas)) Object.assign(jira.issues[k].fields, v);
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
     console.log(`— ${step}\n${lines.join('\n')}`);
